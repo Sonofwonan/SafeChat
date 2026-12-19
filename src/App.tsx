@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import type { ConversationItem, PlanId, PublicAppConfig, UserProfile } from '../shared/types';
-import { AVATAR_COLORS, THEME_PRESETS, normalizeSafeNumber } from '../shared/types';
-import { makeClientId } from './lib/ws';
+import { THEME_PRESETS, normalizeSafeNumber } from '../shared/types';
+import { HomePage } from './components/HomePage';
 import { RoomEntry } from './components/RoomEntry';
-import { MessengerClient } from './components/MessengerClient';
+import { WhatsAppShell } from './components/WhatsAppShell';
 import { UpgradeModal } from './components/UpgradeModal';
+import { AccountModal } from './components/AccountModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
 
@@ -79,7 +80,7 @@ const FALLBACK_CONFIG: PublicAppConfig = {
     defaultTheme: 'messenger',
     upgradeHeadline: 'Unlock full private chat',
     upgradeSubtitle: 'Choose a plan starting from 3 months. Once one person subscribes, the other can reply and answer calls freely.',
-    welcomeNotice: 'Private one on one chat with no account and no phone number.',
+    welcomeNotice: 'Private one on one chat with your dedicated SafeChat number.',
   },
   rateLimits: {
     windowSeconds: 5,
@@ -92,38 +93,11 @@ const FALLBACK_CONFIG: PublicAppConfig = {
   broadcast: null,
 };
 
-function getPersistentUserId(): string {
+function loadLastSafeNumber(): string {
   try {
-    const existing = localStorage.getItem('safechat_user_id');
-    if (existing && existing.length >= 4) return existing;
-    const created = makeClientId('usr');
-    localStorage.setItem('safechat_user_id', created);
-    return created;
+    return normalizeSafeNumber(localStorage.getItem('safechat_last_number') ?? '');
   } catch {
-    return makeClientId('usr');
-  }
-}
-
-function loadStoredProfile(): UserProfile | null {
-  try {
-    const raw = localStorage.getItem('safechat_profile');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as UserProfile;
-    if (parsed && parsed.userId && parsed.username && parsed.safeNumber) return parsed;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function loadStoredConversations(): ConversationItem[] {
-  try {
-    const raw = localStorage.getItem('safechat_conversations');
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as ConversationItem[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    return '';
   }
 }
 
@@ -151,11 +125,19 @@ function AdminPortal({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]">
+    <div className="flex min-h-dvh w-full flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]">
       <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center justify-between border-b border-[#E4E6EB] bg-white px-4 lg:px-6 dark:border-[#2A2E35] dark:bg-[#111318]">
-        <span className="font-display text-lg font-extrabold tracking-tight text-[#0084FF]">
-          SafeChat
-        </span>
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/src/assets/images/safechat_logo_1797715603791.jpg"
+            alt="SafeChat logo"
+            referrerPolicy="no-referrer"
+            className="h-8 w-8 rounded-[9px] object-cover shadow-xs"
+          />
+          <span className="font-display text-lg font-extrabold tracking-tight text-[#0084FF]">
+            SafeChat
+          </span>
+        </div>
         <button
           type="button"
           onClick={onToggleDark}
@@ -191,16 +173,24 @@ export default function App() {
   });
   const [config, setConfig] = useState<PublicAppConfig>(FALLBACK_CONFIG);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => window.location.hash === '#admin');
-  const [inRoom, setInRoom] = useState(false);
 
-  // User profile, dedicated number & active 1 on 1 chat
-  const [userId] = useState<string>(() => getPersistentUserId());
-  const [profile, setProfile] = useState<UserProfile | null>(() => loadStoredProfile());
-  const [conversations, setConversations] = useState<ConversationItem[]>(() => loadStoredConversations());
+  // Signed-out view defaults to the dedicated homepage before onboarding
+  const [unauthView, setUnauthView] = useState<'home' | 'auth'>('home');
+  const [authEntryMode, setAuthEntryMode] = useState<'signup' | 'login'>('signup');
+
+  // Authenticated session stored strictly in React memory (never persisted in localStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [showReveal, setShowReveal] = useState(false);
+  const [lastSafeNumber, setLastSafeNumber] = useState<string>(() => loadLastSafeNumber());
+  const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [accountOpen, setAccountOpen] = useState(false);
+
   const [activePeer, setActivePeer] = useState<{
     name: string;
     number: string;
     color: string;
+    avatarUrl?: string;
   } | null>(null);
   const [initialTargetNumber] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -240,39 +230,31 @@ export default function App() {
       .catch(() => {});
   }
 
+  function refreshConversations(token: string) {
+    fetch('/api/account/conversations', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.conversations)) {
+          setConversations(data.conversations as ConversationItem[]);
+        }
+      })
+      .catch(() => {});
+  }
+
   useEffect(() => {
     loadPublicConfig();
     const onHash = () => setIsAdminRoute(window.location.hash === '#admin');
     window.addEventListener('hashchange', onHash);
+    // Clean up any legacy sensitive keys from older builds
+    try {
+      localStorage.removeItem('safechat_profile');
+      localStorage.removeItem('safechat_conversations');
+    } catch {
+      // ignore storage errors
+    }
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
-
-  // Re-sync existing profile with server so the user's SafeChat number stays reachable
-  useEffect(() => {
-    if (!profile) return;
-    fetch('/api/profile/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId: profile.userId,
-        username: profile.username,
-        avatarColor: profile.avatarColor,
-        preferredNumber: profile.safeNumber,
-      }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.profile) {
-          const synced = data.profile as UserProfile;
-          setProfile(synced);
-          try {
-            localStorage.setItem('safechat_profile', JSON.stringify(synced));
-          } catch {
-            // ignore storage errors
-          }
-        }
-      })
-      .catch(() => {});
   }, []);
 
   function exitAdminRoute() {
@@ -280,13 +262,42 @@ export default function App() {
     setIsAdminRoute(false);
   }
 
-  function handleProfileSaved(saved: UserProfile) {
-    setProfile(saved);
+  function handleAuthenticated(payload: {
+    profile: UserProfile;
+    token: string;
+    conversations: ConversationItem[];
+    isNewAccount: boolean;
+  }) {
+    setProfile(payload.profile);
+    setSessionToken(payload.token);
+    setConversations(payload.conversations);
+    setShowReveal(payload.isNewAccount);
+    setLastSafeNumber(payload.profile.safeNumber);
     try {
-      localStorage.setItem('safechat_profile', JSON.stringify(saved));
+      // Store only the non-sensitive 9-digit SafeChat number to prefill Sign In
+      localStorage.setItem('safechat_last_number', payload.profile.safeNumber);
     } catch {
       // ignore storage errors
     }
+  }
+
+  function handleSignOut() {
+    if (sessionToken) {
+      fetch('/api/account/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      }).catch(() => {});
+    }
+    setAccountOpen(false);
+    setShowReveal(false);
+    setActivePeer(null);
+    setRoomId('');
+    setSessionToken(null);
+    setProfile(null);
+    setConversations([]);
+    setCurrentPlanId('free');
+    setUnauthView('home');
+    history.replaceState(null, '', window.location.pathname);
   }
 
   function handleOpenChat(params: {
@@ -294,30 +305,35 @@ export default function App() {
     peerName: string;
     peerNumber: string;
     peerColor: string;
+    peerAvatarUrl?: string;
   }) {
     setRoomId(params.roomId);
-    setActivePeer({ name: params.peerName, number: params.peerNumber, color: params.peerColor });
-    setConversations((prev) => {
-      const next: ConversationItem[] = [
-        {
-          peerNumber: params.peerNumber,
-          peerName: params.peerName,
-          peerColor: params.peerColor,
-          roomId: params.roomId,
-          lastOpenedAt: Date.now(),
-        },
-        ...prev.filter((c) => c.roomId !== params.roomId),
-      ].slice(0, 20);
-      try {
-        localStorage.setItem('safechat_conversations', JSON.stringify(next));
-      } catch {
-        // ignore storage errors
-      }
-      return next;
+    setActivePeer({
+      name: params.peerName,
+      number: params.peerNumber,
+      color: params.peerColor,
+      avatarUrl: params.peerAvatarUrl,
     });
+    setConversations((prev) => [
+      {
+        peerNumber: params.peerNumber,
+        peerName: params.peerName,
+        peerColor: params.peerColor,
+        peerAvatarUrl: params.peerAvatarUrl,
+        roomId: params.roomId,
+        lastOpenedAt: Date.now(),
+      },
+      ...prev.filter((c) => c.roomId !== params.roomId),
+    ]);
     const nextUrl = `${window.location.pathname}?room=${encodeURIComponent(params.roomId)}`;
     history.replaceState(null, '', nextUrl);
-    setInRoom(true);
+  }
+
+  function handleCloseChat() {
+    setActivePeer(null);
+    setRoomId('');
+    history.replaceState(null, '', window.location.pathname);
+    if (sessionToken) refreshConversations(sessionToken);
   }
 
   // Isolated Admin route — only reachable via direct #admin URL, never shown in Messenger UI
@@ -332,40 +348,72 @@ export default function App() {
     );
   }
 
-  // Pure Messenger Client UI
   return (
-    <div className="flex min-h-screen flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]">
-      {inRoom && roomId ? (
-        <div className="h-screen w-full">
-          <MessengerClient
-            roomId={roomId}
-            userId={profile?.userId || userId}
-            userName={profile?.username || 'Guest'}
-            avatarColor={profile?.avatarColor || AVATAR_COLORS[0]}
-            peerName={activePeer?.name}
-            peerNumber={activePeer?.number}
-            peerColor={activePeer?.color}
-            config={config}
-            dark={dark}
-            onToggleDark={() => setDark((d) => !d)}
-            onConfigUpdate={setConfig}
-            onLeave={() => {
-              setInRoom(false);
-              history.replaceState(null, '', window.location.pathname);
-            }}
-            onPlanChange={setCurrentPlanId}
-            onRequestUpgrade={(suggestedPlan, reason) => {
-              setUpgradeMeta({ suggestedPlan, reason });
-              setUpgradeOpen(true);
-            }}
-          />
-        </div>
+    <div className="flex min-h-dvh w-full flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]">
+      {profile && sessionToken && !showReveal ? (
+        <WhatsAppShell
+          profile={profile}
+          sessionToken={sessionToken}
+          conversations={conversations}
+          activeRoomId={roomId}
+          activePeer={activePeer}
+          initialTargetNumber={initialTargetNumber}
+          config={config}
+          dark={dark}
+          onToggleDark={() => setDark((d) => !d)}
+          onConfigUpdate={setConfig}
+          onOpenAccount={() => setAccountOpen(true)}
+          onSignOut={handleSignOut}
+          onOpenChat={handleOpenChat}
+          onCloseChat={handleCloseChat}
+          onPlanChange={setCurrentPlanId}
+          onRequestUpgrade={(suggestedPlan, reason) => {
+            setUpgradeMeta({ suggestedPlan, reason });
+            setUpgradeOpen(true);
+          }}
+        />
+      ) : !showReveal && unauthView === 'home' ? (
+        <HomePage
+          dark={dark}
+          initialTargetNumber={initialTargetNumber}
+          lastSafeNumber={lastSafeNumber}
+          onToggleDark={() => setDark((d) => !d)}
+          onCreateAccount={() => {
+            setAuthEntryMode('signup');
+            setUnauthView('auth');
+            window.scrollTo({ top: 0, behavior: 'auto' });
+          }}
+          onSignIn={() => {
+            setAuthEntryMode('login');
+            setUnauthView('auth');
+            window.scrollTo({ top: 0, behavior: 'auto' });
+          }}
+        />
       ) : (
-        <div className="flex min-h-screen flex-col bg-white dark:bg-[#0B0E14]">
+        <div className="flex min-h-dvh w-full flex-col bg-white dark:bg-[#0B0E14]">
           <header className="flex h-16 shrink-0 items-center justify-between px-5 sm:px-8">
-            <span className="font-display text-lg font-extrabold tracking-tight text-[#0F172A] dark:text-white">
-              SafeChat
-            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (!showReveal) {
+                  setUnauthView('home');
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }
+              }}
+              aria-label="Back to SafeChat home"
+              title="Back to home"
+              className="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF]"
+            >
+              <img
+                src="/src/assets/images/safechat_logo_1797715603791.jpg"
+                alt="SafeChat logo"
+                referrerPolicy="no-referrer"
+                className="h-8 w-8 rounded-[9px] object-cover shadow-xs"
+              />
+              <span className="font-display text-lg font-extrabold tracking-tight text-[#0F172A] dark:text-white">
+                SafeChat
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setDark((d) => !d)}
@@ -379,16 +427,32 @@ export default function App() {
 
           <main className="flex flex-1 items-center justify-center px-4 pb-12 pt-2 sm:px-6">
             <RoomEntry
-              config={config}
-              userId={userId}
+              key={authEntryMode}
               profile={profile}
-              conversations={conversations}
-              initialTargetNumber={initialTargetNumber}
-              onProfileSaved={handleProfileSaved}
-              onOpenChat={handleOpenChat}
+              sessionToken={sessionToken}
+              initialAuthMode={authEntryMode}
+              lastSafeNumber={lastSafeNumber}
+              showReveal={showReveal}
+              onGoHome={() => {
+                setUnauthView('home');
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              onAuthenticated={handleAuthenticated}
+              onFinishReveal={() => setShowReveal(false)}
             />
           </main>
         </div>
+      )}
+
+      {profile && sessionToken && (
+        <AccountModal
+          open={accountOpen}
+          profile={profile}
+          sessionToken={sessionToken}
+          onClose={() => setAccountOpen(false)}
+          onProfileUpdated={(updated) => setProfile(updated)}
+          onSignOut={handleSignOut}
+        />
       )}
 
       <UpgradeModal
@@ -396,7 +460,7 @@ export default function App() {
         config={config}
         currentPlanId={currentPlanId}
         suggestedPlanId={upgradeMeta.suggestedPlan}
-        userId={profile?.userId || userId}
+        userId={profile?.userId || ''}
         userName={profile?.username || 'Guest'}
         roomId={roomId}
         reason={upgradeMeta.reason}

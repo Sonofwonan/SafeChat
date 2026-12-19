@@ -86,3 +86,56 @@ export async function compressImageFile(file: File, maxKB: number): Promise<stri
 
   return result;
 }
+
+/**
+ * Center-crop and JPEG-compress a profile photo into a crisp small square
+ * suitable for fast loading and storage (<= 140 KB).
+ */
+export async function compressAvatarFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file.');
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read the selected photo.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode the selected photo.'));
+    el.src = dataUrl;
+  });
+
+  const side = Math.min(img.width, img.height);
+  const sx = Math.max(0, Math.floor((img.width - side) / 2));
+  const sy = Math.max(0, Math.floor((img.height - side) / 2));
+
+  const target = 320;
+  const canvas = document.createElement('canvas');
+  canvas.width = target;
+  canvas.height = target;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas is unavailable in this browser.');
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, target, target);
+
+  let quality = 0.84;
+  let result = canvas.toDataURL('image/jpeg', quality);
+  const maxBytes = 140 * 1024;
+  const estimateBytes = (url: string) => Math.ceil(((url.split(',')[1]?.length ?? 0) * 3) / 4);
+
+  while (estimateBytes(result) > maxBytes && quality > 0.4) {
+    quality -= 0.1;
+    result = canvas.toDataURL('image/jpeg', quality);
+  }
+
+  if (estimateBytes(result) > maxBytes) {
+    throw new Error('Photo is too large. Please try another image.');
+  }
+
+  return result;
+}
+

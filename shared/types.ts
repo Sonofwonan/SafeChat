@@ -77,19 +77,84 @@ export interface PlanTermPrices {
 
 export interface UserProfile {
   userId: string;
+  fullName: string;
   username: string;
   safeNumber: string; // 9 digits raw, e.g. "742819304"
+  country: string;
+  town: string;
+  dateOfBirth: string; // YYYY-MM-DD
+  about: string;
   avatarColor: string;
+  avatarUrl?: string;
   createdAt: number;
+  updatedAt?: number;
+}
+
+export interface PublicUserProfile {
+  username: string;
+  safeNumber: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  about: string;
 }
 
 export interface ConversationItem {
   peerNumber: string;
   peerName: string;
   peerColor: string;
+  peerAvatarUrl?: string;
+  peerAbout?: string;
   roomId: string;
+  lastMessagePreview?: string;
+  lastMessageAt?: number;
   lastOpenedAt: number;
 }
+
+export const COUNTRY_OPTIONS: string[] = [
+  'United States',
+  'United Kingdom',
+  'Canada',
+  'Australia',
+  'Ghana',
+  'Nigeria',
+  'Kenya',
+  'South Africa',
+  'Uganda',
+  'Tanzania',
+  'Rwanda',
+  'Cameroon',
+  'Senegal',
+  'Egypt',
+  'Morocco',
+  'India',
+  'Pakistan',
+  'Bangladesh',
+  'Philippines',
+  'Indonesia',
+  'Malaysia',
+  'Singapore',
+  'UAE',
+  'Saudi Arabia',
+  'Germany',
+  'France',
+  'Spain',
+  'Italy',
+  'Netherlands',
+  'Sweden',
+  'Norway',
+  'Ireland',
+  'Poland',
+  'Brazil',
+  'Mexico',
+  'Colombia',
+  'Argentina',
+  'Jamaica',
+  'Trinidad and Tobago',
+  'Japan',
+  'South Korea',
+  'New Zealand',
+  'Other',
+];
 
 export function normalizeSafeNumber(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -223,6 +288,7 @@ export interface RoomMember {
   id: string;
   name: string;
   avatarColor: string;
+  avatarUrl?: string;
   planId: PlanId;
   online: boolean;
   joinedAt: number;

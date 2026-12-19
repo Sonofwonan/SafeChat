@@ -45,9 +45,11 @@ interface MessengerClientProps {
   userId: string;
   userName: string;
   avatarColor: string;
+  sessionToken: string;
   peerName?: string;
   peerNumber?: string;
   peerColor?: string;
+  peerAvatarUrl?: string;
   config: PublicAppConfig;
   dark?: boolean;
   onToggleDark?: () => void;
@@ -62,9 +64,11 @@ export function MessengerClient({
   userId,
   userName,
   avatarColor,
+  sessionToken,
   peerName,
   peerNumber,
   peerColor,
+  peerAvatarUrl,
   config,
   dark = false,
   onToggleDark,
@@ -295,9 +299,7 @@ export function MessengerClient({
           JSON.stringify({
             type: 'room:join',
             roomId,
-            userId,
-            userName,
-            avatarColor,
+            sessionToken,
           })
         );
       };
@@ -537,7 +539,7 @@ export function MessengerClient({
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
       wsRef.current?.close();
     };
-  }, [roomId, userId, userName, avatarColor]);
+  }, [roomId, userId, userName, avatarColor, sessionToken]);
 
   // Auto-dismiss transient notices after 6s
   useEffect(() => {
@@ -888,6 +890,7 @@ export function MessengerClient({
 
   const displayPeerName = primaryPeer?.name || peerName || roomId;
   const displayPeerColor = primaryPeer?.avatarColor || peerColor || activeTheme.primary;
+  const displayPeerAvatarUrl = primaryPeer?.avatarUrl || peerAvatarUrl || '';
   const headerTitle = displayPeerName;
 
   const headerSubtitle =
@@ -929,6 +932,7 @@ export function MessengerClient({
             <Avatar
               name={displayPeerName}
               color={displayPeerColor}
+              imageUrl={displayPeerAvatarUrl}
               size="md"
               online={anyPeerOnline}
               showPresence={peers.length > 0}
@@ -1025,6 +1029,7 @@ export function MessengerClient({
               <Avatar
                 name={displayPeerName}
                 color={displayPeerColor}
+                imageUrl={displayPeerAvatarUrl}
                 size="lg"
               />
               <h3 className="mt-3 font-display text-base font-bold text-[#1C1E21] dark:text-white">
@@ -1106,7 +1111,12 @@ export function MessengerClient({
                       {!isOwn && (
                         <div className="w-7 shrink-0">
                           {!sameAsNext && (
-                            <Avatar name={msg.senderName} color={msg.senderColor} size="sm" />
+                            <Avatar
+                              name={msg.senderName}
+                              color={msg.senderColor}
+                              imageUrl={members.find((m) => m.id === msg.senderId)?.avatarUrl || displayPeerAvatarUrl}
+                              size="sm"
+                            />
                           )}
                         </div>
                       )}
@@ -1326,7 +1336,13 @@ export function MessengerClient({
                         {seenPeers.length > 0 ? (
                           <div className="flex items-center gap-0.5" title={`Seen by ${seenPeers.map((p) => p.name).join(', ')}`}>
                             {seenPeers.slice(0, 3).map((peer) => (
-                              <Avatar key={peer.id} name={peer.name} color={peer.avatarColor} size="xs" />
+                              <Avatar
+                                key={peer.id}
+                                name={peer.name}
+                                color={peer.avatarColor}
+                                imageUrl={peer.avatarUrl}
+                                size="xs"
+                              />
                             ))}
                           </div>
                         ) : isOwn && msg.id === lastOwnMsgId ? (
@@ -1351,7 +1367,12 @@ export function MessengerClient({
               {/* Typing indicator bubble */}
               {typingPeers.length > 0 && (
                 <div className="mt-2.5 flex items-end gap-2">
-                  <Avatar name={typingPeers[0].name} color={typingPeers[0].avatarColor} size="sm" />
+                  <Avatar
+                    name={typingPeers[0].name}
+                    color={typingPeers[0].avatarColor}
+                    imageUrl={typingPeers[0].avatarUrl}
+                    size="sm"
+                  />
                   <div className="flex items-center gap-1 rounded-2xl rounded-bl-sm bg-[#F0F2F5] px-4 py-3 dark:bg-[#1F232B]">
                     <span className="safechat-dot h-2 w-2 rounded-full bg-[#65676B] dark:bg-[#A0A6AE]" />
                     <span className="safechat-dot h-2 w-2 rounded-full bg-[#65676B] dark:bg-[#A0A6AE]" />
@@ -1594,6 +1615,7 @@ export function MessengerClient({
                 <Avatar
                   name={callPeer?.name || primaryPeer?.name || 'Partner'}
                   color={callPeer?.color || primaryPeer?.avatarColor || activeTheme.primary}
+                  imageUrl={primaryPeer?.avatarUrl || displayPeerAvatarUrl}
                   size="lg"
                 />
                 {callKind === 'video' && callPhase === 'outgoing' && (

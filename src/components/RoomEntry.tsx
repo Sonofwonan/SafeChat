@@ -1,74 +1,218 @@
-import { useState } from 'react';
-import { ArrowRight, Check, Copy, Link2, Lock, Pencil, UserPlus } from 'lucide-react';
-import type { ConversationItem, PublicAppConfig, UserProfile } from '../../shared/types';
-import { AVATAR_COLORS, formatSafeNumber, normalizeSafeNumber } from '../../shared/types';
+import { useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import type { ConversationItem, UserProfile } from '../../shared/types';
+import {
+  AVATAR_COLORS,
+  COUNTRY_OPTIONS,
+  formatSafeNumber,
+  normalizeSafeNumber,
+} from '../../shared/types';
+import { compressAvatarFile } from '../lib/ws';
 import { Avatar } from './Avatar';
 
 interface RoomEntryProps {
-  config: PublicAppConfig;
-  userId: string;
   profile: UserProfile | null;
-  conversations: ConversationItem[];
-  initialTargetNumber?: string;
-  onProfileSaved: (profile: UserProfile) => void;
-  onOpenChat: (params: {
-    roomId: string;
-    peerName: string;
-    peerNumber: string;
-    peerColor: string;
+  sessionToken: string | null;
+  initialAuthMode?: 'signup' | 'login';
+  lastSafeNumber?: string;
+  showReveal: boolean;
+  onGoHome: () => void;
+  onAuthenticated: (payload: {
+    profile: UserProfile;
+    token: string;
+    conversations: ConversationItem[];
+    isNewAccount: boolean;
   }) => void;
+  onFinishReveal: () => void;
 }
 
+type SignupStep = 1 | 2 | 3 | 4;
+
+const STEP_LABELS: Record<SignupStep, string> = {
+  1: 'About you',
+  2: 'Profile details',
+  3: 'Profile photo',
+  4: 'Set your password',
+};
+
+const STEP_SUBTITLES: Record<SignupStep, string> = {
+  1: 'Start with your name to set up your profile.',
+  2: 'Add your location, date of birth, and about line.',
+  3: 'Upload a profile photo so people recognize you in chats.',
+  4: 'Create a password to protect your account and get your SafeChat number.',
+};
+
 export function RoomEntry({
-  config,
-  userId,
   profile,
-  conversations,
-  initialTargetNumber = '',
-  onProfileSaved,
-  onOpenChat,
+  sessionToken,
+  initialAuthMode,
+  lastSafeNumber = '',
+  showReveal,
+  onGoHome,
+  onAuthenticated,
+  onFinishReveal,
 }: RoomEntryProps) {
-  const [usernameInput, setUsernameInput] = useState(profile?.username ?? '');
-  const [editingProfile, setEditingProfile] = useState(false);
-  const [targetNumber, setTargetNumber] = useState(formatSafeNumber(initialTargetNumber));
+  // Auth screen state (when signed out)
+  const [authMode, setAuthMode] = useState<'signup' | 'login'>(
+    initialAuthMode ?? (lastSafeNumber ? 'login' : 'signup')
+  );
+  const [signupStep, setSignupStep] = useState<SignupStep>(1);
+  const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [country, setCountry] = useState('United States');
+  const [town, setTown] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [about, setAbout] = useState('Hey there! I am using SafeChat.');
+  const [avatarUrl, setAvatarUrl] = useState('');
+  const [randomAvatarColor] = useState(
+    () => AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)]
+  );
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Login fields
+  const [loginNumber, setLoginNumber] = useState(formatSafeNumber(lastSafeNumber));
+  const [loginPassword, setLoginPassword] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copiedType, setCopiedType] = useState<'number' | 'link' | null>(null);
+  const [copiedNumber, setCopiedNumber] = useState(false);
 
-  const pickColor = (seed: string) => {
-    let hash = 0;
-    for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-    return AVATAR_COLORS[hash % AVATAR_COLORS.length];
-  };
-
-  async function handleSaveProfile(e: React.FormEvent) {
-    e.preventDefault();
+  async function handlePhotoSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     setError(null);
-    const clean = usernameInput.trim();
-    if (clean.length < 2) {
-      setError('Enter a username with at least 2 characters.');
+    if (!file.type.startsWith('image/')) {
+      setError('Choose a JPG, PNG, or WebP image file.');
       return;
     }
+    setPhotoBusy(true);
+    try {
+      const compressed = await compressAvatarFile(file);
+      setAvatarUrl(compressed);
+    } catch {
+      setError('Could not read that photo. Please try a different image.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
+  function handleAdvanceStep(): boolean {
+    setError(null);
+    if (signupStep === 1) {
+      if (fullName.trim().length < 2) {
+        setError('Enter your full name (at least 2 characters).');
+        return false;
+      }
+      setSignupStep(2);
+      return true;
+    }
+    if (signupStep === 2) {
+      if (country.trim().length < 2) {
+        setError('Select your country.');
+        return false;
+      }
+      if (town.trim().length < 2) {
+        setError('Enter your town or city.');
+        return false;
+      }
+      if (!dateOfBirth) {
+        setError('Enter your date of birth.');
+        return false;
+      }
+      setSignupStep(3);
+      return true;
+    }
+    if (signupStep === 3) {
+      setSignupStep(4);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleSignup(e: React.FormEvent) {
+    e.preventDefault();
+    if (signupStep < 4) {
+      handleAdvanceStep();
+      return;
+    }
+    setError(null);
+    if (fullName.trim().length < 2) {
+      setSignupStep(1);
+      setError('Enter your full name.');
+      return;
+    }
+    if (town.trim().length < 2) {
+      setSignupStep(2);
+      setError('Enter your town or city.');
+      return;
+    }
+    if (!dateOfBirth) {
+      setSignupStep(2);
+      setError('Enter your date of birth.');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Create a password with at least 8 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
     setBusy(true);
     try {
-      const res = await fetch('/api/profile/register', {
+      const res = await fetch('/api/account/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId,
-          username: clean,
-          avatarColor: profile?.avatarColor || pickColor(clean),
-          preferredNumber: profile?.safeNumber,
+          fullName: fullName.trim(),
+          username: username.trim() || fullName.trim().split(/\s+/)[0],
+          country,
+          town: town.trim(),
+          dateOfBirth,
+          about: about.trim(),
+          avatarColor: avatarUrl ? '' : randomAvatarColor,
+          avatarUrl,
+          password,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Could not save your profile right now.');
+        const msg = String(data.error || 'Could not create your account right now.');
+        if (/photo|image/i.test(msg)) {
+          setSignupStep(3);
+        } else if (/birth|age|year/i.test(msg) || /country|town|city/i.test(msg)) {
+          setSignupStep(2);
+        } else if (/name/i.test(msg)) {
+          setSignupStep(1);
+        }
+        setError(msg);
         return;
       }
-      const saved = data.profile as UserProfile;
-      onProfileSaved(saved);
-      setEditingProfile(false);
+      setPassword('');
+      setConfirmPassword('');
+      onAuthenticated({
+        profile: data.profile as UserProfile,
+        token: String(data.token),
+        conversations: [],
+        isNewAccount: true,
+      });
     } catch {
       setError('Could not connect right now. Please try again.');
     } finally {
@@ -76,41 +220,39 @@ export function RoomEntry({
     }
   }
 
-  async function handleStartChat(e: React.FormEvent) {
+  async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
-    if (!profile) return;
     setError(null);
-    if (config.settings.maintenanceMode) {
-      setError('SafeChat is paused for a short while.');
-      return;
-    }
-    const clean = normalizeSafeNumber(targetNumber);
+    const clean = normalizeSafeNumber(loginNumber);
     if (clean.length !== 9) {
-      setError('Enter a 9 digit SafeChat number.');
+      setError('Enter your 9 digit SafeChat number.');
       return;
     }
-    if (clean === profile.safeNumber) {
-      setError('Enter another person’s SafeChat number.');
+    if (!loginPassword) {
+      setError('Enter your password.');
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch('/api/direct/start', {
+      const res = await fetch('/api/account/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: profile.userId, targetNumber: clean }),
+        body: JSON.stringify({
+          safeNumber: clean,
+          password: loginPassword,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Could not start that chat.');
+        setError(data.error || 'Invalid SafeChat number or password.');
         return;
       }
-      setTargetNumber('');
-      onOpenChat({
-        roomId: data.roomId,
-        peerName: data.peer.username,
-        peerNumber: data.peer.safeNumber,
-        peerColor: data.peer.avatarColor,
+      setLoginPassword('');
+      onAuthenticated({
+        profile: data.profile as UserProfile,
+        token: String(data.token),
+        conversations: Array.isArray(data.conversations) ? (data.conversations as ConversationItem[]) : [],
+        isNewAccount: false,
       });
     } catch {
       setError('Could not connect right now. Please try again.');
@@ -119,55 +261,497 @@ export function RoomEntry({
     }
   }
 
-  function copyValue(kind: 'number' | 'link') {
-    if (!profile) return;
-    const text =
-      kind === 'number'
-        ? formatSafeNumber(profile.safeNumber)
-        : `${window.location.origin}${window.location.pathname}?number=${encodeURIComponent(profile.safeNumber)}`;
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedType(kind);
-    setTimeout(() => setCopiedType(null), 1800);
+  function handleCopyNumber(num: string) {
+    navigator.clipboard?.writeText(formatSafeNumber(num)).catch(() => {});
+    setCopiedNumber(true);
+    setTimeout(() => setCopiedNumber(false), 1800);
   }
 
-  // First time onboarding or editing username
-  if (!profile || editingProfile) {
+  // Post-signup reveal card so user copies their dedicated login number
+  if (profile && sessionToken && showReveal) {
     return (
-      <div className="w-full max-w-[390px]">
-        <div className="mb-7 text-center">
-          <div className="mx-auto mb-4 flex justify-center">
-            <div className="flex h-20 w-20 items-center justify-center rounded-full bg-[#0084FF] font-display text-[13px] font-extrabold tracking-tight text-white shadow-sm">
-              SafeChat
-            </div>
+      <div className="w-full max-w-[420px] rounded-2xl border border-[#E2E6EC] bg-[#F8FAFC] p-6 text-center dark:border-[#1E2430] dark:bg-[#111620]">
+        <div className="mx-auto mb-4 flex justify-center">
+          <div className="relative">
+            <Avatar
+              name={profile.username}
+              color={profile.avatarColor}
+              imageUrl={profile.avatarUrl}
+              size="xl"
+            />
+            <span className="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#F8FAFC] bg-[#16A34A] text-white dark:border-[#111620]">
+              <ShieldCheck className="h-4 w-4" />
+            </span>
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
-            {profile ? 'Edit profile' : 'Create profile'}
-          </h1>
-          <p className="mt-1.5 text-sm text-[#64748B] dark:text-[#94A3B8]">
-            {profile
-              ? 'Update your username. Your SafeChat number stays the same.'
-              : 'Pick a username to get your private SafeChat number.'}
-          </p>
+        </div>
+        <h2 className="font-display text-xl font-bold text-[#0F172A] dark:text-white">
+          Save your SafeChat number
+        </h2>
+        <p className="mt-1.5 text-sm text-[#64748B] dark:text-[#94A3B8]">
+          This is your permanent number, {profile.username}. Use it with your password to sign back in anytime.
+        </p>
+
+        <div className="my-5 flex items-center justify-between gap-2 rounded-xl border border-[#E2E6EC] bg-white px-4 py-3.5 dark:border-[#242C3A] dark:bg-[#0B0E14]">
+          <span className="font-mono text-xl font-bold tracking-wider text-[#0F172A] tabular-nums dark:text-white">
+            {formatSafeNumber(profile.safeNumber)}
+          </span>
+          <button
+            type="button"
+            onClick={() => handleCopyNumber(profile.safeNumber)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#F0F2F5] px-3 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1A202C] dark:text-white dark:hover:bg-[#252D3D]"
+          >
+            {copiedNumber ? (
+              <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            <span>{copiedNumber ? 'Copied' : 'Copy'}</span>
+          </button>
         </div>
 
-        <form onSubmit={handleSaveProfile} className="space-y-4">
+        <button
+          type="button"
+          onClick={onFinishReveal}
+          className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0]"
+        >
+          <span>I saved my number — open chats</span>
+          <ArrowRight className="h-4 w-4" />
+        </button>
+      </div>
+    );
+  }
+
+  const displayPreviewName = username.trim() || fullName.trim() || 'You';
+
+  // Signed-out onboarding / sign-in view
+  return (
+    <div className="w-full max-w-[440px]">
+      <div className="mb-6 text-center">
+        <div className="mx-auto mb-3.5 flex justify-center">
+          <button
+            type="button"
+            onClick={onGoHome}
+            aria-label="Back to SafeChat home"
+            title="Back to home"
+            className="rounded-2xl transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-4 dark:focus-visible:ring-offset-[#0B0E14]"
+          >
+            <img
+              src="/src/assets/images/safechat_logo_1797715603791.jpg"
+              alt="SafeChat logo"
+              referrerPolicy="no-referrer"
+              className="h-16 w-16 rounded-2xl object-cover shadow-md"
+            />
+          </button>
+        </div>
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
+          {authMode === 'signup' ? 'Create your account' : 'Welcome back'}
+        </h1>
+        <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
+          {authMode === 'login'
+            ? 'Sign in with your dedicated 9 digit SafeChat number and password.'
+            : STEP_SUBTITLES[signupStep]}
+        </p>
+      </div>
+
+      {/* Mode switch */}
+      <div className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#141A24]">
+        <button
+          type="button"
+          onClick={() => {
+            setAuthMode('signup');
+            setSignupStep(1);
+            setError(null);
+          }}
+          className={`min-h-[42px] rounded-lg text-sm font-semibold transition-colors ${
+            authMode === 'signup'
+              ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E2636] dark:text-white'
+              : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+          }`}
+        >
+          Create account
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setAuthMode('login');
+            setError(null);
+          }}
+          className={`min-h-[42px] rounded-lg text-sm font-semibold transition-colors ${
+            authMode === 'login'
+              ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E2636] dark:text-white'
+              : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+          }`}
+        >
+          Sign in
+        </button>
+      </div>
+
+      {authMode === 'signup' ? (
+        <form onSubmit={handleSignup} className="space-y-4">
+          {/* Step progress indicator */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
+              <span>{STEP_LABELS[signupStep]}</span>
+              <span className="tabular-nums">Step {signupStep} of 4</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {([1, 2, 3, 4] as SignupStep[]).map((step) => (
+                <div
+                  key={step}
+                  className={`h-1.5 rounded-full transition-colors ${
+                    step <= signupStep
+                      ? 'bg-[#0084FF]'
+                      : 'bg-[#E2E8F0] dark:bg-[#1E2636]'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+
+          {signupStep === 1 && (
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="signup-fullname"
+                  className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                >
+                  Full name
+                </label>
+                <input
+                  id="signup-fullname"
+                  type="text"
+                  required
+                  maxLength={64}
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Alex Mensah"
+                  autoComplete="name"
+                  autoFocus
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="signup-username"
+                  className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                >
+                  Display name <span className="font-normal text-[#94A3B8]">(optional)</span>
+                </label>
+                <input
+                  id="signup-username"
+                  type="text"
+                  maxLength={32}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Shown to people you chat with"
+                  autoComplete="nickname"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                />
+              </div>
+            </div>
+          )}
+
+          {signupStep === 2 && (
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="signup-country"
+                    className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                  >
+                    Country
+                  </label>
+                  <select
+                    id="signup-country"
+                    value={country}
+                    onChange={(e) => setCountry(e.target.value)}
+                    required
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  >
+                    {COUNTRY_OPTIONS.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="signup-town"
+                    className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                  >
+                    Town / City
+                  </label>
+                  <input
+                    id="signup-town"
+                    type="text"
+                    required
+                    maxLength={64}
+                    value={town}
+                    onChange={(e) => setTown(e.target.value)}
+                    autoComplete="address-level2"
+                    autoFocus
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="signup-dob"
+                  className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                >
+                  Date of birth
+                </label>
+                <input
+                  id="signup-dob"
+                  type="date"
+                  required
+                  value={dateOfBirth}
+                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  autoComplete="bday"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="signup-about"
+                  className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                >
+                  About
+                </label>
+                <input
+                  id="signup-about"
+                  type="text"
+                  maxLength={160}
+                  value={about}
+                  onChange={(e) => setAbout(e.target.value)}
+                  placeholder="Hey there! I am using SafeChat."
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                />
+              </div>
+            </div>
+          )}
+
+          {signupStep === 3 && (
+            <div className="flex flex-col items-center gap-4 py-3 text-center">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+                onChange={handlePhotoSelected}
+              />
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={photoBusy}
+                aria-label={avatarUrl ? 'Change profile photo' : 'Upload profile photo'}
+                className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-[#0084FF] focus:ring-offset-4 dark:focus:ring-offset-[#0B0E14]"
+              >
+                <Avatar
+                  name={displayPreviewName}
+                  color={randomAvatarColor}
+                  imageUrl={avatarUrl}
+                  size="xl"
+                />
+                <span className="absolute bottom-0 right-0 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#0084FF] text-white shadow-sm transition-transform group-hover:scale-105 dark:border-[#0B0E14]">
+                  <Camera className="h-4 w-4" />
+                </span>
+              </button>
+
+              <div className="space-y-1">
+                <p className="font-display text-sm font-semibold text-[#0F172A] dark:text-white">
+                  {avatarUrl ? 'Looking good' : 'Add a profile photo'}
+                </p>
+                <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Optional. Photos are cropped square and compressed automatically.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={photoBusy}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F6] disabled:opacity-50 dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2636]"
+                >
+                  <Camera className="h-4 w-4" />
+                  <span>
+                    {photoBusy
+                      ? 'Processing...'
+                      : avatarUrl
+                        ? 'Change photo'
+                        : 'Upload photo'}
+                  </span>
+                </button>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setAvatarUrl('')}
+                    disabled={photoBusy}
+                    className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-[#DC2626]/30 px-3.5 text-sm font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/5 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {signupStep === 4 && (
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="signup-password"
+                  className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                >
+                  Create password
+                </label>
+                <div className="relative">
+                  <input
+                    id="signup-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 8 characters"
+                    autoComplete="new-password"
+                    autoFocus
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="signup-confirm"
+                  className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                >
+                  Confirm password
+                </label>
+                <input
+                  id="signup-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Repeat password"
+                  autoComplete="new-password"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                />
+              </div>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Your date of birth, country, and town stay private on your account. You’ll get your dedicated SafeChat number right after this step.
+              </p>
+            </div>
+          )}
+
+          {error && (
+            <p className="text-sm font-medium text-[#DC2626]" role="alert">
+              {error}
+            </p>
+          )}
+
+          <div className={signupStep === 1 ? 'block' : 'flex items-center gap-2.5'}>
+            {signupStep > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setSignupStep((s) => (s > 1 ? ((s - 1) as SignupStep) : 1));
+                }}
+                disabled={busy || photoBusy}
+                className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[#D8DEE8] bg-white px-4 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-[#F8FAFC] disabled:opacity-50 dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1B2230]"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>Back</span>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={busy || photoBusy}
+              className="flex min-h-[48px] w-full flex-1 items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+            >
+              <span>
+                {signupStep === 3
+                  ? avatarUrl
+                    ? 'Next'
+                    : 'Skip for now'
+                  : signupStep < 4
+                    ? 'Next'
+                    : busy
+                      ? 'Creating account...'
+                      : 'Create account & get number'}
+              </span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={handleLogin} className="space-y-4">
           <div>
             <label
-              htmlFor="entry-username"
+              htmlFor="login-number"
               className="mb-1.5 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
             >
-              Username
+              SafeChat number
             </label>
             <input
-              id="entry-username"
-              type="text"
-              maxLength={32}
-              value={usernameInput}
-              onChange={(e) => setUsernameInput(e.target.value)}
-              placeholder="alex"
-              autoComplete="off"
-              className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:focus:border-[#60A5FA]"
+              id="login-number"
+              type="tel"
+              inputMode="numeric"
+              required
+              maxLength={12}
+              value={loginNumber}
+              onChange={(e) => setLoginNumber(formatSafeNumber(e.target.value))}
+              placeholder="742 819 304"
+              autoComplete="username"
+              className="min-h-[48px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 py-2.5 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
             />
+          </div>
+
+          <div>
+            <label
+              htmlFor="login-password"
+              className="mb-1.5 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+            >
+              Password
+            </label>
+            <div className="relative">
+              <input
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                className="min-h-[48px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 pr-11 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
+              </button>
+            </div>
           </div>
 
           {error && (
@@ -181,171 +765,10 @@ export function RoomEntry({
             disabled={busy}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
           >
-            <span>{busy ? 'Saving...' : profile ? 'Save username' : 'Get my number'}</span>
+            <span>{busy ? 'Signing in...' : 'Sign in'}</span>
             <ArrowRight className="h-4 w-4" />
           </button>
-
-          {profile && (
-            <button
-              type="button"
-              onClick={() => {
-                setUsernameInput(profile.username);
-                setEditingProfile(false);
-                setError(null);
-              }}
-              className="min-h-[42px] w-full rounded-xl text-sm font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white"
-            >
-              Cancel
-            </button>
-          )}
         </form>
-      </div>
-    );
-  }
-
-  // Zangi style Home: Profile number card + Start chat by number + Recent chats
-  return (
-    <div className="w-full max-w-[440px] space-y-5">
-      {config.settings.maintenanceMode && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 p-3 text-sm text-[#92400E] dark:text-[#FBBF24]">
-          <Lock className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>SafeChat is paused for a short while.</span>
-        </div>
-      )}
-
-      {/* Own profile & dedicated SafeChat number */}
-      <div className="rounded-2xl border border-[#E2E6EC] bg-[#F8FAFC] p-5 dark:border-[#1E2430] dark:bg-[#111620]">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <Avatar name={profile.username} color={profile.avatarColor} size="lg" />
-            <div className="min-w-0">
-              <p className="truncate font-display text-base font-bold text-[#0F172A] dark:text-white">
-                {profile.username}
-              </p>
-              <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">My SafeChat number</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setUsernameInput(profile.username);
-              setEditingProfile(true);
-            }}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-white hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
-            aria-label="Edit username"
-            title="Edit username"
-          >
-            <Pencil className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E6EC] bg-white px-4 py-3 dark:border-[#242C3A] dark:bg-[#0B0E14]">
-          <span className="font-mono text-lg font-bold tracking-wider text-[#0F172A] tabular-nums dark:text-white">
-            {formatSafeNumber(profile.safeNumber)}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => copyValue('number')}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F0F2F5] px-2.5 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1A202C] dark:text-white dark:hover:bg-[#252D3D]"
-              title="Copy number"
-            >
-              {copiedType === 'number' ? (
-                <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              <span>{copiedType === 'number' ? 'Copied' : 'Copy'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => copyValue('link')}
-              className="inline-flex min-h-[34px] items-center justify-center rounded-lg bg-[#F0F2F5] px-2.5 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1A202C] dark:text-white dark:hover:bg-[#252D3D]"
-              title="Copy direct link"
-              aria-label="Copy direct link"
-            >
-              {copiedType === 'link' ? (
-                <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-              ) : (
-                <Link2 className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Start a 1 on 1 chat by SafeChat number */}
-      <form onSubmit={handleStartChat} className="space-y-2.5">
-        <label
-          htmlFor="target-safe-number"
-          className="block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
-        >
-          Message by number
-        </label>
-        <div className="flex items-center gap-2">
-          <input
-            id="target-safe-number"
-            type="tel"
-            inputMode="numeric"
-            maxLength={12}
-            value={targetNumber}
-            onChange={(e) => setTargetNumber(formatSafeNumber(e.target.value))}
-            placeholder="742 819 304"
-            autoComplete="off"
-            className="min-h-[46px] flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 py-2.5 font-mono text-sm tracking-wider text-[#0F172A] outline-none transition-colors placeholder:text-[#94A3B8] focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:focus:border-[#60A5FA]"
-          />
-          <button
-            type="submit"
-            disabled={busy || config.settings.maintenanceMode}
-            className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
-          >
-            <UserPlus className="h-4 w-4" />
-            <span>Chat</span>
-          </button>
-        </div>
-        {error && (
-          <p className="text-sm font-medium text-[#DC2626]" role="alert">
-            {error}
-          </p>
-        )}
-      </form>
-
-      {/* Recent 1 on 1 chats */}
-      {conversations.length > 0 && (
-        <div className="border-t border-[#E2E6EC] pt-4 dark:border-[#1E2430]">
-          <p className="mb-2 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">Chats</p>
-          <ul className="divide-y divide-[#E2E6EC] overflow-hidden rounded-2xl border border-[#E2E6EC] bg-white dark:divide-[#1E2430] dark:border-[#1E2430] dark:bg-[#111620]">
-            {conversations.map((item) => (
-              <li key={item.roomId}>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenChat({
-                      roomId: item.roomId,
-                      peerName: item.peerName,
-                      peerNumber: item.peerNumber,
-                      peerColor: item.peerColor,
-                    })
-                  }
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#171E2C]"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <Avatar name={item.peerName} color={item.peerColor} size="md" />
-                    <div className="min-w-0">
-                      <p className="truncate font-display text-sm font-semibold text-[#0F172A] dark:text-white">
-                        {item.peerName}
-                      </p>
-                      <p className="font-mono text-xs tabular-nums text-[#64748B] dark:text-[#94A3B8]">
-                        {formatSafeNumber(item.peerNumber)}
-                      </p>
-                    </div>
-                  </div>
-                  <ArrowRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
     </div>
   );

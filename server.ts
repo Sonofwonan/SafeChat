@@ -28,6 +28,7 @@ import {
   sanitizeText,
   store,
 } from './server/store.ts';
+import { persistence } from './server/persistence.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -246,57 +247,157 @@ app.post('/api/rooms/generate', (req: Request, res: Response) => {
   res.json({ roomId: code });
 });
 
-// Register or update a user profile and get a dedicated SafeChat number
-app.post('/api/profile/register', (req: Request, res: Response) => {
-  if (!checkIpLimit(req, 40)) {
-    res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+// Middleware to authenticate a signed-in SafeChat user via Bearer session token
+function requireUser(req: Request, res: Response, next: NextFunction): void {
+  const token = getBearerToken(req);
+  const user = store.getSessionUser(token);
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in with your SafeChat number and password.' });
     return;
   }
-  const { userId, username, avatarColor, preferredNumber } = req.body ?? {};
-  const cleanName = sanitizeText(username, 32);
-  if (!cleanName || cleanName.length < 2) {
-    res.status(400).json({ error: 'Choose a username with at least 2 characters.' });
+  const ban = store.isUserBanned(user.userId);
+  if (ban) {
+    res.status(403).json({ error: `This account is banned: ${ban.reason}` });
     return;
   }
-  const safeUserId =
-    typeof userId === 'string' && userId.trim().length >= 3
-      ? userId.trim().slice(0, 80)
-      : store.makeSimpleId('usr');
-  const safeColor =
-    typeof avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(avatarColor)
-      ? avatarColor
-      : AVATAR_COLORS[0];
-  const profile = store.registerOrGetProfile(
-    safeUserId,
-    cleanName,
-    safeColor,
-    typeof preferredNumber === 'string' ? preferredNumber : undefined
-  );
-  res.json({ profile });
+  res.locals.user = user;
+  res.locals.token = token;
+  next();
+}
+
+// Create a new SafeChat account (issues a unique 9-digit SafeChat number + session token)
+app.post('/api/account/register', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 20)) {
+    res.status(429).json({ error: 'Too many signup attempts. Please wait a minute.' });
+    return;
+  }
+  if (store.settings.maintenanceMode) {
+    res.status(503).json({ error: 'SafeChat is paused for a short while.' });
+    return;
+  }
+  const body = req.body ?? {};
+  const result = store.createAccount({
+    fullName: body.fullName,
+    username: body.username,
+    country: body.country,
+    town: body.town,
+    dateOfBirth: body.dateOfBirth,
+    about: body.about,
+    avatarColor: body.avatarColor,
+    avatarUrl: body.avatarUrl,
+    password: body.password,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  scheduleAdminSnapshot();
+  res.status(201).json({
+    profile: result.profile,
+    token: result.token,
+    conversations: [],
+    planId: store.getUserPlanId(result.profile.userId),
+  });
 });
 
-// Public lookup by dedicated SafeChat number (exposes only username, number, and color)
+// Sign in using dedicated 9-digit SafeChat number + password
+app.post('/api/account/login', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 25)) {
+    res.status(429).json({ error: 'Too many sign in attempts. Please wait a minute.' });
+    return;
+  }
+  const body = req.body ?? {};
+  const result = store.loginWithSafeNumber(body.safeNumber, body.password);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({
+    profile: result.profile,
+    token: result.token,
+    conversations: result.conversations,
+    planId: store.getUserPlanId(result.profile.userId),
+  });
+});
+
+// Sign out and revoke session token
+app.post('/api/account/logout', (req: Request, res: Response) => {
+  const token = getBearerToken(req);
+  if (token) store.revokeUserSession(token);
+  res.json({ ok: true });
+});
+
+// Fetch current authenticated user account + recent conversations
+app.get('/api/account/me', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({
+    profile: user,
+    conversations: store.getUserConversations(user.userId),
+    planId: store.getUserPlanId(user.userId),
+  });
+});
+
+// Update editable profile details for authenticated user
+app.patch('/api/account/profile', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const result = store.updateAccountProfile(user.userId, req.body ?? {});
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  for (const rId of store.rooms.keys()) {
+    const room = store.rooms.get(rId);
+    if (room?.members.has(user.userId)) {
+      pushRoomState(rId);
+    }
+  }
+  res.json({ profile: result.profile });
+});
+
+// Change password for authenticated user (revokes all other sessions)
+app.post('/api/account/password', requireUser, (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 10)) {
+    res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+    return;
+  }
+  const user = res.locals.user as { userId: string };
+  const token = String(res.locals.token ?? '');
+  const body = req.body ?? {};
+  const result = store.changeAccountPassword(user.userId, body.currentPassword, body.newPassword, token);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// Fetch conversations list for authenticated user
+app.get('/api/account/conversations', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({ conversations: store.getUserConversations(user.userId) });
+});
+
+// Legacy unauthenticated profile register disabled to prevent account takeover
+app.post('/api/profile/register', (_req: Request, res: Response) => {
+  res.status(410).json({ error: 'Use /api/account/register or /api/account/login to access your account.' });
+});
+
+// Public lookup by dedicated SafeChat number (never exposes DOB, town, country, or userId)
 app.get('/api/profile/:number', (req: Request, res: Response) => {
   if (!checkIpLimit(req, 60)) {
     res.status(429).json({ error: 'Too many lookups. Please wait a moment.' });
     return;
   }
-  const target = store.getProfileByNumber(req.params.number);
+  const target = store.getPublicProfileByNumber(req.params.number);
   if (!target) {
     res.status(404).json({ error: 'No user found with that SafeChat number.' });
     return;
   }
-  res.json({
-    profile: {
-      username: target.username,
-      safeNumber: target.safeNumber,
-      avatarColor: target.avatarColor,
-    },
-  });
+  res.json({ profile: target });
 });
 
-// Start or reopen a deterministic 1 on 1 chat between two SafeChat numbers
-app.post('/api/direct/start', (req: Request, res: Response) => {
+// Start or reopen a deterministic 1 on 1 chat between two SafeChat numbers (authenticated)
+app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
   if (!checkIpLimit(req, 40)) {
     res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
     return;
@@ -305,14 +406,15 @@ app.post('/api/direct/start', (req: Request, res: Response) => {
     res.status(503).json({ error: 'SafeChat is paused for a short while.' });
     return;
   }
-  const { userId, targetNumber } = req.body ?? {};
-  const caller =
-    typeof userId === 'string' ? store.profilesByUserId.get(userId.trim()) : undefined;
-  if (!caller) {
-    res.status(400).json({ error: 'Create your profile first.' });
-    return;
-  }
-  const cleanTarget = normalizeSafeNumber(targetNumber);
+  const caller = res.locals.user as {
+    userId: string;
+    username: string;
+    safeNumber: string;
+    avatarColor: string;
+    avatarUrl?: string;
+    about: string;
+  };
+  const cleanTarget = normalizeSafeNumber(req.body?.targetNumber);
   if (cleanTarget.length !== 9) {
     res.status(400).json({ error: 'Enter a valid 9 digit SafeChat number.' });
     return;
@@ -327,12 +429,33 @@ app.post('/api/direct/start', (req: Request, res: Response) => {
     return;
   }
   const roomId = makeDirectRoomId(caller.safeNumber, peer.safeNumber);
+  const now = Date.now();
+  store.upsertConversation(caller.userId, {
+    roomId,
+    peerNumber: peer.safeNumber,
+    peerName: peer.username,
+    peerColor: peer.avatarColor,
+    peerAvatarUrl: peer.avatarUrl || '',
+    peerAbout: peer.about,
+    lastOpenedAt: now,
+  });
+  store.upsertConversation(peer.userId, {
+    roomId,
+    peerNumber: caller.safeNumber,
+    peerName: caller.username,
+    peerColor: caller.avatarColor,
+    peerAvatarUrl: caller.avatarUrl || '',
+    peerAbout: caller.about,
+    lastOpenedAt: now,
+  });
   res.json({
     roomId,
     peer: {
       username: peer.username,
       safeNumber: peer.safeNumber,
       avatarColor: peer.avatarColor,
+      avatarUrl: peer.avatarUrl || '',
+      about: peer.about,
     },
   });
 });
@@ -465,6 +588,7 @@ app.patch('/api/admin/settings', requireAdmin, (req: Request, res: Response) => 
     store.settings.welcomeNotice = sanitizeText(body.welcomeNotice, 200);
   }
   store.addAudit('settings', 'info', 'Admin', 'Updated global SafeChat platform settings.');
+  persistence.saveSetting('settings', store.settings);
   broadcastPublicConfig();
   for (const rId of store.rooms.keys()) {
     pushRoomState(rId);
@@ -500,6 +624,7 @@ app.patch('/api/admin/rate-limits', requireAdmin, (req: Request, res: Response) 
     'Admin',
     `Updated rate limits (${store.rateLimits.maxMessagesPerWindow}/${store.rateLimits.windowSeconds}s, slow mode ${store.rateLimits.slowModeSeconds}s).`
   );
+  persistence.saveSetting('rateLimits', store.rateLimits);
   broadcastPublicConfig();
   scheduleAdminSnapshot();
   res.json({ rateLimits: store.rateLimits });
@@ -545,6 +670,7 @@ app.put('/api/admin/plans/:planId', requireAdmin, (req: Request, res: Response) 
     allowDualPhone: false,
   };
   store.addAudit('subscription', 'info', 'Admin', `Updated ${store.plans[planId].name} subscription tier.`);
+  persistence.saveSetting('plans', store.plans);
   broadcastPublicConfig();
   scheduleAdminSnapshot();
   res.json({ plan: store.plans[planId] });
@@ -570,6 +696,7 @@ app.post('/api/admin/payment-methods', requireAdmin, (req: Request, res: Respons
     proofLabel: sanitizeText(body.proofLabel, 60) || 'Payment Reference / Code',
   };
   store.paymentMethods.push(method);
+  persistence.saveSetting('paymentMethods', store.paymentMethods);
   store.addAudit('settings', 'info', 'Admin', `Added payment method: ${method.label}.`);
   broadcastPublicConfig();
   scheduleAdminSnapshot();
@@ -592,6 +719,7 @@ app.put('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Resp
   if (typeof body.requiresProofCode === 'boolean') target.requiresProofCode = body.requiresProofCode;
   if (typeof body.proofLabel === 'string') target.proofLabel = sanitizeText(body.proofLabel, 60) || target.proofLabel;
   store.addAudit('settings', 'info', 'Admin', `Updated payment method: ${target.label} (${target.enabled ? 'enabled' : 'disabled'}).`);
+  persistence.saveSetting('paymentMethods', store.paymentMethods);
   broadcastPublicConfig();
   scheduleAdminSnapshot();
   res.json({ paymentMethod: target });
@@ -604,6 +732,7 @@ app.delete('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: R
     return;
   }
   const [removed] = store.paymentMethods.splice(idx, 1);
+  persistence.saveSetting('paymentMethods', store.paymentMethods);
   store.addAudit('settings', 'warning', 'Admin', `Removed payment method: ${removed.label}.`);
   broadcastPublicConfig();
   scheduleAdminSnapshot();
@@ -675,6 +804,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
     );
   }
 
+  persistence.saveUpgradeRequest(target);
   scheduleAdminSnapshot();
   res.json({ request: target });
 });
@@ -707,6 +837,7 @@ app.post('/api/admin/rooms/:roomId/clear', requireAdmin, (req: Request, res: Res
     return;
   }
   room.messages = [];
+  persistence.clearRoomMessages(roomId);
   const notice = store.makeSystemMessage(roomId, 'Chat history cleared.');
   store.addMessageToRoom(room, notice);
   pushRoomState(roomId);
@@ -724,6 +855,7 @@ app.post('/api/admin/rooms/:roomId/close', requireAdmin, (req: Request, res: Res
   disconnectRoom(roomId, 'This room was closed by the administrator.');
   store.rooms.delete(roomId);
   roomSockets.delete(roomId);
+  persistence.deleteRoom(roomId);
   store.addAudit('room', 'critical', 'Admin', `Closed room ${roomId}.`, roomId);
   scheduleAdminSnapshot();
   res.json({ ok: true });
@@ -780,6 +912,7 @@ app.delete('/api/admin/rooms/:roomId/messages/:messageId', requireAdmin, (req: R
     res.status(404).json({ error: 'Message not found.' });
     return;
   }
+  persistence.deleteMessage(req.params.messageId);
   broadcastToRoom(roomId, { type: 'message:deleted', messageId: req.params.messageId });
   store.addAudit('moderation', 'warning', 'Admin', `Deleted a message in room ${roomId}.`, roomId);
   scheduleAdminSnapshot();
@@ -939,6 +1072,7 @@ app.post('/api/admin/users/:userId/ban', requireAdmin, (req: Request, res: Respo
     createdAt: Date.now(),
   };
   store.bans.set(userId, ban);
+  persistence.saveBan(ban);
   disconnectUser(userId, 'user:banned', `You have been banned: ${reason}`);
   for (const room of store.rooms.values()) {
     if (room.members.delete(userId)) {
@@ -959,6 +1093,7 @@ app.delete('/api/admin/bans/:userId', requireAdmin, (req: Request, res: Response
     return;
   }
   store.bans.delete(userId);
+  persistence.deleteBan(userId);
   store.addAudit('moderation', 'info', 'Admin', `Unbanned ${removed.userName}.`);
   scheduleAdminSnapshot();
   res.json({ ok: true });
@@ -1072,17 +1207,21 @@ userWss.on('connection', (ws: WebSocket) => {
         return;
       }
 
+      const sessionToken = typeof data.sessionToken === 'string' ? data.sessionToken : '';
+      const sessionUser = store.getSessionUser(sessionToken);
+      if (!sessionUser) {
+        safeSend(ws, { type: 'user:error', code: 'UNAUTHORIZED', message: 'Your session expired. Please sign in again.' });
+        ws.close(1008, 'Unauthorized');
+        return;
+      }
+
       const rawRoom = normalizeRoomCode(data.roomId);
       const roomId = rawRoom || generateRoomCode();
-      const userId =
-        typeof data.userId === 'string' && data.userId.trim().length >= 3
-          ? data.userId.trim().slice(0, 80)
-          : store.makeSimpleId('usr');
-      const userName = sanitizeText(data.userName, 36) || 'Guest';
-      const avatarColor =
-        typeof data.avatarColor === 'string' && AVATAR_COLORS.includes(data.avatarColor)
-          ? data.avatarColor
-          : AVATAR_COLORS[0];
+      const userId = sessionUser.userId;
+      const userName = sessionUser.username;
+      const avatarColor = AVATAR_COLORS.includes(sessionUser.avatarColor)
+        ? sessionUser.avatarColor
+        : AVATAR_COLORS[0];
 
       const ban = store.isUserBanned(userId);
       if (ban) {
@@ -1114,6 +1253,7 @@ userWss.on('connection', (ws: WebSocket) => {
           id: userId,
           name: userName,
           avatarColor,
+          avatarUrl: sessionUser.avatarUrl || '',
           planId: userPlan,
           isSubscribed: userPlan !== 'free',
           restrictedFromMessaging: store.isUserRestricted(userId),
@@ -1131,6 +1271,7 @@ userWss.on('connection', (ws: WebSocket) => {
         const userPlan = store.getUserPlanId(userId);
         existingMember.name = userName;
         existingMember.avatarColor = avatarColor;
+        existingMember.avatarUrl = sessionUser.avatarUrl || '';
         existingMember.online = true;
         existingMember.planId = userPlan;
         existingMember.isSubscribed = userPlan !== 'free';
@@ -1271,6 +1412,7 @@ userWss.on('connection', (ws: WebSocket) => {
       if (list.length === 0) delete msg.reactions[emoji];
       else msg.reactions[emoji] = list;
 
+      persistence.saveMessage(msg);
       broadcastToRoom(room.id, {
         type: 'message:reactions',
         messageId: msg.id,
@@ -1453,11 +1595,14 @@ adminWss.on('connection', (ws: WebSocket) => {
 
 // --- Frontend Serving (Vite Dev Middleware or Static Production dist/) ---
 async function start() {
+  await store.hydrateFromPersistence();
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: process.env.DISABLE_HMR !== 'true',
       },
       appType: 'spa',
@@ -1466,13 +1611,52 @@ async function start() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      const indexPath = path.join(distDir, 'index.html');
+      const cachedHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf-8') : '';
+      app.use(express.static(distDir, { index: false }));
       app.get('*', (req: Request, res: Response) => {
         if (req.path.startsWith('/api/')) {
           res.status(404).json({ error: 'Not found' });
           return;
         }
-        res.sendFile(path.join(distDir, 'index.html'));
+        if (!cachedHtml) {
+          res.sendFile(indexPath);
+          return;
+        }
+        const envAppUrl = (process.env.APP_URL ?? '').trim().replace(/\/+$/, '');
+        let origin = '';
+        if (envAppUrl.startsWith('https://') || envAppUrl.startsWith('http://')) {
+          try {
+            origin = new URL(envAppUrl).origin;
+          } catch {
+            origin = '';
+          }
+        }
+        if (!origin) {
+          const rawHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
+            .split(',')[0]
+            .trim();
+          const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : '';
+          const rawProto = String(req.headers['x-forwarded-proto'] ?? req.protocol ?? 'https')
+            .split(',')[0]
+            .trim();
+          const safeProto = rawProto === 'http' ? 'http' : 'https';
+          if (safeHost) origin = `${safeProto}://${safeHost}`;
+        }
+        if (!origin) {
+          res.type('html').send(cachedHtml);
+          return;
+        }
+        const logoUrl = `${origin}/safechat-logo.jpg`;
+        const pageUrl = `${origin}/`;
+        const enriched = cachedHtml
+          .replaceAll('content="/safechat-logo.jpg"', `content="${logoUrl}"`)
+          .replaceAll('"image": "/safechat-logo.jpg"', `"image": "${logoUrl}"`)
+          .replace(
+            '</head>',
+            `    <meta property="og:url" content="${pageUrl}" />\n    <link rel="canonical" href="${pageUrl}" />\n  </head>`
+          );
+        res.type('html').send(enriched);
       });
     }
   }
