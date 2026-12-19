@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -10,10 +10,13 @@ import {
   Search,
   Sun,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import type {
   ConversationItem,
+  ConversationKind,
+  GroupInvitePreview,
   PlanId,
   PublicAppConfig,
   UserProfile,
@@ -28,6 +31,10 @@ interface ActivePeerInfo {
   number: string;
   color: string;
   avatarUrl?: string;
+  kind?: ConversationKind;
+  memberCount?: number;
+  inviteToken?: string;
+  isGroupAdmin?: boolean;
 }
 
 interface WhatsAppShellProps {
@@ -37,6 +44,9 @@ interface WhatsAppShellProps {
   activeRoomId: string;
   activePeer: ActivePeerInfo | null;
   initialTargetNumber?: string;
+  pendingInviteToken?: string;
+  onClearPendingInvite?: () => void;
+  onRefreshConversations?: () => void;
   config: PublicAppConfig;
   dark: boolean;
   onToggleDark: () => void;
@@ -49,6 +59,10 @@ interface WhatsAppShellProps {
     peerNumber: string;
     peerColor: string;
     peerAvatarUrl?: string;
+    kind?: ConversationKind;
+    memberCount?: number;
+    inviteToken?: string;
+    isGroupAdmin?: boolean;
   }) => void;
   onCloseChat: () => void;
   onPlanChange: (planId: PlanId) => void;
@@ -62,6 +76,9 @@ export function WhatsAppShell({
   activeRoomId,
   activePeer,
   initialTargetNumber = '',
+  pendingInviteToken = '',
+  onClearPendingInvite,
+  onRefreshConversations,
   config,
   dark,
   onToggleDark,
@@ -74,25 +91,71 @@ export function WhatsAppShell({
   onRequestUpgrade,
 }: WhatsAppShellProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [newChatOpen, setNewChatOpen] = useState(Boolean(initialTargetNumber));
+  const [listFilter, setListFilter] = useState<'all' | 'direct' | 'group'>('all');
+  const [drawerMode, setDrawerMode] = useState<'none' | 'direct' | 'group'>(
+    initialTargetNumber ? 'direct' : 'none'
+  );
   const [targetNumber, setTargetNumber] = useState(formatSafeNumber(initialTargetNumber));
+  const [groupName, setGroupName] = useState('');
+  const [groupDescription, setGroupDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedType, setCopiedType] = useState<'number' | 'link' | null>(null);
 
+  // Join-group invite modal state
+  const [invitePreview, setInvitePreview] = useState<GroupInvitePreview | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [joiningInvite, setJoiningInvite] = useState(false);
+
   const hasActiveChat = Boolean(activeRoomId && activePeer);
+
+  useEffect(() => {
+    if (!pendingInviteToken) {
+      setInvitePreview(null);
+      setInviteError(null);
+      return;
+    }
+    let cancelled = false;
+    setInviteLoading(true);
+    setInviteError(null);
+    fetch(`/api/groups/invite/${encodeURIComponent(pendingInviteToken)}`, {
+      headers: { Authorization: `Bearer ${sessionToken}` },
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok || !data?.preview) {
+          setInviteError(data?.error || 'This group invite link is invalid or has expired.');
+          setInvitePreview(null);
+          return;
+        }
+        setInvitePreview(data.preview as GroupInvitePreview);
+      })
+      .catch(() => {
+        if (!cancelled) setInviteError('Could not load group invite details.');
+      })
+      .finally(() => {
+        if (!cancelled) setInviteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingInviteToken, sessionToken]);
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const digits = normalizeSafeNumber(searchQuery);
-    if (!q && !digits) return conversations;
     return conversations.filter((c) => {
+      const kind: ConversationKind = c.kind === 'group' ? 'group' : 'direct';
+      if (listFilter !== 'all' && kind !== listFilter) return false;
+      if (!q && !digits) return true;
       if (c.peerName.toLowerCase().includes(q)) return true;
       if ((c.lastMessagePreview ?? '').toLowerCase().includes(q)) return true;
-      if (digits && normalizeSafeNumber(c.peerNumber).includes(digits)) return true;
+      if (kind === 'direct' && digits && normalizeSafeNumber(c.peerNumber).includes(digits)) return true;
       return false;
     });
-  }, [conversations, searchQuery]);
+  }, [conversations, searchQuery, listFilter]);
 
   async function handleStartChat(e: React.FormEvent) {
     e.preventDefault();
@@ -126,18 +189,117 @@ export function WhatsAppShell({
         return;
       }
       setTargetNumber('');
-      setNewChatOpen(false);
+      setDrawerMode('none');
       onOpenChat({
         roomId: data.roomId,
         peerName: data.peer.username,
         peerNumber: data.peer.safeNumber,
         peerColor: data.peer.avatarColor,
         peerAvatarUrl: data.peer.avatarUrl || '',
+        kind: 'direct',
       });
     } catch {
       setError('Could not connect right now. Please try again.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleCreateGroup(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (config.settings.maintenanceMode) {
+      setError('SafeChat is paused for a short while.');
+      return;
+    }
+    if (config.settings.pauseNewGroups) {
+      setError('Creating new groups is temporarily paused by the administrator.');
+      return;
+    }
+    const trimmed = groupName.trim();
+    if (trimmed.length < 2) {
+      setError('Enter a group name (at least 2 characters).');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/groups/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          name: trimmed,
+          description: groupDescription.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Could not create that group.');
+        return;
+      }
+      const grp = data.group;
+      setGroupName('');
+      setGroupDescription('');
+      setDrawerMode('none');
+      onOpenChat({
+        roomId: data.conversationId,
+        peerName: grp?.title || trimmed,
+        peerNumber: '',
+        peerColor: grp?.avatarColor || AVATAR_COLORS[0],
+        peerAvatarUrl: grp?.avatarUrl || '',
+        kind: 'group',
+        memberCount: grp?.memberIds?.length ?? 1,
+        inviteToken: data.inviteToken || grp?.inviteToken,
+        isGroupAdmin: true,
+      });
+      onRefreshConversations?.();
+    } catch {
+      setError('Could not connect right now. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAcceptInvite() {
+    if (!pendingInviteToken) return;
+    setJoiningInvite(true);
+    setInviteError(null);
+    try {
+      const res = await fetch('/api/groups/join', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ token: pendingInviteToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setInviteError(data.error || 'Could not join this group.');
+        return;
+      }
+      const grp = data.group;
+      onClearPendingInvite?.();
+      onOpenChat({
+        roomId: data.conversationId,
+        peerName: grp?.title || invitePreview?.name || 'Group',
+        peerNumber: '',
+        peerColor: grp?.avatarColor || invitePreview?.avatarColor || AVATAR_COLORS[0],
+        peerAvatarUrl: grp?.avatarUrl || invitePreview?.avatarUrl || '',
+        kind: 'group',
+        memberCount: grp?.memberIds?.length ?? (invitePreview?.memberCount ?? 1) + 1,
+        inviteToken: grp?.inviteToken,
+        isGroupAdmin: Boolean(
+          grp?.creatorId === profile.userId || grp?.adminIds?.includes(profile.userId)
+        ),
+      });
+      onRefreshConversations?.();
+    } catch {
+      setInviteError('Could not connect right now. Please try again.');
+    } finally {
+      setJoiningInvite(false);
     }
   }
 
@@ -185,18 +347,34 @@ export function WhatsAppShell({
             <button
               type="button"
               onClick={() => {
-                setNewChatOpen((open) => !open);
+                setDrawerMode((m) => (m === 'direct' ? 'none' : 'direct'));
                 setError(null);
               }}
-              aria-label="New chat"
-              title="New chat"
+              aria-label="New 1-on-1 chat"
+              title="New 1-on-1 chat"
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
-                newChatOpen
+                drawerMode === 'direct'
                   ? 'bg-[#0084FF]/15 text-[#0084FF]'
                   : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
               }`}
             >
               <MessageSquarePlus className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerMode((m) => (m === 'group' ? 'none' : 'group'));
+                setError(null);
+              }}
+              aria-label="New group"
+              title="New group"
+              className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                drawerMode === 'group'
+                  ? 'bg-[#0084FF]/15 text-[#0084FF]'
+                  : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
+              }`}
+            >
+              <Users className="h-5 w-5" />
             </button>
             <button
               type="button"
@@ -227,16 +405,16 @@ export function WhatsAppShell({
           </div>
         )}
 
-        {/* Search bar */}
-        <div className="shrink-0 border-b border-[#F1F5F9] px-3 py-2.5 dark:border-[#1A202C]">
+        {/* Search bar & filter tabs */}
+        <div className="shrink-0 space-y-2 border-b border-[#F1F5F9] px-3 py-2.5 dark:border-[#1A202C]">
           <div className="relative flex items-center">
             <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#64748B] dark:text-[#94A3B8]" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search chats or number"
-              aria-label="Search chats or number"
+              placeholder="Search chats, groups, or number"
+              aria-label="Search chats, groups, or number"
               className="min-h-[40px] w-full rounded-xl bg-[#F1F5F9] pl-9 pr-9 text-sm text-[#0F172A] outline-none transition-colors placeholder:text-[#64748B] focus:bg-[#E8EEF5] dark:bg-[#141A24] dark:text-white dark:placeholder:text-[#64748B] dark:focus:bg-[#1A2230]"
             />
             {searchQuery && (
@@ -250,19 +428,39 @@ export function WhatsAppShell({
               </button>
             )}
           </div>
+          <div className="flex items-center gap-1.5">
+            {([
+              { id: 'all', label: 'All' },
+              { id: 'direct', label: '1-on-1' },
+              { id: 'group', label: 'Groups' },
+            ] as const).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setListFilter(tab.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  listFilter === tab.id
+                    ? 'bg-[#0084FF]/12 text-[#0084FF]'
+                    : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1A2230] dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Toggleable New Chat drawer */}
-        {newChatOpen && (
+        {/* Toggleable New 1-on-1 Chat drawer */}
+        {drawerMode === 'direct' && (
           <div className="shrink-0 border-b border-[#E2E6EC] bg-[#F8FAFC] px-3.5 py-3 dark:border-[#1E2430] dark:bg-[#111620]">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
-                Start a new chat
+                Start a 1-on-1 chat
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  setNewChatOpen(false);
+                  setDrawerMode('none');
                   setError(null);
                 }}
                 aria-label="Close new chat"
@@ -322,8 +520,8 @@ export function WhatsAppShell({
                 <button
                   type="button"
                   onClick={() => copyValue('link')}
-                  aria-label="Copy invite link"
-                  title="Copy invite link"
+                  aria-label="Copy personal chat link"
+                  title="Copy personal chat link"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#E2E8F0] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
                 >
                   {copiedType === 'link' ? (
@@ -337,6 +535,65 @@ export function WhatsAppShell({
           </div>
         )}
 
+        {/* Toggleable Create Group drawer */}
+        {drawerMode === 'group' && (
+          <div className="shrink-0 border-b border-[#E2E6EC] bg-[#F8FAFC] px-3.5 py-3 dark:border-[#1E2430] dark:bg-[#111620]">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                Create invite-link group
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerMode('none');
+                  setError(null);
+                }}
+                aria-label="Close create group"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateGroup} className="space-y-2">
+              <input
+                type="text"
+                maxLength={60}
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="Group name"
+                autoFocus
+                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 py-2 text-sm text-[#0F172A] outline-none transition-colors placeholder:text-[#94A3B8] focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              />
+              <input
+                type="text"
+                maxLength={200}
+                value={groupDescription}
+                onChange={(e) => setGroupDescription(e.target.value)}
+                placeholder="Short description (optional)"
+                className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 py-1.5 text-xs text-[#0F172A] outline-none transition-colors placeholder:text-[#94A3B8] focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              />
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  People join only with your invite link.
+                </span>
+                <button
+                  type="submit"
+                  disabled={busy || config.settings.maintenanceMode || config.settings.pauseNewGroups}
+                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>{busy ? '...' : 'Create group'}</span>
+                </button>
+              </div>
+              {error && (
+                <p className="text-xs font-medium text-[#DC2626]" role="alert">
+                  {error}
+                </p>
+              )}
+            </form>
+          </div>
+        )}
+
         {/* Full-height scrollable conversation list */}
         <div className="safechat-scroll flex-1 overflow-y-auto">
           {filteredConversations.length === 0 ? (
@@ -347,23 +604,36 @@ export function WhatsAppShell({
                     No conversations yet
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                    Start a private chat with someone’s 9 digit SafeChat number.
+                    Start a 1-on-1 chat using a SafeChat number or create an invite-link group.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewChatOpen(true);
-                      setError(null);
-                    }}
-                    className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0]"
-                  >
-                    <MessageSquarePlus className="h-4 w-4" />
-                    <span>New chat</span>
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerMode('direct');
+                        setError(null);
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
+                    >
+                      <MessageSquarePlus className="h-4 w-4" />
+                      <span>New chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerMode('group');
+                        setError(null);
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#D8DEE8] bg-white px-3.5 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2430]"
+                    >
+                      <Users className="h-4 w-4" />
+                      <span>New group</span>
+                    </button>
+                  </div>
                 </>
               ) : (
                 <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-                  No chats match “{searchQuery}”.
+                  No conversations match this filter.
                 </p>
               )}
             </div>
@@ -371,6 +641,7 @@ export function WhatsAppShell({
             <ul>
               {filteredConversations.map((item) => {
                 const isSelected = item.roomId === activeRoomId && hasActiveChat;
+                const isGroup = item.kind === 'group';
                 return (
                   <li key={item.roomId}>
                     <button
@@ -382,6 +653,10 @@ export function WhatsAppShell({
                           peerNumber: item.peerNumber,
                           peerColor: item.peerColor,
                           peerAvatarUrl: item.peerAvatarUrl,
+                          kind: isGroup ? 'group' : 'direct',
+                          memberCount: item.memberCount,
+                          inviteToken: item.inviteToken,
+                          isGroupAdmin: item.isGroupAdmin,
                         })
                       }
                       className={`flex h-[72px] w-full items-center gap-3 px-3.5 text-left transition-colors ${
@@ -390,12 +665,22 @@ export function WhatsAppShell({
                           : 'hover:bg-[#F8FAFC] dark:hover:bg-[#141A24]'
                       }`}
                     >
-                      <Avatar
-                        name={item.peerName}
-                        color={item.peerColor}
-                        imageUrl={item.peerAvatarUrl}
-                        size="lg"
-                      />
+                      <div className="relative shrink-0">
+                        <Avatar
+                          name={item.peerName}
+                          color={item.peerColor}
+                          imageUrl={item.peerAvatarUrl}
+                          size="lg"
+                        />
+                        {isGroup && (
+                          <span
+                            className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-white bg-[#0084FF] text-white dark:border-[#0E131B]"
+                            title="Group conversation"
+                          >
+                            <Users className="h-2.5 w-2.5" />
+                          </span>
+                        )}
+                      </div>
                       <div className="flex h-full min-w-0 flex-1 flex-col justify-center border-b border-[#F1F5F9] dark:border-[#1A202C]">
                         <div className="flex items-baseline justify-between gap-2">
                           <p className="truncate font-display text-[15px] font-semibold text-[#0F172A] dark:text-white">
@@ -414,7 +699,10 @@ export function WhatsAppShell({
                           ) : null}
                         </div>
                         <p className="mt-0.5 truncate text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-                          {item.lastMessagePreview || formatSafeNumber(item.peerNumber)}
+                          {item.lastMessagePreview ||
+                            (isGroup
+                              ? `${item.memberCount ?? 1} member${(item.memberCount ?? 1) === 1 ? '' : 's'}`
+                              : formatSafeNumber(item.peerNumber))}
                         </p>
                       </div>
                     </button>
@@ -426,7 +714,7 @@ export function WhatsAppShell({
         </div>
       </aside>
 
-      {/* Right Pane: Active chat or calm welcome screen */}
+      {/* Right Pane: Active chat */}
       <section
         className={`flex min-w-0 flex-1 flex-col bg-[#F8FAFC] dark:bg-[#0B0E14] ${
           hasActiveChat ? 'flex' : 'hidden md:flex'
@@ -436,6 +724,7 @@ export function WhatsAppShell({
           <MessengerClient
             key={activeRoomId}
             roomId={activeRoomId}
+            activeKind={activePeer.kind}
             userId={profile.userId}
             userName={profile.username}
             avatarColor={profile.avatarColor || AVATAR_COLORS[0]}
@@ -449,11 +738,100 @@ export function WhatsAppShell({
             onToggleDark={onToggleDark}
             onConfigUpdate={onConfigUpdate}
             onLeave={onCloseChat}
+            onGroupUpdated={onRefreshConversations}
             onPlanChange={onPlanChange}
             onRequestUpgrade={onRequestUpgrade}
           />
         ) : null}
       </section>
+
+      {/* Join Group via Invite Link Modal */}
+      {pendingInviteToken && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl border border-[#E2E6EC] bg-white p-6 shadow-xl dark:border-[#242C3A] dark:bg-[#111620]">
+            <div className="flex items-start justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
+                Group invite
+              </h2>
+              <button
+                type="button"
+                onClick={() => onClearPendingInvite?.()}
+                aria-label="Close invite"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {inviteLoading ? (
+              <p className="py-8 text-center text-sm text-[#64748B] dark:text-[#94A3B8]">
+                Loading group details...
+              </p>
+            ) : invitePreview ? (
+              <div className="mt-4 flex flex-col items-center text-center">
+                <Avatar
+                  name={invitePreview.name}
+                  color={invitePreview.avatarColor}
+                  imageUrl={invitePreview.avatarUrl}
+                  size="lg"
+                />
+                <h3 className="mt-3 font-display text-base font-bold text-[#0F172A] dark:text-white">
+                  {invitePreview.name}
+                </h3>
+                {invitePreview.description && (
+                  <p className="mt-1 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+                    {invitePreview.description}
+                  </p>
+                )}
+                <p className="mt-2 text-xs font-medium text-[#64748B] dark:text-[#94A3B8]">
+                  {invitePreview.memberCount} / {invitePreview.maxMembers} members
+                </p>
+
+                {inviteError && (
+                  <p className="mt-3 text-xs font-medium text-[#DC2626]" role="alert">
+                    {inviteError}
+                  </p>
+                )}
+
+                {!invitePreview.inviteEnabled && !invitePreview.alreadyMember ? (
+                  <p className="mt-3 text-xs font-medium text-[#D97706]">
+                    Invites are currently turned off for this group.
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={joiningInvite}
+                    onClick={handleAcceptInvite}
+                    className="mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                  >
+                    <Users className="h-4 w-4" />
+                    <span>
+                      {joiningInvite
+                        ? 'Joining...'
+                        : invitePreview.alreadyMember
+                        ? 'Open group'
+                        : 'Join group'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="mt-4 space-y-4 text-center">
+                <p className="text-sm text-[#DC2626]">
+                  {inviteError || 'Invite link not found.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onClearPendingInvite?.()}
+                  className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[#D8DEE8] px-4 text-sm font-semibold text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#242C3A] dark:text-white dark:hover:bg-[#1E2430]"
+                >
+                  Close
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

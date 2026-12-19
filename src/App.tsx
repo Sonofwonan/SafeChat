@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
-import type { ConversationItem, PlanId, PublicAppConfig, UserProfile } from '../shared/types';
-import { THEME_PRESETS, normalizeSafeNumber } from '../shared/types';
+import type { ConversationItem, ConversationKind, GeoLocationInfo, PlanId, PublicAppConfig, UserProfile } from '../shared/types';
+import { DEFAULT_GEO_INFO, THEME_PRESETS, normalizeSafeNumber } from '../shared/types';
 import { HomePage } from './components/HomePage';
 import { RoomEntry } from './components/RoomEntry';
 import { WhatsAppShell } from './components/WhatsAppShell';
@@ -68,19 +68,22 @@ const FALLBACK_CONFIG: PublicAppConfig = {
   themes: THEME_PRESETS,
   settings: {
     maintenanceMode: false,
-    pauseNewRooms: false,
-    allowGuestAccess: true,
+    allowRegistrations: true,
+    pauseNewGroups: false,
+    groupInvitesEnabled: true,
     imageUploadsEnabled: true,
+    voiceCallsEnabled: true,
+    videoCallsEnabled: true,
+    reactionsEnabled: true,
+    customThemesEnabled: true,
     showUpgradePrompts: true,
-    showDualPhoneMode: false,
-    requireRoomCode: false,
     allowFreeReplyToPaid: true,
     sponsorSharesFeatures: true,
     blurUnpaidContent: true,
     defaultTheme: 'messenger',
     upgradeHeadline: 'Unlock full private chat',
     upgradeSubtitle: 'Choose a plan starting from 3 months. Once one person subscribes, the other can reply and answer calls freely.',
-    welcomeNotice: 'Private one on one chat with your dedicated SafeChat number.',
+    welcomeNotice: 'Private one-on-one chats and invite-link groups with your dedicated SafeChat number.',
   },
   rateLimits: {
     windowSeconds: 5,
@@ -89,6 +92,7 @@ const FALLBACK_CONFIG: PublicAppConfig = {
     maxMessageLength: 1000,
     maxImageKB: 500,
     maxMembersPerRoom: 2,
+    maxGroupMembers: 50,
   },
   broadcast: null,
 };
@@ -172,6 +176,7 @@ export default function App() {
     }
   });
   const [config, setConfig] = useState<PublicAppConfig>(FALLBACK_CONFIG);
+  const [geo, setGeo] = useState<GeoLocationInfo>(DEFAULT_GEO_INFO);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => window.location.hash === '#admin');
 
   // Signed-out view defaults to the dedicated homepage before onboarding
@@ -191,15 +196,20 @@ export default function App() {
     number: string;
     color: string;
     avatarUrl?: string;
+    kind?: ConversationKind;
+    memberCount?: number;
+    inviteToken?: string;
+    isGroupAdmin?: boolean;
   } | null>(null);
   const [initialTargetNumber] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
     return normalizeSafeNumber(params.get('number') ?? '');
   });
-  const [roomId, setRoomId] = useState<string>(() => {
+  const [pendingInviteToken, setPendingInviteToken] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
-    return (params.get('room') ?? '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24);
+    return (params.get('invite') ?? '').trim().slice(0, 64);
   });
+  const [roomId, setRoomId] = useState<string>('');
   const [currentPlanId, setCurrentPlanId] = useState<PlanId>('free');
 
   // Upgrade modal state
@@ -245,6 +255,14 @@ export default function App() {
 
   useEffect(() => {
     loadPublicConfig();
+    fetch('/api/geo')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data.countryCode === 'string' && typeof data.currencyCode === 'string') {
+          setGeo(data as GeoLocationInfo);
+        }
+      })
+      .catch(() => {});
     const onHash = () => setIsAdminRoute(window.location.hash === '#admin');
     window.addEventListener('hashchange', onHash);
     // Clean up any legacy sensitive keys from older builds
@@ -306,6 +324,10 @@ export default function App() {
     peerNumber: string;
     peerColor: string;
     peerAvatarUrl?: string;
+    kind?: ConversationKind;
+    memberCount?: number;
+    inviteToken?: string;
+    isGroupAdmin?: boolean;
   }) {
     setRoomId(params.roomId);
     setActivePeer({
@@ -313,6 +335,10 @@ export default function App() {
       number: params.peerNumber,
       color: params.peerColor,
       avatarUrl: params.peerAvatarUrl,
+      kind: params.kind ?? 'direct',
+      memberCount: params.memberCount,
+      inviteToken: params.inviteToken,
+      isGroupAdmin: params.isGroupAdmin,
     });
     setConversations((prev) => [
       {
@@ -321,12 +347,15 @@ export default function App() {
         peerColor: params.peerColor,
         peerAvatarUrl: params.peerAvatarUrl,
         roomId: params.roomId,
+        kind: params.kind ?? 'direct',
+        memberCount: params.memberCount,
+        inviteToken: params.inviteToken,
+        isGroupAdmin: params.isGroupAdmin,
         lastOpenedAt: Date.now(),
       },
       ...prev.filter((c) => c.roomId !== params.roomId),
     ]);
-    const nextUrl = `${window.location.pathname}?room=${encodeURIComponent(params.roomId)}`;
-    history.replaceState(null, '', nextUrl);
+    history.replaceState(null, '', window.location.pathname);
   }
 
   function handleCloseChat() {
@@ -334,6 +363,15 @@ export default function App() {
     setRoomId('');
     history.replaceState(null, '', window.location.pathname);
     if (sessionToken) refreshConversations(sessionToken);
+  }
+
+  function handleClearPendingInvite() {
+    setPendingInviteToken('');
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('invite')) {
+      url.searchParams.delete('invite');
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
   }
 
   // Isolated Admin route — only reachable via direct #admin URL, never shown in Messenger UI
@@ -358,6 +396,9 @@ export default function App() {
           activeRoomId={roomId}
           activePeer={activePeer}
           initialTargetNumber={initialTargetNumber}
+          pendingInviteToken={pendingInviteToken}
+          onClearPendingInvite={handleClearPendingInvite}
+          onRefreshConversations={() => refreshConversations(sessionToken)}
           config={config}
           dark={dark}
           onToggleDark={() => setDark((d) => !d)}
@@ -432,6 +473,7 @@ export default function App() {
               sessionToken={sessionToken}
               initialAuthMode={authEntryMode}
               lastSafeNumber={lastSafeNumber}
+              geo={geo}
               showReveal={showReveal}
               onGoHome={() => {
                 setUnauthView('home');
@@ -458,6 +500,7 @@ export default function App() {
       <UpgradeModal
         open={upgradeOpen}
         config={config}
+        geo={geo}
         currentPlanId={currentPlanId}
         suggestedPlanId={upgradeMeta.suggestedPlan}
         userId={profile?.userId || ''}

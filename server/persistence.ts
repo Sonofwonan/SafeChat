@@ -28,6 +28,16 @@ export interface StoredSessionRecord {
 
 export interface StoredRoomRecord {
   id: string;
+  kind?: 'direct' | 'group';
+  title?: string;
+  description?: string;
+  avatarColor?: string;
+  avatarUrl?: string;
+  creatorId?: string;
+  inviteToken?: string;
+  inviteEnabled?: boolean;
+  memberIds?: string[];
+  adminIds?: string[];
   theme: ThemeId;
   locked: boolean;
   planId: PlanId;
@@ -202,6 +212,7 @@ export const persistence = {
       .map((r) => ({
         userId: String(r.user_id),
         roomId: String(r.room_id),
+        kind: (r.kind === 'group' ? 'group' : 'direct') as 'direct' | 'group',
         peerNumber: String(r.peer_number ?? ''),
         peerName: String(r.peer_name ?? ''),
         peerColor: String(r.peer_color ?? '#0084FF'),
@@ -216,6 +227,16 @@ export const persistence = {
       .filter((r) => typeof r.id === 'string')
       .map((r) => ({
         id: String(r.id),
+        kind: (r.kind === 'group' ? 'group' : 'direct') as 'direct' | 'group',
+        title: typeof r.title === 'string' ? r.title : '',
+        description: typeof r.description === 'string' ? r.description : '',
+        avatarColor: typeof r.avatar_color === 'string' ? r.avatar_color : '#0084FF',
+        avatarUrl: typeof r.avatar_url === 'string' ? r.avatar_url : '',
+        creatorId: typeof r.creator_id === 'string' ? r.creator_id : '',
+        inviteToken: typeof r.invite_token === 'string' ? r.invite_token : undefined,
+        inviteEnabled: r.invite_enabled !== false,
+        memberIds: Array.isArray(r.member_ids) ? r.member_ids.map(String) : [],
+        adminIds: Array.isArray(r.admin_ids) ? r.admin_ids.map(String) : [],
         theme: String(r.theme ?? 'messenger') as ThemeId,
         locked: Boolean(r.locked),
         planId: (r.plan_id === 'pro' || r.plan_id === 'business' ? r.plan_id : 'free') as PlanId,
@@ -332,6 +353,11 @@ export const persistence = {
     void sbDelete('safechat_sessions', { user_id: userId });
   },
 
+  deleteAccount(userId: string): void {
+    if (!getSupabaseConfig()) return;
+    void sbDelete('safechat_users', { user_id: userId });
+  },
+
   saveConversation(userId: string, item: ConversationItem): void {
     if (!getSupabaseConfig()) return;
     void sbUpsert(
@@ -339,6 +365,7 @@ export const persistence = {
       {
         user_id: userId,
         room_id: item.roomId,
+        kind: item.kind ?? 'direct',
         peer_number: item.peerNumber,
         peer_name: item.peerName,
         peer_color: item.peerColor,
@@ -352,12 +379,32 @@ export const persistence = {
     );
   },
 
+  deleteConversation(userId: string, roomId: string): void {
+    if (!getSupabaseConfig()) return;
+    void sbDelete('safechat_conversations', { user_id: userId, room_id: roomId });
+  },
+
+  deleteRoomConversations(roomId: string): void {
+    if (!getSupabaseConfig()) return;
+    void sbDelete('safechat_conversations', { room_id: roomId });
+  },
+
   saveRoom(room: StoredRoomRecord): void {
     if (!getSupabaseConfig()) return;
     void sbUpsert(
       'safechat_rooms',
       {
         id: room.id,
+        kind: room.kind ?? 'direct',
+        title: room.title ?? '',
+        description: room.description ?? '',
+        avatar_color: room.avatarColor ?? '#0084FF',
+        avatar_url: room.avatarUrl ?? '',
+        creator_id: room.creatorId ?? '',
+        invite_token: room.inviteToken ?? null,
+        invite_enabled: room.inviteEnabled !== false,
+        member_ids: room.memberIds ?? [],
+        admin_ids: room.adminIds ?? [],
         theme: room.theme,
         locked: room.locked,
         plan_id: room.planId,
@@ -371,6 +418,7 @@ export const persistence = {
   deleteRoom(roomId: string): void {
     if (!getSupabaseConfig()) return;
     void sbDelete('safechat_rooms', { id: roomId });
+    void sbDelete('safechat_conversations', { room_id: roomId });
   },
 
   saveMessage(message: ChatMessage): void {

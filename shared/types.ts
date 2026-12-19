@@ -98,16 +98,34 @@ export interface PublicUserProfile {
   about: string;
 }
 
+export type ConversationKind = 'direct' | 'group';
+
 export interface ConversationItem {
   peerNumber: string;
   peerName: string;
   peerColor: string;
   peerAvatarUrl?: string;
   peerAbout?: string;
-  roomId: string;
+  roomId: string; // conversationId: "D<numA><numB>" for 1-on-1, "G<hex>" for groups
+  kind?: ConversationKind;
+  memberCount?: number;
+  inviteToken?: string;
+  isGroupAdmin?: boolean;
   lastMessagePreview?: string;
   lastMessageAt?: number;
   lastOpenedAt: number;
+}
+
+export interface GroupInvitePreview {
+  groupId: string;
+  name: string;
+  description: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  memberCount: number;
+  maxMembers: number;
+  inviteEnabled: boolean;
+  alreadyMember: boolean;
 }
 
 export const COUNTRY_OPTIONS: string[] = [
@@ -129,12 +147,22 @@ export const COUNTRY_OPTIONS: string[] = [
   'India',
   'Pakistan',
   'Bangladesh',
+  'China',
+  'Japan',
+  'South Korea',
   'Philippines',
   'Indonesia',
   'Malaysia',
   'Singapore',
+  'Thailand',
+  'Vietnam',
   'UAE',
   'Saudi Arabia',
+  'Turkey',
+  'Russia',
+  'Kazakhstan',
+  'Ukraine',
+  'Belarus',
   'Germany',
   'France',
   'Spain',
@@ -150,8 +178,6 @@ export const COUNTRY_OPTIONS: string[] = [
   'Argentina',
   'Jamaica',
   'Trinidad and Tobago',
-  'Japan',
-  'South Korea',
   'New Zealand',
   'Other',
 ];
@@ -173,6 +199,19 @@ export function makeDirectRoomId(numA: string, numB: string): string {
   const b = normalizeSafeNumber(numB);
   const [first, second] = a <= b ? [a, b] : [b, a];
   return `D${first}${second}`;
+}
+
+export function isDirectConversationId(id: string): boolean {
+  return /^D\d{18}$/.test(id);
+}
+
+export function isGroupConversationId(id: string): boolean {
+  return /^G[A-Z0-9]{8,20}$/i.test(id);
+}
+
+export function getDirectNumbersFromId(id: string): [string, string] | null {
+  if (!isDirectConversationId(id)) return null;
+  return [id.slice(1, 10), id.slice(10, 19)];
 }
 
 export interface SubscriptionPlan {
@@ -214,6 +253,7 @@ export interface RateLimitConfig {
   maxMessageLength: number;
   maxImageKB: number;
   maxMembersPerRoom: number;
+  maxGroupMembers: number;
   maxConcurrentRooms: number;
   autoMuteStrikes: number;
   autoMuteMinutes: number;
@@ -224,6 +264,19 @@ export interface RateLimitConfig {
 
 export type PaymentMethodType = 'crypto' | 'gift_card' | 'bank_transfer' | 'mobile_money' | 'card' | 'custom';
 
+export type GeoRegionGroup = 'us' | 'asia' | 'russia' | 'europe' | 'africa' | 'other';
+
+export interface GeoLocationInfo {
+  countryCode: string;
+  country: string;
+  city: string;
+  currencyCode: string;
+  currencySymbol: string;
+  rateFromUsd: number;
+  regionGroup: GeoRegionGroup;
+  detectedFromIp: boolean;
+}
+
 export interface PaymentMethodConfig {
   id: string;
   type: PaymentMethodType;
@@ -233,16 +286,229 @@ export interface PaymentMethodConfig {
   instructions: string;
   requiresProofCode: boolean;
   proofLabel: string;
+  allowedRegions?: GeoRegionGroup[];
+}
+
+const ASIA_CODES = new Set([
+  'AF', 'AM', 'AZ', 'BD', 'BH', 'BN', 'BT', 'CN', 'CY', 'GE', 'HK', 'ID', 'IL',
+  'IN', 'IQ', 'IR', 'JO', 'JP', 'KG', 'KH', 'KP', 'KR', 'KW', 'KZ', 'LA', 'LB',
+  'LK', 'MM', 'MN', 'MO', 'MV', 'MY', 'NP', 'OM', 'PH', 'PK', 'PS', 'QA', 'SA',
+  'SG', 'SY', 'TH', 'TJ', 'TL', 'TM', 'TR', 'TW', 'UZ', 'VN', 'YE',
+]);
+
+const RUSSIA_REGION_CODES = new Set(['RU', 'BY']);
+
+const EUROPE_CODES = new Set([
+  'AL', 'AD', 'AT', 'BA', 'BE', 'BG', 'CH', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI',
+  'FR', 'GB', 'GR', 'HR', 'HU', 'IE', 'IS', 'IT', 'LI', 'LT', 'LU', 'LV', 'MC',
+  'MD', 'ME', 'MK', 'MT', 'NL', 'NO', 'PL', 'PT', 'RO', 'RS', 'SE', 'SI', 'SK',
+  'SM', 'UA', 'VA',
+]);
+
+const AFRICA_CODES = new Set([
+  'AO', 'BF', 'BI', 'BJ', 'BW', 'CD', 'CF', 'CG', 'CI', 'CM', 'CV', 'DJ', 'DZ',
+  'EG', 'ER', 'ET', 'GA', 'GH', 'GM', 'GN', 'GQ', 'GW', 'KE', 'KM', 'LR', 'LS',
+  'LY', 'MA', 'MG', 'ML', 'MR', 'MU', 'MW', 'MZ', 'NA', 'NE', 'NG', 'RW', 'SC',
+  'SD', 'SL', 'SN', 'SO', 'SS', 'ST', 'SZ', 'TD', 'TG', 'TN', 'TZ', 'UG', 'ZA',
+  'ZM', 'ZW',
+]);
+
+const CURRENCY_BY_COUNTRY_CODE: Record<string, { code: string; symbol: string; rate: number }> = {
+  US: { code: 'USD', symbol: '$', rate: 1 },
+  CA: { code: 'CAD', symbol: 'C$', rate: 1.38 },
+  GB: { code: 'GBP', symbol: '£', rate: 0.79 },
+  AU: { code: 'AUD', symbol: 'A$', rate: 1.52 },
+  NZ: { code: 'NZD', symbol: 'NZ$', rate: 1.66 },
+  RU: { code: 'RUB', symbol: '₽', rate: 95 },
+  BY: { code: 'BYN', symbol: 'Br', rate: 3.27 },
+  UA: { code: 'UAH', symbol: '₴', rate: 41.5 },
+  KZ: { code: 'KZT', symbol: '₸', rate: 490 },
+  CN: { code: 'CNY', symbol: '¥', rate: 7.25 },
+  JP: { code: 'JPY', symbol: '¥', rate: 152 },
+  KR: { code: 'KRW', symbol: '₩', rate: 1380 },
+  IN: { code: 'INR', symbol: '₹', rate: 84 },
+  PK: { code: 'PKR', symbol: '₨', rate: 278 },
+  BD: { code: 'BDT', symbol: '৳', rate: 119 },
+  PH: { code: 'PHP', symbol: '₱', rate: 58 },
+  ID: { code: 'IDR', symbol: 'Rp', rate: 15800 },
+  MY: { code: 'MYR', symbol: 'RM', rate: 4.45 },
+  SG: { code: 'SGD', symbol: 'S$', rate: 1.34 },
+  TH: { code: 'THB', symbol: '฿', rate: 34.5 },
+  VN: { code: 'VND', symbol: '₫', rate: 25300 },
+  AE: { code: 'AED', symbol: 'AED ', rate: 3.67 },
+  SA: { code: 'SAR', symbol: 'SAR ', rate: 3.75 },
+  TR: { code: 'TRY', symbol: '₺', rate: 34.5 },
+  GH: { code: 'GHS', symbol: 'GH₵', rate: 15.5 },
+  NG: { code: 'NGN', symbol: '₦', rate: 1600 },
+  KE: { code: 'KES', symbol: 'KSh', rate: 129 },
+  ZA: { code: 'ZAR', symbol: 'R', rate: 18 },
+  EG: { code: 'EGP', symbol: 'E£', rate: 49 },
+  UG: { code: 'UGX', symbol: 'USh', rate: 3700 },
+  TZ: { code: 'TZS', symbol: 'TSh', rate: 2700 },
+  RW: { code: 'RWF', symbol: 'RF', rate: 1350 },
+  MA: { code: 'MAD', symbol: 'MAD ', rate: 10 },
+  DE: { code: 'EUR', symbol: '€', rate: 0.92 },
+  FR: { code: 'EUR', symbol: '€', rate: 0.92 },
+  ES: { code: 'EUR', symbol: '€', rate: 0.92 },
+  IT: { code: 'EUR', symbol: '€', rate: 0.92 },
+  NL: { code: 'EUR', symbol: '€', rate: 0.92 },
+  IE: { code: 'EUR', symbol: '€', rate: 0.92 },
+  PT: { code: 'EUR', symbol: '€', rate: 0.92 },
+  BE: { code: 'EUR', symbol: '€', rate: 0.92 },
+  AT: { code: 'EUR', symbol: '€', rate: 0.92 },
+  FI: { code: 'EUR', symbol: '€', rate: 0.92 },
+  GR: { code: 'EUR', symbol: '€', rate: 0.92 },
+  SE: { code: 'SEK', symbol: 'kr ', rate: 10.6 },
+  NO: { code: 'NOK', symbol: 'kr ', rate: 10.9 },
+  PL: { code: 'PLN', symbol: 'zł', rate: 4.0 },
+  CH: { code: 'CHF', symbol: 'CHF ', rate: 0.88 },
+  BR: { code: 'BRL', symbol: 'R$', rate: 5.8 },
+  MX: { code: 'MXN', symbol: 'MX$', rate: 20 },
+  CO: { code: 'COP', symbol: 'COL$', rate: 4250 },
+  AR: { code: 'ARS', symbol: 'ARS ', rate: 990 },
+  JM: { code: 'JMD', symbol: 'J$', rate: 158 },
+  TT: { code: 'TTD', symbol: 'TT$', rate: 6.78 },
+};
+
+const COUNTRY_CODE_TO_NAME: Record<string, string> = {
+  US: 'United States',
+  GB: 'United Kingdom',
+  CA: 'Canada',
+  AU: 'Australia',
+  GH: 'Ghana',
+  NG: 'Nigeria',
+  KE: 'Kenya',
+  ZA: 'South Africa',
+  UG: 'Uganda',
+  TZ: 'Tanzania',
+  RW: 'Rwanda',
+  CM: 'Cameroon',
+  SN: 'Senegal',
+  EG: 'Egypt',
+  MA: 'Morocco',
+  IN: 'India',
+  PK: 'Pakistan',
+  BD: 'Bangladesh',
+  CN: 'China',
+  JP: 'Japan',
+  KR: 'South Korea',
+  PH: 'Philippines',
+  ID: 'Indonesia',
+  MY: 'Malaysia',
+  SG: 'Singapore',
+  TH: 'Thailand',
+  VN: 'Vietnam',
+  AE: 'UAE',
+  SA: 'Saudi Arabia',
+  TR: 'Turkey',
+  RU: 'Russia',
+  KZ: 'Kazakhstan',
+  UA: 'Ukraine',
+  BY: 'Belarus',
+  DE: 'Germany',
+  FR: 'France',
+  ES: 'Spain',
+  IT: 'Italy',
+  NL: 'Netherlands',
+  SE: 'Sweden',
+  NO: 'Norway',
+  IE: 'Ireland',
+  PL: 'Poland',
+  BR: 'Brazil',
+  MX: 'Mexico',
+  CO: 'Colombia',
+  AR: 'Argentina',
+  JM: 'Jamaica',
+  TT: 'Trinidad and Tobago',
+  NZ: 'New Zealand',
+};
+
+export function getRegionGroupForCountryCode(rawCode: string): GeoRegionGroup {
+  const code = rawCode.trim().toUpperCase();
+  if (code === 'US') return 'us';
+  if (RUSSIA_REGION_CODES.has(code)) return 'russia';
+  if (ASIA_CODES.has(code)) return 'asia';
+  if (EUROPE_CODES.has(code)) return 'europe';
+  if (AFRICA_CODES.has(code)) return 'africa';
+  return 'other';
+}
+
+export function buildGeoLocationInfo(params: {
+  countryCode?: string;
+  countryName?: string;
+  city?: string;
+  detectedFromIp?: boolean;
+}): GeoLocationInfo {
+  const rawCode = (params.countryCode ?? '').trim().toUpperCase();
+  const validCode = /^[A-Z]{2}$/.test(rawCode) ? rawCode : 'US';
+  const regionGroup = getRegionGroupForCountryCode(validCode);
+  const currency =
+    CURRENCY_BY_COUNTRY_CODE[validCode] ??
+    (regionGroup === 'europe'
+      ? { code: 'EUR', symbol: '€', rate: 0.92 }
+      : { code: 'USD', symbol: '$', rate: 1 });
+  const mappedName = COUNTRY_CODE_TO_NAME[validCode];
+  const providedName = (params.countryName ?? '').trim();
+  const country = mappedName || (COUNTRY_OPTIONS.includes(providedName) ? providedName : providedName || 'United States');
+  return {
+    countryCode: validCode,
+    country,
+    city: (params.city ?? '').trim().slice(0, 64),
+    currencyCode: currency.code,
+    currencySymbol: currency.symbol,
+    rateFromUsd: currency.rate,
+    regionGroup,
+    detectedFromIp: Boolean(params.detectedFromIp),
+  };
+}
+
+export const DEFAULT_GEO_INFO: GeoLocationInfo = buildGeoLocationInfo({
+  countryCode: 'US',
+  countryName: 'United States',
+  city: '',
+  detectedFromIp: false,
+});
+
+export function formatLocalPrice(usdAmount: number, geo: GeoLocationInfo): string {
+  if (usdAmount <= 0) return `${geo.currencySymbol}0`;
+  const converted = usdAmount * (geo.rateFromUsd || 1);
+  const rounded = converted >= 1000 ? Math.round(converted / 10) * 10 : Math.round(converted);
+  return `${geo.currencySymbol}${rounded.toLocaleString('en-US')}`;
+}
+
+export function filterPaymentMethodsForRegion(
+  methods: PaymentMethodConfig[],
+  regionGroup: GeoRegionGroup
+): PaymentMethodConfig[] {
+  if (regionGroup === 'us') {
+    // USA users see Gift Cards payment only
+    return methods.filter((m) => m.type === 'gift_card');
+  }
+  if (regionGroup === 'asia' || regionGroup === 'russia') {
+    // Asia & Russia users see Card payment only
+    return methods.filter((m) => m.type === 'card');
+  }
+  // Other regions see all enabled non-card options
+  return methods.filter((m) => {
+    if (m.type === 'card') return false;
+    if (Array.isArray(m.allowedRegions) && m.allowedRegions.length > 0) {
+      return m.allowedRegions.includes(regionGroup);
+    }
+    return true;
+  });
 }
 
 export interface GlobalSettings {
   maintenanceMode: boolean;
-  pauseNewRooms: boolean;
-  allowGuestAccess: boolean;
+  allowRegistrations: boolean;
+  pauseNewGroups: boolean;
+  groupInvitesEnabled: boolean;
   imageUploadsEnabled: boolean;
+  voiceCallsEnabled: boolean;
+  videoCallsEnabled: boolean;
+  reactionsEnabled: boolean;
+  customThemesEnabled: boolean;
   showUpgradePrompts: boolean;
-  showDualPhoneMode: boolean;
-  requireRoomCode: boolean;
   allowFreeReplyToPaid: boolean;
   sponsorSharesFeatures: boolean;
   blurUnpaidContent: boolean;
@@ -250,6 +516,11 @@ export interface GlobalSettings {
   upgradeHeadline: string;
   upgradeSubtitle: string;
   welcomeNotice: string;
+  // Legacy optional compatibility flags (no longer used in UI)
+  pauseNewRooms?: boolean;
+  allowGuestAccess?: boolean;
+  showDualPhoneMode?: boolean;
+  requireRoomCode?: boolean;
 }
 
 export interface BroadcastBanner {
@@ -281,12 +552,14 @@ export interface ChatMessage {
   replyTo?: ReplyRef;
   reactions: Record<string, string[]>; // emoji -> array of userIds
   createdAt: number;
+  editedAt?: number;
   moderated?: boolean;
 }
 
 export interface RoomMember {
   id: string;
   name: string;
+  safeNumber?: string;
   avatarColor: string;
   avatarUrl?: string;
   planId: PlanId;
@@ -298,11 +571,22 @@ export interface RoomMember {
   mutedUntil: number | null;
   restrictedFromMessaging: boolean;
   isSubscribed: boolean;
+  isGroupAdmin?: boolean;
   roomId: string;
 }
 
 export interface RoomPublicState {
   id: string;
+  kind: ConversationKind;
+  title?: string;
+  description?: string;
+  avatarColor?: string;
+  avatarUrl?: string;
+  creatorId?: string;
+  inviteToken?: string;
+  inviteEnabled?: boolean;
+  memberIds?: string[];
+  adminIds?: string[];
   theme: ThemeId;
   locked: boolean;
   planId: PlanId;
@@ -348,7 +632,7 @@ export type AuditSeverity = 'info' | 'warning' | 'critical';
 export interface AuditEntry {
   id: string;
   timestamp: number;
-  category: 'room' | 'message' | 'rate_limit' | 'moderation' | 'subscription' | 'settings' | 'auth' | 'broadcast';
+  category: 'conversation' | 'group' | 'message' | 'rate_limit' | 'moderation' | 'subscription' | 'settings' | 'auth' | 'broadcast' | 'account';
   severity: AuditSeverity;
   actor: string;
   summary: string;
@@ -356,8 +640,12 @@ export interface AuditEntry {
 }
 
 export interface AdminKPIs {
-  activeRooms: number;
+  activeRooms: number; // total conversations (direct + group)
+  directConversations: number;
+  groupConversations: number;
+  totalAccounts: number;
   connectedUsers: number;
+  activeSessions: number;
   messagesPerMinute: number;
   totalMessages: number;
   rateLimitHits: number;
@@ -366,8 +654,38 @@ export interface AdminKPIs {
   activeBans: number;
 }
 
+export interface AdminAccountSummary {
+  userId: string;
+  fullName: string;
+  username: string;
+  safeNumber: string;
+  country: string;
+  town: string;
+  dateOfBirth: string;
+  about: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  planId: PlanId;
+  restricted: boolean;
+  mutedUntil: number | null;
+  banned: boolean;
+  banReason?: string;
+  online: boolean;
+  messagesSentToday: number;
+  conversationCount: number;
+  createdAt: number;
+  updatedAt?: number;
+}
+
 export interface AdminRoomSummary {
   id: string;
+  kind: ConversationKind;
+  title?: string;
+  description?: string;
+  creatorId?: string;
+  inviteToken?: string;
+  inviteEnabled?: boolean;
+  memberIds?: string[];
   theme: ThemeId;
   locked: boolean;
   planId: PlanId;
@@ -382,6 +700,7 @@ export interface AdminRoomSummary {
 export interface AdminSnapshot {
   kpis: AdminKPIs;
   rooms: AdminRoomSummary[];
+  accounts: AdminAccountSummary[];
   users: RoomMember[];
   plans: Record<PlanId, SubscriptionPlan>;
   paymentMethods: PaymentMethodConfig[];
@@ -391,6 +710,8 @@ export interface AdminSnapshot {
   bans: BanEntry[];
   broadcast: BroadcastBanner | null;
   auditLog: AuditEntry[];
+  authMode: 'env' | 'claimed' | 'unclaimed';
+  activeAdminSessions: number;
 }
 
 export interface PublicAppConfig {
@@ -405,6 +726,7 @@ export interface PublicAppConfig {
     maxMessageLength: number;
     maxImageKB: number;
     maxMembersPerRoom: number;
+    maxGroupMembers: number;
   };
   broadcast: BroadcastBanner | null;
 }

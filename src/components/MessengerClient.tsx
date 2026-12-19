@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   CheckCheck,
+  Clock,
   Copy,
   Image as ImageIcon,
   Lock,
@@ -23,10 +24,16 @@ import {
   ArrowDown,
   ShieldAlert,
   Crown,
+  Info,
+  Link2,
+  RefreshCw,
+  Trash2,
+  Users,
 } from 'lucide-react';
 import type {
   BroadcastBanner,
   ChatMessage,
+  ConversationKind,
   PlanId,
   PublicAppConfig,
   ReplyRef,
@@ -42,6 +49,7 @@ const EMOJI_PICKER_LIST = ['😀', '😂', '😍', '🥳', '😎', '🤔', '😅
 
 interface MessengerClientProps {
   roomId: string;
+  activeKind?: ConversationKind;
   userId: string;
   userName: string;
   avatarColor: string;
@@ -55,12 +63,14 @@ interface MessengerClientProps {
   onToggleDark?: () => void;
   onConfigUpdate?: (config: PublicAppConfig) => void;
   onLeave: () => void;
+  onGroupUpdated?: () => void;
   onRequestUpgrade: (suggestedPlan: PlanId, reason?: string) => void;
   onPlanChange?: (planId: PlanId) => void;
 }
 
 export function MessengerClient({
   roomId,
+  activeKind,
   userId,
   userName,
   avatarColor,
@@ -74,6 +84,7 @@ export function MessengerClient({
   onToggleDark,
   onConfigUpdate,
   onLeave,
+  onGroupUpdated,
   onRequestUpgrade,
   onPlanChange,
 }: MessengerClientProps) {
@@ -88,6 +99,10 @@ export function MessengerClient({
   const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [editGroupTitle, setEditGroupTitle] = useState('');
+  const [editGroupDesc, setEditGroupDesc] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
 
   const [notice, setNotice] = useState<{ text: string; tone: 'error' | 'warning' | 'info' | 'success' } | null>(null);
   const [cooldownEndAt, setCooldownEndAt] = useState<number | null>(null);
@@ -297,8 +312,8 @@ export function MessengerClient({
         setConnState('connected');
         ws.send(
           JSON.stringify({
-            type: 'room:join',
-            roomId,
+            type: 'conversation:join',
+            conversationId: roomId,
             sessionToken,
           })
         );
@@ -345,6 +360,19 @@ export function MessengerClient({
           if (msg.senderId !== userId && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'message:read', messageId: msg.id }));
           }
+          return;
+        }
+
+        if (type === 'message:edited' && data.message) {
+          const edited = data.message as ChatMessage;
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) => (m.id === edited.id ? edited : m)),
+                }
+              : prev
+          );
           return;
         }
 
@@ -614,26 +642,25 @@ export function MessengerClient({
   );
   const composerDisabled = connState === 'closed' || Boolean(roomState?.locked) || isRestricted;
 
-  // Latest message ID read by each peer (for mini avatar receipts)
-  const seenByMsgId = useMemo(() => {
-    const map = new Map<string, RoomMember[]>();
+  // Highest message index read by any peer so every earlier outgoing bubble shows Read ticks
+  const maxSeenIndex = useMemo(() => {
+    let highest = -1;
     for (const peer of peers) {
       if (!peer.lastSeenMsgId) continue;
-      const list = map.get(peer.lastSeenMsgId) ?? [];
-      list.push(peer);
-      map.set(peer.lastSeenMsgId, list);
+      const idx = messages.findIndex((m) => m.id === peer.lastSeenMsgId);
+      if (idx > highest) highest = idx;
     }
-    return map;
-  }, [peers]);
+    return highest;
+  }, [messages, peers]);
 
-  const lastOwnMsgId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].senderId === userId && messages[i].kind !== 'system') {
-        return messages[i].id;
-      }
-    }
-    return null;
-  }, [messages, userId]);
+  const seenPeerNames = useMemo(
+    () =>
+      peers
+        .filter((p) => Boolean(p.lastSeenMsgId))
+        .map((p) => p.name)
+        .join(', '),
+    [peers]
+  );
 
   function sendTyping(isTyping: boolean) {
     if (isTypingRef.current === isTyping) return;
@@ -694,9 +721,17 @@ export function MessengerClient({
   }
 
   async function handleStartCall(kind: 'voice' | 'video') {
-    if (composerDisabled) return;
+    if (composerDisabled || isGroup) return;
     if (callPhaseRef.current !== 'idle') return;
 
+    if (kind === 'voice' && !config.settings.voiceCallsEnabled) {
+      setNotice({ text: 'Voice calls are currently turned off.', tone: 'warning' });
+      return;
+    }
+    if (kind === 'video' && !config.settings.videoCallsEnabled) {
+      setNotice({ text: 'Video calls are currently turned off.', tone: 'warning' });
+      return;
+    }
     if (kind === 'voice' && !activePlan.allowVoiceCalls) {
       if (config.settings.showUpgradePrompts) {
         onRequestUpgrade('pro', 'Voice calls are included on Standard and Plus.');
@@ -870,27 +905,171 @@ export function MessengerClient({
   }
 
   function handleReact(messageId: string, emoji: string) {
+    if (!config.settings.reactionsEnabled) {
+      setNotice({ text: 'Emoji reactions are currently turned off.', tone: 'warning' });
+      setActiveReactionMsgId(null);
+      return;
+    }
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: 'message:react', messageId, emoji }));
     setActiveReactionMsgId(null);
   }
 
+  const conversationKind: ConversationKind = roomState?.kind ?? activeKind ?? 'direct';
+  const isGroup = conversationKind === 'group';
+  const isGroupAdmin =
+    isGroup &&
+    Boolean(roomState?.creatorId === userId || roomState?.adminIds?.includes(userId));
+  const groupInviteUrl =
+    isGroup && roomState?.inviteToken
+      ? `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(roomState.inviteToken)}`
+      : '';
+
   function handleCopyInvite() {
-    const url = peerNumber
+    const url = isGroup
+      ? groupInviteUrl
+      : peerNumber
       ? `${window.location.origin}${window.location.pathname}?number=${encodeURIComponent(peerNumber)}`
-      : `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+      : `${window.location.origin}${window.location.pathname}`;
+    if (!url) return;
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
   }
 
+  function openGroupInfo() {
+    setEditGroupTitle(roomState?.title || peerName || '');
+    setEditGroupDesc(roomState?.description || '');
+    setGroupInfoOpen(true);
+  }
+
+  async function handleSaveGroupDetails(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isGroupAdmin) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ title: editGroupTitle.trim(), description: editGroupDesc.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update group.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+      onGroupUpdated?.();
+      setNotice({ text: 'Group updated.', tone: 'success' });
+    } catch {
+      setNotice({ text: 'Could not reach server.', tone: 'error' });
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleToggleGroupInvite() {
+    if (!isGroupAdmin || !roomState) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/invite/toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ enabled: !roomState.inviteEnabled }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update invite setting.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleRotateGroupInvite() {
+    if (!isGroupAdmin) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/invite/rotate`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not regenerate link.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+      setNotice({ text: 'New invite link generated. Old link disabled.', tone: 'success' });
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleRemoveGroupMember(targetUserId: string) {
+    if (!isGroupAdmin) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/members/remove`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ userId: targetUserId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not remove member.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+      onGroupUpdated?.();
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleLeaveGroup() {
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/leave`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setNotice({ text: data.error || 'Could not leave group.', tone: 'error' });
+        return;
+      }
+      setGroupInfoOpen(false);
+      onLeave();
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
   const activeBroadcast =
     localBroadcast && localBroadcast.id !== dismissedBroadcastId ? localBroadcast : null;
 
-  const displayPeerName = primaryPeer?.name || peerName || roomId;
-  const displayPeerColor = primaryPeer?.avatarColor || peerColor || activeTheme.primary;
-  const displayPeerAvatarUrl = primaryPeer?.avatarUrl || peerAvatarUrl || '';
+  const displayPeerName = isGroup
+    ? roomState?.title || peerName || 'Group'
+    : primaryPeer?.name || peerName || roomId;
+  const displayPeerColor = isGroup
+    ? roomState?.avatarColor || peerColor || activeTheme.primary
+    : primaryPeer?.avatarColor || peerColor || activeTheme.primary;
+  const displayPeerAvatarUrl = isGroup
+    ? roomState?.avatarUrl || peerAvatarUrl || ''
+    : primaryPeer?.avatarUrl || peerAvatarUrl || '';
   const headerTitle = displayPeerName;
 
   const headerSubtitle =
@@ -903,7 +1082,15 @@ export function MessengerClient({
       : roomState?.locked
       ? 'Paused'
       : typingPeers.length > 0
-      ? 'Typing...'
+      ? isGroup
+        ? `${typingPeers[0].name} is typing...`
+        : 'Typing...'
+      : isGroup
+      ? `${members.length} member${members.length === 1 ? '' : 's'}${
+          roomState?.members.filter((m) => m.online).length
+            ? ` · ${roomState.members.filter((m) => m.online).length} online`
+            : ''
+        }`
       : anyPeerOnline
       ? 'Online'
       : peerNumber
@@ -925,59 +1112,102 @@ export function MessengerClient({
               onClick={onLeave}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:text-[#F0F2F5] dark:hover:bg-[#23272F]"
               aria-label="Leave chat"
-              title="Leave chat"
+              title="Back to chats"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
-            <Avatar
-              name={displayPeerName}
-              color={displayPeerColor}
-              imageUrl={displayPeerAvatarUrl}
-              size="md"
-              online={anyPeerOnline}
-              showPresence={peers.length > 0}
-            />
-            <div className="min-w-0">
-              <p className="truncate font-display text-sm font-semibold leading-tight text-[#1C1E21] dark:text-white">
-                {headerTitle}
-              </p>
-              <p
-                className={`truncate text-[11px] leading-tight ${
-                  roomState?.locked
-                    ? 'text-[#DC2626]'
-                    : typingPeers.length > 0
-                    ? 'font-medium text-[#0084FF]'
-                    : anyPeerOnline
-                    ? 'text-[#16A34A]'
-                    : 'text-[#65676B] dark:text-[#A0A6AE]'
-                }`}
-              >
-                {headerSubtitle}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => isGroup && openGroupInfo()}
+              className={`flex min-w-0 items-center gap-2.5 text-left ${isGroup ? 'cursor-pointer' : 'cursor-default'}`}
+              disabled={!isGroup}
+            >
+              <Avatar
+                name={displayPeerName}
+                color={displayPeerColor}
+                imageUrl={displayPeerAvatarUrl}
+                size="md"
+                online={anyPeerOnline}
+                showPresence={!isGroup && peers.length > 0}
+              />
+              <div className="min-w-0">
+                <p className="truncate font-display text-sm font-semibold leading-tight text-[#1C1E21] dark:text-white">
+                  {headerTitle}
+                </p>
+                <p
+                  className={`truncate text-[11px] leading-tight ${
+                    roomState?.locked
+                      ? 'text-[#DC2626]'
+                      : typingPeers.length > 0
+                      ? 'font-medium text-[#0084FF]'
+                      : !isGroup && anyPeerOnline
+                      ? 'text-[#16A34A]'
+                      : 'text-[#65676B] dark:text-[#A0A6AE]'
+                  }`}
+                >
+                  {headerSubtitle}
+                </p>
+              </div>
+            </button>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            <button
-              type="button"
-              onClick={() => handleStartCall('voice')}
-              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
-              style={{ color: activePlan.allowVoiceCalls ? activeTheme.primary : '#94A3B8' }}
-              title={activePlan.allowVoiceCalls ? 'Voice call' : 'Voice calls (Standard or Plus)'}
-              aria-label="Start voice call"
-            >
-              <Phone className="h-4.5 w-4.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleStartCall('video')}
-              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
-              style={{ color: activePlan.allowVideoCalls ? activeTheme.primary : '#94A3B8' }}
-              title={activePlan.allowVideoCalls ? 'Video call' : 'Video calls (Plus)'}
-              aria-label="Start video call"
-            >
-              <Video className="h-5 w-5" />
-            </button>
+            {isGroup ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyInvite}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#0084FF]/10 px-3 text-xs font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/20"
+                  title="Copy group invite link"
+                  aria-label="Copy group invite link"
+                >
+                  {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
+                  <span className="hidden sm:inline">{copiedLink ? 'Copied' : 'Invite'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openGroupInfo}
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-[#65676B] transition-colors hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#23272F]"
+                  title="Group info & members"
+                  aria-label="Group info and members"
+                >
+                  <Info className="h-4.5 w-4.5" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleStartCall('voice')}
+                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                  style={{
+                    color:
+                      config.settings.voiceCallsEnabled && activePlan.allowVoiceCalls
+                        ? activeTheme.primary
+                        : '#94A3B8',
+                  }}
+                  title={activePlan.allowVoiceCalls ? 'Voice call' : 'Voice calls (Standard or Plus)'}
+                  aria-label="Start voice call"
+                >
+                  <Phone className="h-4.5 w-4.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartCall('video')}
+                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                  style={{
+                    color:
+                      config.settings.videoCallsEnabled && activePlan.allowVideoCalls
+                        ? activeTheme.primary
+                        : '#94A3B8',
+                  }}
+                  title={activePlan.allowVideoCalls ? 'Video call' : 'Video calls (Plus)'}
+                  aria-label="Start video call"
+                >
+                  <Video className="h-5 w-5" />
+                </button>
+              </>
+            )}
             {onToggleDark && (
               <button
                 type="button"
@@ -1091,8 +1321,59 @@ export function MessengerClient({
                   : `${sameAsPrev ? 'rounded-tl-md' : 'rounded-tl-[20px]'} ${sameAsNext ? 'rounded-bl-md' : 'rounded-bl-[20px]'} rounded-r-[20px]`;
 
                 const reactionEntries = Object.entries(msg.reactions ?? {}).filter(([, list]) => list.length > 0);
-                const seenPeers = seenByMsgId.get(msg.id) ?? [];
                 const isPending = pendingTempIds.has(msg.id);
+                const ownStatus: 'sending' | 'read' | 'delivered' | 'sent' = !isOwn
+                  ? 'sent'
+                  : isPending
+                  ? 'sending'
+                  : idx <= maxSeenIndex
+                  ? 'read'
+                  : anyPeerOnline || peers.length > 0
+                  ? 'delivered'
+                  : 'sent';
+                const statusLabel =
+                  ownStatus === 'sending'
+                    ? 'Sending'
+                    : ownStatus === 'read'
+                    ? seenPeerNames
+                      ? `Read by ${seenPeerNames}`
+                      : 'Read'
+                    : ownStatus === 'delivered'
+                    ? 'Delivered'
+                    : 'Sent';
+                const formattedMsgTime = formatTime(msg.createdAt);
+
+                const renderStatusIcon = (tone: 'onBlue' | 'onMedia' | 'onLight') => {
+                  if (!isOwn) return null;
+                  const mutedClass =
+                    tone === 'onLight'
+                      ? 'text-[#65676B] dark:text-[#8E95A0]'
+                      : tone === 'onMedia'
+                      ? 'text-white/90'
+                      : 'text-white/80';
+                  const readClass =
+                    tone === 'onLight'
+                      ? 'text-[#0084FF] dark:text-[#53BDEB]'
+                      : 'text-[#BAE6FD] drop-shadow-[0_0_1px_rgba(0,0,0,0.28)]';
+                  return (
+                    <span
+                      className="inline-flex shrink-0 items-center"
+                      title={statusLabel}
+                      aria-label={statusLabel}
+                    >
+                      {ownStatus === 'sending' ? (
+                        <Clock className={`h-3 w-3 ${mutedClass}`} strokeWidth={2.2} />
+                      ) : ownStatus === 'sent' ? (
+                        <Check className={`h-3.5 w-3.5 ${mutedClass}`} strokeWidth={2.3} />
+                      ) : ownStatus === 'delivered' ? (
+                        <CheckCheck className={`h-3.5 w-3.5 ${mutedClass}`} strokeWidth={2.3} />
+                      ) : (
+                        <CheckCheck className={`h-3.5 w-3.5 ${readClass}`} strokeWidth={2.5} />
+                      )}
+                      <span className="sr-only">{statusLabel}</span>
+                    </span>
+                  );
+                };
 
                 return (
                   <div key={msg.id} className={sameAsPrev ? 'mt-0.5' : 'mt-2.5'}>
@@ -1152,6 +1433,16 @@ export function MessengerClient({
                       )}
 
                       <div className={`relative flex max-w-[76%] flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+                        {/* Sender name in group conversations */}
+                        {isGroup && !isOwn && !sameAsPrev && (
+                          <span
+                            className="mb-0.5 px-1 text-[11px] font-semibold"
+                            style={{ color: msg.senderColor || activeTheme.primary }}
+                          >
+                            {msg.senderName}
+                          </span>
+                        )}
+
                         {/* Reply quote preview */}
                         {msg.replyTo && (
                           <div className="mb-1 max-w-full rounded-xl bg-[#F0F2F5]/80 px-2.5 py-1 text-[11px] text-[#65676B] dark:bg-[#1C1F26] dark:text-[#A0A6AE]">
@@ -1162,14 +1453,20 @@ export function MessengerClient({
 
                         {/* Bubble content: text and likes are always clear; photos blur for unsubscribed users */}
                         {msg.kind === 'like' ? (
-                          <button
-                            type="button"
-                            onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
-                            className="select-none px-1 py-0.5 text-4xl leading-none transition-transform hover:scale-110"
-                            title={formatTime(msg.createdAt)}
-                          >
-                            👍
-                          </button>
+                          <div className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
+                            <button
+                              type="button"
+                              onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
+                              className="select-none px-1 py-0.5 text-4xl leading-none transition-transform hover:scale-110"
+                              title={isOwn ? `${formattedMsgTime} · ${statusLabel}` : formattedMsgTime}
+                            >
+                              👍
+                            </button>
+                            <span className="mt-0.5 inline-flex items-center gap-1 px-1 text-[10.5px] leading-none tabular-nums text-[#65676B] dark:text-[#8E95A0]">
+                              <span>{formattedMsgTime}</span>
+                              {renderStatusIcon('onLight')}
+                            </span>
+                          </div>
                         ) : msg.kind === 'image' && msg.imageData ? (
                           <div className="flex flex-col items-start gap-1">
                             <button
@@ -1180,7 +1477,13 @@ export function MessengerClient({
                                   : setLightboxImage(msg.imageData ?? null)
                               }
                               className={`relative overflow-hidden border border-[#E4E6EB] dark:border-[#2A2E35] ${bubbleRadius}`}
-                              title={shouldBlurContent ? 'Upgrade to view media' : formatTime(msg.createdAt)}
+                              title={
+                                shouldBlurContent
+                                  ? 'Upgrade to view media'
+                                  : isOwn
+                                  ? `${formattedMsgTime} · ${statusLabel}`
+                                  : formattedMsgTime
+                              }
                             >
                               <img
                                 src={msg.imageData}
@@ -1198,6 +1501,10 @@ export function MessengerClient({
                                   </span>
                                 </span>
                               )}
+                              <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10.5px] leading-none text-white tabular-nums backdrop-blur-[2px]">
+                                <span>{formattedMsgTime}</span>
+                                {renderStatusIcon('onMedia')}
+                              </span>
                             </button>
                             {shouldBlurContent && (
                               <button
@@ -1215,8 +1522,8 @@ export function MessengerClient({
                         ) : (
                           <div
                             onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
-                            title={formatTime(msg.createdAt)}
-                            className={`cursor-pointer whitespace-pre-wrap break-words px-3.5 py-2 text-[14.5px] leading-[1.42] transition-all ${bubbleRadius} ${
+                            title={isOwn ? `${formattedMsgTime} · ${statusLabel}` : formattedMsgTime}
+                            className={`flow-root cursor-pointer whitespace-pre-wrap break-words px-3.5 pb-1.5 pt-2 text-[14.5px] leading-[1.42] transition-all ${bubbleRadius} ${
                               isOwn
                                 ? 'text-white'
                                 : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
@@ -1231,9 +1538,19 @@ export function MessengerClient({
                           >
                             <span>
                               {msg.text}
-                              {msg.moderated && (
+                              {msg.editedAt ? (
+                                <span className="ml-1.5 text-[10px] opacity-70">(edited)</span>
+                              ) : msg.moderated ? (
                                 <span className="ml-1.5 text-[10px] opacity-75">(filtered)</span>
-                              )}
+                              ) : null}
+                            </span>
+                            <span
+                              className={`float-right ml-2.5 mt-1.5 inline-flex translate-y-[1px] select-none items-center gap-1 text-[10.5px] leading-none tabular-nums ${
+                                isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#8E95A0]'
+                              }`}
+                            >
+                              <span>{formattedMsgTime}</span>
+                              {renderStatusIcon('onBlue')}
                             </span>
                           </div>
                         )}
@@ -1329,37 +1646,6 @@ export function MessengerClient({
                         </div>
                       )}
                     </div>
-
-                    {/* Delivery / Seen receipts */}
-                    {(seenPeers.length > 0 || (isOwn && msg.id === lastOwnMsgId)) && (
-                      <div className={`mt-0.5 flex items-center gap-1 pr-1 ${isOwn ? 'justify-end' : 'justify-start pl-9'}`}>
-                        {seenPeers.length > 0 ? (
-                          <div className="flex items-center gap-0.5" title={`Seen by ${seenPeers.map((p) => p.name).join(', ')}`}>
-                            {seenPeers.slice(0, 3).map((peer) => (
-                              <Avatar
-                                key={peer.id}
-                                name={peer.name}
-                                color={peer.avatarColor}
-                                imageUrl={peer.avatarUrl}
-                                size="xs"
-                              />
-                            ))}
-                          </div>
-                        ) : isOwn && msg.id === lastOwnMsgId ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-[#65676B] dark:text-[#8E95A0]">
-                            {isPending ? (
-                              <>
-                                <Check className="h-3 w-3" /> Sending
-                              </>
-                            ) : (
-                              <>
-                                <CheckCheck className="h-3 w-3 text-[#0084FF]" /> Delivered
-                              </>
-                            )}
-                          </span>
-                        ) : null}
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -1689,6 +1975,193 @@ export function MessengerClient({
               </button>
             </div>
           )}
+        </div>
+      )}
+      {/* Group Info & Invite Management Modal */}
+      {isGroup && groupInfoOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => setGroupInfoOpen(false)}
+        >
+          <div
+            className="safechat-scroll max-h-[88vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E2E6EC] bg-white p-5 shadow-xl dark:border-[#242C3A] dark:bg-[#111620]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E2E6EC] pb-3 dark:border-[#1E2430]">
+              <div className="flex items-center gap-2">
+                <Users className="h-4.5 w-4.5 text-[#0084FF]" />
+                <h2 className="font-display text-base font-bold text-[#0F172A] dark:text-white">
+                  Group info
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupInfoOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+                aria-label="Close group info"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {isGroupAdmin ? (
+                <form onSubmit={handleSaveGroupDetails} className="space-y-2.5">
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold text-[#475569] dark:text-[#94A3B8]">
+                      Group name
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={editGroupTitle}
+                      onChange={(e) => setEditGroupTitle(e.target.value)}
+                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold text-[#475569] dark:text-[#94A3B8]">
+                      Description
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={editGroupDesc}
+                      onChange={(e) => setEditGroupDesc(e.target.value)}
+                      placeholder="Optional group description"
+                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={groupBusy}
+                    className="inline-flex min-h-[36px] items-center justify-center rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+                  >
+                    Save details
+                  </button>
+                </form>
+              ) : (
+                <div>
+                  <p className="font-display text-base font-bold text-[#0F172A] dark:text-white">
+                    {displayPeerName}
+                  </p>
+                  {roomState?.description && (
+                    <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                      {roomState.description}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Invite Link Section */}
+              <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#1E2430] dark:bg-[#0B0E14]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                    Invite link
+                  </span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      roomState?.inviteEnabled ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                    }`}
+                  >
+                    {roomState?.inviteEnabled ? 'Active' : 'Paused'}
+                  </span>
+                </div>
+                {groupInviteUrl && (
+                  <p className="mt-1.5 truncate rounded-lg bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#475569] dark:bg-[#141A24] dark:text-[#CBD5E1]">
+                    {groupInviteUrl}
+                  </p>
+                )}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyInvite}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                  >
+                    {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
+                  </button>
+                  {isGroupAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={groupBusy}
+                        onClick={handleToggleGroupInvite}
+                        className="inline-flex min-h-[34px] items-center rounded-lg border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2430]"
+                      >
+                        {roomState?.inviteEnabled ? 'Turn off' : 'Turn on'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={groupBusy}
+                        onClick={handleRotateGroupInvite}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2430]"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Reset link</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Member Roster */}
+              <div>
+                <p className="mb-2 text-xs font-semibold text-[#475569] dark:text-[#94A3B8]">
+                  Members ({members.length})
+                </p>
+                <ul className="space-y-1.5">
+                  {members.map((m) => (
+                    <li
+                      key={m.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[#F1F5F9] px-2.5 py-2 dark:border-[#1A202C]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Avatar
+                          name={m.name}
+                          color={m.avatarColor}
+                          imageUrl={m.avatarUrl}
+                          size="sm"
+                          online={m.online}
+                          showPresence
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-[#0F172A] dark:text-white">
+                            {m.name} {m.id === userId ? '(You)' : ''}
+                          </p>
+                          <p className="truncate font-mono text-[10.5px] text-[#64748B] dark:text-[#94A3B8]">
+                            {m.safeNumber ? formatSafeNumber(m.safeNumber) : m.online ? 'Online' : 'Offline'}
+                            {m.isGroupAdmin ? ' · Admin' : ''}
+                          </p>
+                        </div>
+                      </div>
+                      {isGroupAdmin && m.id !== userId && m.id !== roomState?.creatorId && (
+                        <button
+                          type="button"
+                          disabled={groupBusy}
+                          onClick={() => handleRemoveGroupMember(m.id)}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#DC2626] hover:bg-[#FEE2E2] dark:hover:bg-[#2B171A]"
+                          title={`Remove ${m.name}`}
+                          aria-label={`Remove ${m.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <button
+                type="button"
+                disabled={groupBusy}
+                onClick={handleLeaveGroup}
+                className="inline-flex min-h-[40px] w-full items-center justify-center rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2] dark:border-[#7F1D1D] dark:bg-[#2B171A] dark:text-[#F87171]"
+              >
+                Leave group
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

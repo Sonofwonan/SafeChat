@@ -26,10 +26,17 @@ import {
   Copy,
   ShieldBan,
   ShieldCheck,
+  Pencil,
+  KeyRound,
+  Link2,
+  UserPlus,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
+  AdminAccountSummary,
   AdminSnapshot,
   ChatMessage,
+  GeoRegionGroup,
   GlobalSettings,
   PaymentMethodConfig,
   PaymentMethodType,
@@ -39,7 +46,13 @@ import type {
   SubscriptionPlan,
   ThemeId,
 } from '../../shared/types';
-import { BILLING_DURATIONS, MIN_SUBSCRIPTION_TOTAL, THEME_PRESETS, getPlanTermQuote } from '../../shared/types';
+import {
+  BILLING_DURATIONS,
+  MIN_SUBSCRIPTION_TOTAL,
+  THEME_PRESETS,
+  formatSafeNumber,
+  getPlanTermQuote,
+} from '../../shared/types';
 import { formatTime, getWsUrl } from '../lib/ws';
 import { Avatar } from './Avatar';
 
@@ -59,14 +72,23 @@ interface AdminConsoleProps {
   onConfigChanged?: () => void;
 }
 
+const REGION_OPTIONS: Array<{ id: GeoRegionGroup; label: string }> = [
+  { id: 'us', label: 'USA' },
+  { id: 'asia', label: 'Asia' },
+  { id: 'russia', label: 'Russia' },
+  { id: 'europe', label: 'Europe' },
+  { id: 'africa', label: 'Africa' },
+  { id: 'other', label: 'Other' },
+];
+
 const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'monitor', label: 'Live Monitor', icon: MessageSquare },
-  { id: 'rate_limits', label: 'Rate Limits', icon: Gauge },
+  { id: 'monitor', label: 'Conversations', icon: MessageSquare },
+  { id: 'rate_limits', label: 'Limits & Safety', icon: Gauge },
   { id: 'subscriptions', label: 'Subscriptions', icon: CreditCard },
-  { id: 'users', label: 'Users & Bans', icon: Users },
+  { id: 'users', label: 'Accounts & Bans', icon: Users },
   { id: 'broadcast', label: 'Broadcasts', icon: Megaphone },
-  { id: 'audit', label: 'Audit Log', icon: ScrollText },
+  { id: 'audit', label: 'Audit & System', icon: ScrollText },
 ];
 
 export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }: AdminConsoleProps) {
@@ -77,9 +99,16 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
 
   // Live Monitor state
   const [roomSearch, setRoomSearch] = useState('');
+  const [convoFilter, setConvoFilter] = useState<'all' | 'direct' | 'group'>('all');
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [inspectedRoom, setInspectedRoom] = useState<RoomPublicState | null>(null);
   const [systemMsgDraft, setSystemMsgDraft] = useState('');
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState('');
+  const [groupTitleDraft, setGroupTitleDraft] = useState('');
+  const [groupDescDraft, setGroupDescDraft] = useState('');
+  const [addMemberNumber, setAddMemberNumber] = useState('');
+  const [globalNoticeDraft, setGlobalNoticeDraft] = useState('');
 
   // Editable forms state
   const [rateDraft, setRateDraft] = useState<RateLimitConfig | null>(null);
@@ -93,26 +122,41 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     networkOrRegion: string;
     instructions: string;
     proofLabel: string;
+    allowedRegions: GeoRegionGroup[];
   }>({
     type: 'crypto',
     label: '',
     networkOrRegion: '',
     instructions: '',
     proofLabel: 'Transaction Hash / Reference',
+    allowedRegions: ['us', 'asia', 'russia', 'europe', 'africa', 'other'],
   });
 
-  // Users & Bans state
+  // Accounts & Bans state
   const [userSearch, setUserSearch] = useState('');
   const [banReasonDraft, setBanReasonDraft] = useState('Repeated policy violation');
+  const [editingAccount, setEditingAccount] = useState<AdminAccountSummary | null>(null);
+  const [accountEditDraft, setAccountEditDraft] = useState({
+    fullName: '',
+    username: '',
+    country: '',
+    town: '',
+    about: '',
+    planId: 'free' as PlanId,
+    restricted: false,
+  });
+  const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminAccountSummary | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
 
   // Broadcast state
   const [bcastMsg, setBcastMsg] = useState('');
   const [bcastTarget, setBcastTarget] = useState('');
   const [bcastTone, setBcastTone] = useState<'info' | 'warning' | 'promo'>('info');
 
-  // Audit filter state
+  // Audit & System state
   const [auditSearch, setAuditSearch] = useState('');
   const [auditCat, setAuditCat] = useState<string>('all');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
 
   const selectedRoomRef = useRef<string | null>(null);
   selectedRoomRef.current = selectedRoomId;
@@ -192,7 +236,12 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
           if (selectedRoomRef.current === msg.roomId) {
             setInspectedRoom((prev) => {
               if (!prev || prev.id !== msg.roomId) return prev;
-              if (prev.messages.some((m) => m.id === msg.id)) return prev;
+              const idx = prev.messages.findIndex((m) => m.id === msg.id);
+              if (idx >= 0) {
+                const next = [...prev.messages];
+                next[idx] = msg;
+                return { ...prev, messages: next };
+              }
               return { ...prev, messages: [...prev.messages, msg] };
             });
           }
@@ -215,16 +264,21 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     };
   }, [token]);
 
-  // Load selected room transcript whenever room selection changes
+  // Load selected conversation transcript whenever selection changes
   useEffect(() => {
     if (!selectedRoomId) {
       setInspectedRoom(null);
       return;
     }
     let active = true;
-    adminFetch(`/api/admin/rooms/${encodeURIComponent(selectedRoomId)}/messages`)
+    adminFetch(`/api/admin/conversations/${encodeURIComponent(selectedRoomId)}/messages`)
       .then((data) => {
-        if (active) setInspectedRoom(data.room as RoomPublicState);
+        if (active) {
+          const convo = (data.conversation ?? data.room) as RoomPublicState;
+          setInspectedRoom(convo);
+          setGroupTitleDraft(convo.title || '');
+          setGroupDescDraft(convo.description || '');
+        }
       })
       .catch(() => {
         if (active) setInspectedRoom(null);
@@ -240,8 +294,13 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
       setSnapshot(snap);
       onConfigChanged?.();
       if (selectedRoomId) {
-        adminFetch(`/api/admin/rooms/${encodeURIComponent(selectedRoomId)}/messages`)
-          .then((d) => setInspectedRoom(d.room))
+        adminFetch(`/api/admin/conversations/${encodeURIComponent(selectedRoomId)}/messages`)
+          .then((d) => {
+            const convo = (d.conversation ?? d.room) as RoomPublicState;
+            setInspectedRoom(convo);
+            setGroupTitleDraft(convo.title || '');
+            setGroupDescDraft(convo.description || '');
+          })
           .catch(() => setInspectedRoom(null));
       }
     } catch {
@@ -312,6 +371,26 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     }
   }
 
+  async function deleteUpgrade(id: string) {
+    try {
+      await adminFetch(`/api/admin/upgrades/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await refreshSnapshot();
+      showToast('Upgrade request deleted.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete request.', 'error');
+    }
+  }
+
+  async function clearResolvedUpgrades() {
+    try {
+      const data = await adminFetch('/api/admin/upgrades/clear-resolved', { method: 'POST' });
+      await refreshSnapshot();
+      showToast(`Cleared ${data.removedCount ?? 0} resolved requests.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to clear resolved requests.', 'error');
+    }
+  }
+
   async function savePaymentMethod(method: PaymentMethodConfig) {
     try {
       await adminFetch(`/api/admin/payment-methods/${encodeURIComponent(method.id)}`, {
@@ -340,6 +419,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
         networkOrRegion: '',
         instructions: '',
         proofLabel: 'Transaction Hash / Reference',
+        allowedRegions: ['us', 'asia', 'russia', 'europe', 'africa', 'other'],
       });
       await refreshSnapshot();
       showToast(`Added ${data.paymentMethod.label}.`);
@@ -361,19 +441,19 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
 
   function copyProofCode(code: string) {
     navigator.clipboard?.writeText(code).catch(() => {});
-    showToast('Payment code copied.');
+    showToast('Copied to clipboard.');
   }
 
   async function sendRoomSystemMsg(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedRoomId || !systemMsgDraft.trim()) return;
     try {
-      await adminFetch(`/api/admin/rooms/${encodeURIComponent(selectedRoomId)}/system-message`, {
+      await adminFetch(`/api/admin/conversations/${encodeURIComponent(selectedRoomId)}/system-message`, {
         method: 'POST',
         body: JSON.stringify({ text: systemMsgDraft.trim() }),
       });
       setSystemMsgDraft('');
-      showToast('Admin notice sent into room.');
+      showToast('Admin notice sent into conversation.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to send notice.', 'error');
     }
@@ -382,43 +462,136 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
   async function handleRoomAction(roomId: string, action: 'lock' | 'unlock' | 'clear' | 'close') {
     try {
       if (action === 'lock' || action === 'unlock') {
-        await adminFetch(`/api/admin/rooms/${encodeURIComponent(roomId)}/lock`, {
+        await adminFetch(`/api/admin/conversations/${encodeURIComponent(roomId)}/lock`, {
           method: 'POST',
           body: JSON.stringify({ locked: action === 'lock' }),
         });
-        showToast(action === 'lock' ? `Room ${roomId} locked.` : `Room ${roomId} unlocked.`);
+        showToast(action === 'lock' ? `Conversation ${roomId} locked.` : `Conversation ${roomId} unlocked.`);
       } else if (action === 'clear') {
-        await adminFetch(`/api/admin/rooms/${encodeURIComponent(roomId)}/clear`, { method: 'POST' });
+        await adminFetch(`/api/admin/conversations/${encodeURIComponent(roomId)}/clear`, { method: 'POST' });
         showToast(`Cleared history in ${roomId}.`);
       } else {
-        await adminFetch(`/api/admin/rooms/${encodeURIComponent(roomId)}/close`, { method: 'POST' });
+        await adminFetch(`/api/admin/conversations/${encodeURIComponent(roomId)}/close`, { method: 'POST' });
         setSelectedRoomId(null);
         setInspectedRoom(null);
-        showToast(`Closed room ${roomId}.`);
+        showToast(`Deleted conversation ${roomId}.`);
       }
       await refreshSnapshot();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Room action failed.', 'error');
+      showToast(err instanceof Error ? err.message : 'Conversation action failed.', 'error');
     }
   }
 
   async function handleSetRoomPlan(roomId: string, planId: PlanId) {
     try {
-      await adminFetch(`/api/admin/rooms/${encodeURIComponent(roomId)}/plan`, {
+      await adminFetch(`/api/admin/conversations/${encodeURIComponent(roomId)}/plan`, {
         method: 'POST',
         body: JSON.stringify({ planId }),
       });
       await refreshSnapshot();
-      showToast(`Room ${roomId} set to ${planId.toUpperCase()}.`);
+      showToast(`Conversation set to ${planId.toUpperCase()}.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not update room plan.', 'error');
+      showToast(err instanceof Error ? err.message : 'Could not update plan.', 'error');
+    }
+  }
+
+  async function handleSaveGroupMeta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inspectedRoom || inspectedRoom.kind !== 'group') return;
+    try {
+      const data = await adminFetch(`/api/admin/conversations/${encodeURIComponent(inspectedRoom.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: groupTitleDraft.trim(), description: groupDescDraft.trim() }),
+      });
+      if (data.conversation) setInspectedRoom(data.conversation as RoomPublicState);
+      await refreshSnapshot();
+      showToast('Group details updated.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update group.', 'error');
+    }
+  }
+
+  async function handleAdminGroupInvite(action: 'toggle' | 'rotate') {
+    if (!inspectedRoom || inspectedRoom.kind !== 'group') return;
+    try {
+      const payload =
+        action === 'toggle'
+          ? { inviteEnabled: !inspectedRoom.inviteEnabled }
+          : { rotateInvite: true };
+      const data = await adminFetch(`/api/admin/conversations/${encodeURIComponent(inspectedRoom.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      if (data.conversation) setInspectedRoom(data.conversation as RoomPublicState);
+      await refreshSnapshot();
+      showToast(action === 'toggle' ? 'Group invite setting updated.' : 'Invite link regenerated.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Invite update failed.', 'error');
+    }
+  }
+
+  async function handleAdminAddMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inspectedRoom || !addMemberNumber.trim()) return;
+    try {
+      const data = await adminFetch(`/api/admin/conversations/${encodeURIComponent(inspectedRoom.id)}/members/add`, {
+        method: 'POST',
+        body: JSON.stringify({ safeNumber: addMemberNumber.trim() }),
+      });
+      setAddMemberNumber('');
+      if (data.conversation) setInspectedRoom(data.conversation as RoomPublicState);
+      await refreshSnapshot();
+      showToast('Member added to group.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not add member.', 'error');
+    }
+  }
+
+  async function handleAdminRemoveMember(userId: string) {
+    if (!inspectedRoom) return;
+    try {
+      const data = await adminFetch(`/api/admin/conversations/${encodeURIComponent(inspectedRoom.id)}/members/remove`, {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      });
+      if (data.conversation) setInspectedRoom(data.conversation as RoomPublicState);
+      await refreshSnapshot();
+      showToast('Member removed from group.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove member.', 'error');
+    }
+  }
+
+  async function handleSaveEditedMessage(roomId: string, messageId: string) {
+    if (!editingMsgText.trim()) return;
+    try {
+      const data = await adminFetch(
+        `/api/admin/conversations/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ text: editingMsgText.trim() }),
+        }
+      );
+      setInspectedRoom((prev) =>
+        prev
+          ? {
+              ...prev,
+              messages: prev.messages.map((m) => (m.id === messageId ? (data.message as ChatMessage) : m)),
+            }
+          : prev
+      );
+      setEditingMsgId(null);
+      setEditingMsgText('');
+      showToast('Message edited live.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not edit message.', 'error');
     }
   }
 
   async function handleDeleteMessage(roomId: string, messageId: string) {
     try {
       await adminFetch(
-        `/api/admin/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}`,
+        `/api/admin/conversations/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}`,
         { method: 'DELETE' }
       );
       setInspectedRoom((prev) =>
@@ -427,6 +600,160 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
       showToast('Message removed.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not delete message.', 'error');
+    }
+  }
+
+  // Emergency & System actions
+  async function handleLockAll(locked: boolean) {
+    try {
+      const data = await adminFetch('/api/admin/conversations/lock-all', {
+        method: 'POST',
+        body: JSON.stringify({ locked }),
+      });
+      await refreshSnapshot();
+      showToast(`${locked ? 'Locked' : 'Unlocked'} ${data.count ?? 0} conversations.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk lock failed.', 'error');
+    }
+  }
+
+  async function handleBroadcastSystemNotice(e: React.FormEvent) {
+    e.preventDefault();
+    if (!globalNoticeDraft.trim()) return;
+    try {
+      const data = await adminFetch('/api/admin/conversations/broadcast-system', {
+        method: 'POST',
+        body: JSON.stringify({ text: globalNoticeDraft.trim() }),
+      });
+      setGlobalNoticeDraft('');
+      await refreshSnapshot();
+      showToast(`Notice delivered to ${data.count ?? 0} conversations.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to send global notice.', 'error');
+    }
+  }
+
+  async function handleForceLogoutAll() {
+    try {
+      const data = await adminFetch('/api/admin/system/force-logout-all', { method: 'POST' });
+      await refreshSnapshot();
+      showToast(`Signed out ${data.revokedSessions ?? 0} active sessions.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Force sign-out failed.', 'error');
+    }
+  }
+
+  async function handleResetAllQuotas() {
+    try {
+      await adminFetch('/api/admin/system/reset-quotas', { method: 'POST' });
+      await refreshSnapshot();
+      showToast('All daily message quotas reset.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Quota reset failed.', 'error');
+    }
+  }
+
+  async function handleClearAuditLog() {
+    try {
+      await adminFetch('/api/admin/system/clear-audit', { method: 'POST' });
+      await refreshSnapshot();
+      showToast('Audit log cleared.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to clear audit log.', 'error');
+    }
+  }
+
+  async function handleRevokeOtherAdmins() {
+    try {
+      const data = await adminFetch('/api/admin/system/revoke-other-admins', { method: 'POST' });
+      await refreshSnapshot();
+      showToast(`Revoked ${data.revoked ?? 0} other admin session(s).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to revoke sessions.', 'error');
+    }
+  }
+
+  async function handleChangeAdminPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newAdminPassword.length < 8) {
+      showToast('Admin password must be at least 8 characters.', 'error');
+      return;
+    }
+    try {
+      await adminFetch('/api/admin/system/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: newAdminPassword }),
+      });
+      setNewAdminPassword('');
+      showToast('Admin password updated.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not change admin password.', 'error');
+    }
+  }
+
+  function openAccountEditor(acc: AdminAccountSummary) {
+    setEditingAccount(acc);
+    setAccountEditDraft({
+      fullName: acc.fullName,
+      username: acc.username,
+      country: acc.country,
+      town: acc.town,
+      about: acc.about,
+      planId: acc.planId,
+      restricted: acc.restricted,
+    });
+  }
+
+  async function handleSaveAccountEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingAccount) return;
+    try {
+      await adminFetch(`/api/admin/accounts/${encodeURIComponent(editingAccount.userId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(accountEditDraft),
+      });
+      setEditingAccount(null);
+      await refreshSnapshot();
+      showToast('Account updated.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update account.', 'error');
+    }
+  }
+
+  async function handleSubmitPasswordReset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetPasswordTarget) return;
+    try {
+      await adminFetch(`/api/admin/accounts/${encodeURIComponent(resetPasswordTarget.userId)}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: resetPasswordValue }),
+      });
+      setResetPasswordTarget(null);
+      setResetPasswordValue('');
+      await refreshSnapshot();
+      showToast(`Password reset for ${resetPasswordTarget.username}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Password reset failed.', 'error');
+    }
+  }
+
+  async function handleForceLogoutAccount(acc: AdminAccountSummary) {
+    try {
+      await adminFetch(`/api/admin/accounts/${encodeURIComponent(acc.userId)}/logout`, { method: 'POST' });
+      await refreshSnapshot();
+      showToast(`Signed out ${acc.username}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Force sign-out failed.', 'error');
+    }
+  }
+
+  async function handleDeleteAccount(acc: AdminAccountSummary) {
+    try {
+      await adminFetch(`/api/admin/accounts/${encodeURIComponent(acc.userId)}`, { method: 'DELETE' });
+      await refreshSnapshot();
+      showToast(`Deleted account ${acc.username}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete account.', 'error');
     }
   }
 
@@ -539,25 +866,32 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
   const filteredRooms = useMemo(() => {
     const q = roomSearch.trim().toLowerCase();
     const list = snapshot?.rooms ?? [];
-    if (!q) return list;
-    return list.filter(
-      (r) =>
+    return list.filter((r) => {
+      const kind = r.kind === 'group' ? 'group' : 'direct';
+      if (convoFilter !== 'all' && kind !== convoFilter) return false;
+      if (!q) return true;
+      return (
         r.id.toLowerCase().includes(q) ||
+        (r.title ?? '').toLowerCase().includes(q) ||
         r.members.some((m) => m.name.toLowerCase().includes(q))
-    );
-  }, [snapshot?.rooms, roomSearch]);
+      );
+    });
+  }, [snapshot?.rooms, roomSearch, convoFilter]);
 
-  const filteredUsers = useMemo(() => {
+  const filteredAccounts = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    const list = snapshot?.users ?? [];
+    const list = snapshot?.accounts ?? [];
     if (!q) return list;
     return list.filter(
-      (u) =>
-        u.name.toLowerCase().includes(q) ||
-        u.roomId.toLowerCase().includes(q) ||
-        u.planId.toLowerCase().includes(q)
+      (a) =>
+        a.username.toLowerCase().includes(q) ||
+        a.fullName.toLowerCase().includes(q) ||
+        a.safeNumber.includes(q.replace(/\D/g, '') || q) ||
+        a.country.toLowerCase().includes(q) ||
+        a.town.toLowerCase().includes(q) ||
+        a.planId.toLowerCase().includes(q)
     );
-  }, [snapshot?.users, userSearch]);
+  }, [snapshot?.accounts, userSearch]);
 
   const filteredAudit = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -693,11 +1027,11 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
               {/* Live KPI Strip */}
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
                 {[
-                  { label: 'Active rooms', value: snapshot.kpis.activeRooms, tone: 'default' },
-                  { label: 'Connected users', value: snapshot.kpis.connectedUsers, tone: 'green' },
+                  { label: 'Total accounts', value: snapshot.kpis.totalAccounts ?? snapshot.accounts?.length ?? 0, tone: 'default' },
+                  { label: '1-on-1 chats', value: snapshot.kpis.directConversations ?? snapshot.rooms.filter((r) => r.kind !== 'group').length, tone: 'default' },
+                  { label: 'Groups', value: snapshot.kpis.groupConversations ?? snapshot.rooms.filter((r) => r.kind === 'group').length, tone: 'default' },
+                  { label: 'Online now', value: snapshot.kpis.connectedUsers, tone: 'green' },
                   { label: 'Messages / min', value: snapshot.kpis.messagesPerMinute, tone: 'default' },
-                  { label: 'Rate limits hit', value: snapshot.kpis.rateLimitHits, tone: snapshot.kpis.rateLimitHits > 0 ? 'amber' : 'default' },
-                  { label: 'Blocked words', value: snapshot.kpis.blockedMessages, tone: snapshot.kpis.blockedMessages > 0 ? 'red' : 'default' },
                   { label: 'Pending upgrades', value: snapshot.kpis.pendingUpgrades, tone: snapshot.kpis.pendingUpgrades > 0 ? 'amber' : 'default' },
                 ].map((kpi) => (
                   <div
@@ -711,8 +1045,6 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                           ? 'text-[#16A34A]'
                           : kpi.tone === 'amber'
                           ? 'text-[#D97706]'
-                          : kpi.tone === 'red'
-                          ? 'text-[#DC2626]'
                           : 'text-[#1C1E21] dark:text-white'
                       }`}
                     >
@@ -722,27 +1054,39 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                 ))}
               </div>
 
-              {/* Global Quick Switches */}
+              {/* Global Quick Switches (11 switches) */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
                 <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
                   Instant platform controls
                 </h2>
                 <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                  Changes push over WebSockets to every connected user right away.
+                  Changes push live over WebSockets to every connected user immediately.
                 </p>
                 <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {[
                     {
                       key: 'maintenanceMode' as const,
                       title: 'Maintenance mode',
-                      desc: 'Pause all chat joins and show notice',
+                      desc: 'Pause all chats and show maintenance notice',
                       value: snapshot.settings.maintenanceMode,
                     },
                     {
-                      key: 'pauseNewRooms' as const,
-                      title: 'Pause new rooms',
-                      desc: 'Existing rooms keep chatting',
-                      value: snapshot.settings.pauseNewRooms,
+                      key: 'allowRegistrations' as const,
+                      title: 'New registrations',
+                      desc: 'Allow new users to create SafeChat accounts',
+                      value: snapshot.settings.allowRegistrations ?? true,
+                    },
+                    {
+                      key: 'pauseNewGroups' as const,
+                      title: 'Pause new groups',
+                      desc: 'Stop creating new invite-link groups',
+                      value: snapshot.settings.pauseNewGroups ?? false,
+                    },
+                    {
+                      key: 'groupInvitesEnabled' as const,
+                      title: 'Group invite links',
+                      desc: 'Allow joining groups via invite link',
+                      value: snapshot.settings.groupInvitesEnabled ?? true,
                     },
                     {
                       key: 'imageUploadsEnabled' as const,
@@ -751,21 +1095,39 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       value: snapshot.settings.imageUploadsEnabled,
                     },
                     {
+                      key: 'voiceCallsEnabled' as const,
+                      title: 'Voice calls',
+                      desc: 'Global switch for 1-on-1 voice calls',
+                      value: snapshot.settings.voiceCallsEnabled ?? true,
+                    },
+                    {
+                      key: 'videoCallsEnabled' as const,
+                      title: 'Video calls',
+                      desc: 'Global switch for 1-on-1 video calls',
+                      value: snapshot.settings.videoCallsEnabled ?? true,
+                    },
+                    {
+                      key: 'reactionsEnabled' as const,
+                      title: 'Emoji reactions',
+                      desc: 'Global switch for message reactions',
+                      value: snapshot.settings.reactionsEnabled ?? true,
+                    },
+                    {
+                      key: 'customThemesEnabled' as const,
+                      title: 'Custom themes',
+                      desc: 'Allow changing conversation colors',
+                      value: snapshot.settings.customThemesEnabled ?? true,
+                    },
+                    {
                       key: 'showUpgradePrompts' as const,
                       title: 'Auto upgrade prompts',
-                      desc: 'Show plan sheet when limits hit',
+                      desc: 'Show plan modal when limits hit',
                       value: snapshot.settings.showUpgradePrompts,
                     },
                     {
-                      key: 'allowGuestAccess' as const,
-                      title: 'Guest entry',
-                      desc: 'Allow joining without accounts',
-                      value: snapshot.settings.allowGuestAccess,
-                    },
-                    {
                       key: 'blurUnpaidContent' as const,
-                      title: 'Blur unpaid room content',
-                      desc: 'Partially blur messages for unsubscribed users',
+                      title: 'Blur unpaid photos',
+                      desc: 'Blur photos for unsubscribed accounts',
                       value: snapshot.settings.blurUnpaidContent,
                     },
                   ].map((toggle) => (
@@ -800,6 +1162,66 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                 </div>
               </div>
 
+              {/* Emergency Platform Actions */}
+              <div className="rounded-xl border border-[#DC2626]/25 bg-white p-5 dark:border-[#7F1D1D]/50 dark:bg-[#14171D]">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-[#DC2626]" />
+                  <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                    Emergency actions
+                  </h2>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleLockAll(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/10 px-3 text-xs font-semibold text-[#DC2626] hover:bg-[#DC2626]/20"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Lock all chats</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLockAll(false)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#16A34A]/35 bg-[#16A34A]/10 px-3 text-xs font-semibold text-[#15803D] hover:bg-[#16A34A]/20 dark:text-[#4ADE80]"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    <span>Unlock all chats</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleForceLogoutAll}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#D97706]/35 bg-[#D97706]/10 px-3 text-xs font-semibold text-[#B45309] hover:bg-[#D97706]/20 dark:text-[#FBBF24]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Force sign-out all users</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetAllQuotas}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-3 text-xs font-semibold text-[#1C1E21] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Reset daily quotas</span>
+                  </button>
+                </div>
+                <form onSubmit={handleBroadcastSystemNotice} className="mt-3 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={globalNoticeDraft}
+                    onChange={(e) => setGlobalNoticeDraft(e.target.value)}
+                    placeholder="Send system notice message into every active conversation..."
+                    className="min-h-[38px] min-w-[220px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-4 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>Notice to all chats</span>
+                  </button>
+                </form>
+              </div>
+
               {/* Recent Audit Feed */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
                 <div className="flex items-center justify-between border-b border-[#E4E6EB] px-5 py-3.5 dark:border-[#2A2E35]">
@@ -814,7 +1236,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                 </div>
                 {snapshot.auditLog.length === 0 ? (
                   <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                    No events recorded yet. Activity will appear here live as users join rooms and send messages.
+                    No events recorded yet. Activity will appear here live as users join conversations and send messages.
                   </p>
                 ) : (
                   <ul className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
@@ -846,80 +1268,115 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
             </div>
           ) : tab === 'monitor' ? (
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-              {/* Active Rooms List */}
+              {/* Active Conversations List */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white xl:col-span-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
-                <div className="border-b border-[#E4E6EB] p-3.5 dark:border-[#2A2E35]">
+                <div className="space-y-2 border-b border-[#E4E6EB] p-3.5 dark:border-[#2A2E35]">
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#65676B]" />
                     <input
                       type="text"
                       value={roomSearch}
                       onChange={(e) => setRoomSearch(e.target.value)}
-                      placeholder="Filter rooms or names..."
+                      placeholder="Filter chats, groups, or names..."
                       className="min-h-[38px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] pl-9 pr-3 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
                   </div>
-                </div>
-                <div className="safechat-scroll max-h-[560px] divide-y divide-[#E4E6EB] overflow-y-auto dark:divide-[#2A2E35]">
-                  {filteredRooms.length === 0 ? (
-                    <p className="p-6 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                      No active rooms yet. Active chats will appear here live as users create or join rooms.
-                    </p>
-                  ) : (
-                    filteredRooms.map((r) => (
+                  <div className="flex items-center gap-1">
+                    {([
+                      { id: 'all', label: 'All' },
+                      { id: 'direct', label: '1-on-1' },
+                      { id: 'group', label: 'Groups' },
+                    ] as const).map((f) => (
                       <button
-                        key={r.id}
+                        key={f.id}
                         type="button"
-                        onClick={() => setSelectedRoomId(r.id)}
-                        className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
-                          selectedRoomId === r.id
-                            ? 'bg-[#0084FF]/10'
-                            : 'hover:bg-[#F8F9FB] dark:hover:bg-[#1C1F26]'
+                        onClick={() => setConvoFilter(f.id)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          convoFilter === f.id
+                            ? 'bg-[#0084FF]/15 text-[#0084FF]'
+                            : 'text-[#65676B] hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26]'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-sm font-bold text-[#1C1E21] dark:text-white">
-                              {r.id}
-                            </span>
-                            {r.locked && <Lock className="h-3.5 w-3.5 text-[#DC2626]" />}
-                          </div>
-                          <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                            {r.onlineCount} online · {r.messageCount} msgs · {r.planId.toUpperCase()}
-                          </p>
-                        </div>
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            r.locked ? 'text-[#DC2626]' : r.onlineCount > 0 ? 'text-[#16A34A]' : 'text-[#65676B]'
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="safechat-scroll max-h-[600px] divide-y divide-[#E4E6EB] overflow-y-auto dark:divide-[#2A2E35]">
+                  {filteredRooms.length === 0 ? (
+                    <p className="p-6 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                      No conversations found.
+                    </p>
+                  ) : (
+                    filteredRooms.map((r) => {
+                      const isGroup = r.kind === 'group';
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => setSelectedRoomId(r.id)}
+                          className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
+                            selectedRoomId === r.id
+                              ? 'bg-[#0084FF]/10'
+                              : 'hover:bg-[#F8F9FB] dark:hover:bg-[#1C1F26]'
                           }`}
                         >
-                          {r.locked ? 'Locked' : r.onlineCount > 0 ? 'Live' : 'Idle'}
-                        </span>
-                      </button>
-                    ))
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-mono text-xs font-bold text-[#1C1E21] dark:text-white">
+                                {isGroup ? r.title || r.id : r.id}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold uppercase ${
+                                  isGroup ? 'text-[#0084FF]' : 'text-[#65676B]'
+                                }`}
+                              >
+                                {isGroup ? 'Group' : '1-on-1'}
+                              </span>
+                              {r.locked && <Lock className="h-3 w-3 text-[#DC2626]" />}
+                            </div>
+                            <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                              {r.onlineCount} online · {r.messageCount} msgs · {r.planId.toUpperCase()}
+                            </p>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              r.locked ? 'text-[#DC2626]' : r.onlineCount > 0 ? 'text-[#16A34A]' : 'text-[#65676B]'
+                            }`}
+                          >
+                            {r.locked ? 'Locked' : r.onlineCount > 0 ? 'Live' : 'Idle'}
+                          </span>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </div>
 
-              {/* Live Room Inspector */}
+              {/* Live Conversation Inspector */}
               <div className="flex flex-col rounded-xl border border-[#E4E6EB] bg-white xl:col-span-8 dark:border-[#2A2E35] dark:bg-[#14171D]">
                 {!inspectedRoom ? (
                   <div className="flex min-h-[380px] flex-col items-center justify-center p-8 text-center">
                     <MessageSquare className="h-8 w-8 text-[#65676B]/50" />
                     <p className="mt-3 font-display text-sm font-semibold text-[#1C1E21] dark:text-white">
-                      Select a room to inspect live
+                      Select a conversation to monitor
                     </p>
                     <p className="mt-1 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                      Watch messages stream in real time, remove offending messages, lock the room, or send official notices.
+                      Read, edit, or delete messages, manage group members and invite links, or lock/delete conversations.
                     </p>
                   </div>
                 ) : (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E6EB] px-4 py-3 dark:border-[#2A2E35]">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-base font-bold text-[#1C1E21] dark:text-white">
-                            {inspectedRoom.id}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-bold text-[#1C1E21] dark:text-white">
+                            {inspectedRoom.kind === 'group'
+                              ? inspectedRoom.title || inspectedRoom.id
+                              : inspectedRoom.id}
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#0084FF]">
+                            {inspectedRoom.kind === 'group' ? 'Group' : '1-on-1'}
                           </span>
                           <span className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
                             {inspectedRoom.members.length} member(s) · {inspectedRoom.messages.length} msgs
@@ -928,7 +1385,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <select
-                          aria-label="Room plan tier"
+                          aria-label="Conversation plan tier"
                           value={inspectedRoom.planId}
                           onChange={(e) => handleSetRoomPlan(inspectedRoom.id, e.target.value as PlanId)}
                           className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs font-medium text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
@@ -961,15 +1418,110 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                           className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/10 px-2.5 text-xs font-semibold text-[#DC2626] hover:bg-[#DC2626]/20"
                         >
                           <Power className="h-3.5 w-3.5" />
-                          <span>Close Room</span>
+                          <span>Delete</span>
                         </button>
                       </div>
                     </div>
 
+                    {/* Group Management Bar */}
+                    {inspectedRoom.kind === 'group' && (
+                      <div className="space-y-3 border-b border-[#E4E6EB] bg-[#F8F9FB] p-3.5 text-xs dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <form onSubmit={handleSaveGroupMeta} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <input
+                            type="text"
+                            value={groupTitleDraft}
+                            onChange={(e) => setGroupTitleDraft(e.target.value)}
+                            placeholder="Group title"
+                            className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-2.5 dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={groupDescDraft}
+                            onChange={(e) => setGroupDescDraft(e.target.value)}
+                            placeholder="Group description"
+                            className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-2.5 dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                          />
+                          <button
+                            type="submit"
+                            className="min-h-[34px] rounded-lg bg-[#0084FF] px-3 font-semibold text-white hover:bg-[#0073E0]"
+                          >
+                            Save group info
+                          </button>
+                        </form>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copyProofCode(
+                                  `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(
+                                    inspectedRoom.inviteToken ?? ''
+                                  )}`
+                                )
+                              }
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2.5 font-medium dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                            >
+                              <Link2 className="h-3.5 w-3.5 text-[#0084FF]" />
+                              <span>Copy invite</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminGroupInvite('toggle')}
+                              className="min-h-[32px] rounded-lg border border-[#E4E6EB] bg-white px-2.5 font-medium dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                            >
+                              Invite: {inspectedRoom.inviteEnabled ? 'On' : 'Off'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminGroupInvite('rotate')}
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2.5 font-medium dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Reset link</span>
+                            </button>
+                          </div>
+                          <form onSubmit={handleAdminAddMember} className="flex items-center gap-1.5">
+                            <input
+                              type="tel"
+                              value={addMemberNumber}
+                              onChange={(e) => setAddMemberNumber(e.target.value)}
+                              placeholder="Add SafeChat #"
+                              className="min-h-[32px] w-36 rounded-lg border border-[#E4E6EB] bg-white px-2.5 font-mono text-[11px] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                            />
+                            <button
+                              type="submit"
+                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 font-semibold text-white hover:bg-[#15803D]"
+                            >
+                              <UserPlus className="h-3.5 w-3.5" />
+                              <span>Add</span>
+                            </button>
+                          </form>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {inspectedRoom.members.map((m) => (
+                            <span
+                              key={m.id}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-2 py-1 text-[11px] dark:border-[#2A2E35] dark:bg-[#111318]"
+                            >
+                              <span className="font-semibold text-[#1C1E21] dark:text-white">{m.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleAdminRemoveMember(m.id)}
+                                className="text-[#DC2626] hover:opacity-75"
+                                title={`Remove ${m.name}`}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="safechat-scroll max-h-[420px] flex-1 space-y-2.5 overflow-y-auto p-4">
                       {inspectedRoom.messages.length === 0 ? (
                         <p className="py-12 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                          No messages in this room yet.
+                          No messages in this conversation yet.
                         </p>
                       ) : (
                         inspectedRoom.messages.map((m) => (
@@ -977,13 +1529,13 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                             key={m.id}
                             className="flex items-start justify-between gap-3 rounded-lg border border-[#E4E6EB] p-3 text-xs dark:border-[#2A2E35]"
                           >
-                            <div className="flex min-w-0 items-start gap-2.5">
+                            <div className="flex min-w-0 flex-1 items-start gap-2.5">
                               {m.kind === 'system' ? (
                                 <span className="mt-0.5 font-mono text-[10px] font-semibold text-[#0084FF]">SYS</span>
                               ) : (
                                 <Avatar name={m.senderName} color={m.senderColor} size="sm" />
                               )}
-                              <div className="min-w-0">
+                              <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-semibold text-[#1C1E21] dark:text-white">
                                     {m.senderName}
@@ -991,17 +1543,46 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                   <span className="font-mono text-[11px] tabular-nums text-[#65676B] dark:text-[#8E95A0]">
                                     {formatTime(m.createdAt)}
                                   </span>
-                                  {m.moderated && (
+                                  {m.editedAt && (
+                                    <span className="text-[10px] font-medium text-[#0084FF]">Edited</span>
+                                  )}
+                                  {m.moderated && !m.editedAt && (
                                     <span className="text-[10px] font-medium text-[#D97706]">Filtered</span>
                                   )}
                                 </div>
                                 {m.kind === 'image' && m.imageData ? (
                                   <img
                                     src={m.imageData}
-                                    alt="Room image"
+                                    alt="Conversation attachment"
                                     referrerPolicy="no-referrer"
                                     className="mt-1.5 max-h-40 rounded-lg border border-[#E4E6EB] dark:border-[#2A2E35]"
                                   />
+                                ) : editingMsgId === m.id ? (
+                                  <div className="mt-1.5 flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={editingMsgText}
+                                      onChange={(e) => setEditingMsgText(e.target.value)}
+                                      className="min-h-[32px] flex-1 rounded-lg border border-[#0084FF] bg-white px-2.5 text-xs dark:bg-[#111318] dark:text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveEditedMessage(inspectedRoom.id, m.id)}
+                                      className="rounded-lg bg-[#0084FF] px-2.5 py-1.5 text-[11px] font-semibold text-white"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMsgId(null);
+                                        setEditingMsgText('');
+                                      }}
+                                      className="rounded-lg border border-[#E4E6EB] px-2 py-1.5 text-[11px] dark:border-[#2A2E35]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
                                 ) : (
                                   <p className="mt-1 whitespace-pre-wrap break-words text-[#1C1E21] dark:text-[#E5E7EB]">
                                     {m.text}
@@ -1009,15 +1590,31 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                 )}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteMessage(inspectedRoom.id, m.id)}
-                              className="shrink-0 rounded p-1.5 text-[#65676B] hover:bg-[#DC2626]/10 hover:text-[#DC2626]"
-                              title="Delete message"
-                              aria-label="Delete message"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {m.kind !== 'image' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMsgId(m.id);
+                                    setEditingMsgText(m.text);
+                                  }}
+                                  className="rounded p-1.5 text-[#65676B] hover:bg-[#0084FF]/10 hover:text-[#0084FF]"
+                                  title="Edit message"
+                                  aria-label="Edit message"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMessage(inspectedRoom.id, m.id)}
+                                className="rounded p-1.5 text-[#65676B] hover:bg-[#DC2626]/10 hover:text-[#DC2626]"
+                                title="Delete message"
+                                aria-label="Delete message"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
                         ))
                       )}
@@ -1031,7 +1628,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         type="text"
                         value={systemMsgDraft}
                         onChange={(e) => setSystemMsgDraft(e.target.value)}
-                        placeholder={`Send official admin notice to ${inspectedRoom.id}...`}
+                        placeholder={`Send official admin notice to ${inspectedRoom.title || inspectedRoom.id}...`}
                         className="min-h-[40px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                       />
                       <button
@@ -1063,7 +1660,8 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     { label: 'Slow mode cooldown (sec)', key: 'slowModeSeconds' as const, min: 0, max: 120 },
                     { label: 'Max message length (chars)', key: 'maxMessageLength' as const, min: 40, max: 5000 },
                     { label: 'Max image size (KB)', key: 'maxImageKB' as const, min: 50, max: 2048 },
-                    { label: 'Max concurrent chats', key: 'maxConcurrentRooms' as const, min: 1, max: 500 },
+                    { label: 'Max group members', key: 'maxGroupMembers' as const, min: 2, max: 500 },
+                    { label: 'Max concurrent chats', key: 'maxConcurrentRooms' as const, min: 1, max: 5000 },
                     { label: 'Auto mute strike threshold', key: 'autoMuteStrikes' as const, min: 0, max: 50 },
                     { label: 'Auto mute duration (min)', key: 'autoMuteMinutes' as const, min: 1, max: 1440 },
                   ].map((field) => (
@@ -1075,7 +1673,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         type="number"
                         min={field.min}
                         max={field.max}
-                        value={rateDraft[field.key]}
+                        value={rateDraft[field.key] ?? (field.key === 'maxGroupMembers' ? 50 : 0)}
                         onChange={(e) =>
                           setRateDraft({ ...rateDraft, [field.key]: Number(e.target.value) })
                         }
@@ -1084,8 +1682,8 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     </label>
                   ))}
                   <div className="flex flex-col justify-center rounded-lg border border-dashed border-[#E4E6EB] px-3.5 py-2.5 text-xs text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
-                    <span className="font-semibold text-[#1C1E21] dark:text-white">People per chat</span>
-                    <span className="mt-0.5">Chats are fixed to 2 people</span>
+                    <span className="font-semibold text-[#1C1E21] dark:text-white">1-on-1 conversations</span>
+                    <span className="mt-0.5">Always locked to strictly 2 people</span>
                   </div>
                 </div>
               </div>
@@ -1150,32 +1748,32 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
             </div>
           ) : tab === 'subscriptions' && plansDraft && settingsDraft ? (
             <div className="space-y-6">
-              {/* Paid room reply access rules */}
+              {/* Paid conversation reply access rules */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
                 <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
-                  Paid room reply access
+                  Paid conversation reply access
                 </h2>
                 <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                  Control how a room behaves when 1 user pays and texts a free user.
+                  Control how a conversation behaves when 1 user pays and texts a free user.
                 </p>
                 <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
                   {[
                     {
                       key: 'allowFreeReplyToPaid' as const,
                       title: 'Allow free user to reply to paid user',
-                      desc: 'Once a paid member sends a message in a room, the other user can reply freely without hitting the Free daily cap.',
+                      desc: 'Once a paid member sends a message in a conversation, the other user can reply freely without hitting the Free daily cap.',
                       value: snapshot.settings.allowFreeReplyToPaid,
                     },
                     {
                       key: 'sponsorSharesFeatures' as const,
-                      title: 'Share paid room features',
-                      desc: 'Both people in the room benefit from the paid member’s higher rate limits, photos, and themes.',
+                      title: 'Share paid conversation features',
+                      desc: 'Both people in the conversation benefit from the paid member’s higher rate limits, photos, and themes.',
                       value: snapshot.settings.sponsorSharesFeatures,
                     },
                     {
                       key: 'blurUnpaidContent' as const,
-                      title: 'Blur room content for unpaid users',
-                      desc: 'Messages remain visible but partially blurred until the user subscribes or a paid member unlocks replies in that room.',
+                      title: 'Blur conversation content for unpaid users',
+                      desc: 'Messages remain visible but partially blurred until the user subscribes or a paid member unlocks replies in that conversation.',
                       value: snapshot.settings.blurUnpaidContent,
                     },
                   ].map((item) => (
@@ -1212,10 +1810,19 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
 
               {/* Pending Upgrade Requests Queue */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
-                <div className="border-b border-[#E4E6EB] px-5 py-3.5 dark:border-[#2A2E35]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-5 py-3.5 dark:border-[#2A2E35]">
                   <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
                     Payment &amp; upgrade requests ({snapshot.upgradeRequests.length})
                   </h2>
+                  {snapshot.upgradeRequests.some((r) => r.status !== 'pending') && (
+                    <button
+                      type="button"
+                      onClick={clearResolvedUpgrades}
+                      className="text-xs font-semibold text-[#65676B] hover:text-[#DC2626]"
+                    >
+                      Clear resolved
+                    </button>
+                  )}
                 </div>
                 {snapshot.upgradeRequests.length === 0 ? (
                   <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
@@ -1227,7 +1834,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       <thead className="border-b border-[#E4E6EB] text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
                         <tr>
                           <th className="px-4 py-2.5 font-medium">User</th>
-                          <th className="px-4 py-2.5 font-medium">Room</th>
+                          <th className="px-4 py-2.5 font-medium">Conversation</th>
                           <th className="px-4 py-2.5 font-medium">Plan</th>
                           <th className="px-4 py-2.5 font-medium">Method</th>
                           <th className="px-4 py-2.5 font-medium">Proof / Code</th>
@@ -1282,26 +1889,36 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                               </span>
                             </td>
                             <td className="px-4 py-3 text-right">
-                              {req.status === 'pending' ? (
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => resolveUpgrade(req.id, 'approve')}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 py-1.5 font-semibold text-white hover:bg-[#15803D]"
-                                  >
-                                    <Check className="h-3.5 w-3.5" /> Approve
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => resolveUpgrade(req.id, 'decline')}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[#E4E6EB] px-2.5 py-1.5 font-medium text-[#DC2626] hover:bg-[#DC2626]/10 dark:border-[#2A2E35]"
-                                  >
-                                    <X className="h-3.5 w-3.5" /> Decline
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-[#65676B] dark:text-[#8E95A0]">Done</span>
-                              )}
+                              <div className="inline-flex items-center gap-1.5">
+                                {req.status === 'pending' ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => resolveUpgrade(req.id, 'approve')}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 py-1.5 font-semibold text-white hover:bg-[#15803D]"
+                                    >
+                                      <Check className="h-3.5 w-3.5" /> Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => resolveUpgrade(req.id, 'decline')}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#E4E6EB] px-2.5 py-1.5 font-medium text-[#DC2626] hover:bg-[#DC2626]/10 dark:border-[#2A2E35]"
+                                    >
+                                      <X className="h-3.5 w-3.5" /> Decline
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="text-[#65676B] dark:text-[#8E95A0]">Done</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => deleteUpgrade(req.id)}
+                                  className="rounded p-1.5 text-[#65676B] hover:bg-[#DC2626]/10 hover:text-[#DC2626]"
+                                  title="Delete request"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1430,7 +2047,37 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         placeholder="Wallet address, accepted gift card brands, or transfer instructions..."
                         className="mt-2.5 w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] p-2.5 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                       />
-                      <div className="mt-2.5 flex justify-end">
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-semibold text-[#65676B] dark:text-[#A0A6AE]">Regions:</span>
+                          {REGION_OPTIONS.map((reg) => {
+                            const currentRegions =
+                              method.allowedRegions ?? ['us', 'asia', 'russia', 'europe', 'africa', 'other'];
+                            const checked = currentRegions.includes(reg.id);
+                            return (
+                              <label key={reg.id} className="inline-flex cursor-pointer items-center gap-1">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const nextRegions = e.target.checked
+                                      ? Array.from(new Set([...currentRegions, reg.id]))
+                                      : currentRegions.filter((r) => r !== reg.id);
+                                    setMethodsDraft((prev) =>
+                                      prev
+                                        ? prev.map((m, i) =>
+                                            i === idx ? { ...m, allowedRegions: nextRegions } : m
+                                          )
+                                        : prev
+                                    );
+                                  }}
+                                  className="h-3.5 w-3.5 accent-[#0084FF]"
+                                />
+                                <span className="text-[#1C1E21] dark:text-[#E5E7EB]">{reg.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
                         <button
                           type="button"
                           onClick={() => savePaymentMethod(method)}
@@ -1703,7 +2350,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       type="text"
                       value={userSearch}
                       onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="Search users or rooms..."
+                      placeholder="Search name, SafeChat #, country..."
                       className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] pl-9 pr-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
                   </div>
@@ -1719,61 +2366,62 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-[#E4E6EB] text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
                       <tr>
-                        <th className="px-4 py-2.5 font-medium">User</th>
-                        <th className="px-4 py-2.5 font-medium">Room</th>
-                        <th className="px-4 py-2.5 font-medium">Subscription</th>
+                        <th className="px-4 py-2.5 font-medium">Account</th>
+                        <th className="px-4 py-2.5 font-medium">SafeChat #</th>
+                        <th className="px-4 py-2.5 font-medium">Location</th>
                         <th className="px-4 py-2.5 font-medium">Plan</th>
                         <th className="px-4 py-2.5 text-right font-medium">Msgs Today</th>
-                        <th className="px-4 py-2.5 text-right font-medium">Hits</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Chats</th>
                         <th className="px-4 py-2.5 font-medium">State</th>
                         <th className="px-4 py-2.5 text-right font-medium">Controls</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
-                      {filteredUsers.length === 0 ? (
+                      {filteredAccounts.length === 0 ? (
                         <tr>
                           <td colSpan={8} className="px-4 py-8 text-center text-[#65676B] dark:text-[#A0A6AE]">
-                            No users in active rooms yet.
+                            No registered accounts match your search.
                           </td>
                         </tr>
                       ) : (
-                        filteredUsers.map((u) => {
-                          const muted = Boolean(u.mutedUntil && u.mutedUntil > Date.now());
-                          const subscribed = Boolean(u.isSubscribed ?? u.planId !== 'free');
-                          const restricted = Boolean(u.restrictedFromMessaging);
+                        filteredAccounts.map((acc) => {
+                          const muted = Boolean(acc.mutedUntil && acc.mutedUntil > Date.now());
                           return (
-                            <tr key={`${u.roomId}_${u.id}`}>
+                            <tr key={acc.userId}>
                               <td className="px-4 py-2.5">
                                 <div className="flex items-center gap-2">
-                                  <Avatar name={u.name} color={u.avatarColor} size="sm" online={u.online} showPresence />
-                                  <span className="font-semibold text-[#1C1E21] dark:text-white">{u.name}</span>
+                                  <Avatar
+                                    name={acc.username}
+                                    color={acc.avatarColor}
+                                    imageUrl={acc.avatarUrl}
+                                    size="sm"
+                                    online={acc.online}
+                                    showPresence
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="truncate font-semibold text-[#1C1E21] dark:text-white">
+                                      {acc.username}
+                                    </p>
+                                    <p className="truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                                      {acc.fullName}
+                                    </p>
+                                  </div>
                                 </div>
                               </td>
-                              <td className="px-4 py-2.5 font-mono text-[#65676B] dark:text-[#A0A6AE]">{u.roomId}</td>
-                              <td className="px-4 py-2.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleUserAction(u.id, u.name, 'plan', {
-                                      planId: subscribed ? 'free' : 'pro',
-                                    })
-                                  }
-                                  className={`min-h-[28px] whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
-                                    subscribed
-                                      ? 'border-[#16A34A]/35 bg-[#16A34A]/10 text-[#15803D] hover:bg-[#16A34A]/15 dark:text-[#4ADE80]'
-                                      : 'border-[#E4E6EB] bg-[#F5F6F8] text-[#65676B] hover:bg-[#E4E6EB] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-[#A0A6AE]'
-                                  }`}
-                                  title={subscribed ? 'Click to unsubscribe user' : 'Click to mark user subscribed (Standard)'}
-                                >
-                                  {subscribed ? 'Subscribed' : 'Unsubscribed'}
-                                </button>
+                              <td className="px-4 py-2.5 font-mono text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                                {formatSafeNumber(acc.safeNumber)}
+                              </td>
+                              <td className="px-4 py-2.5 text-[#65676B] dark:text-[#A0A6AE]">
+                                {[acc.town, acc.country].filter(Boolean).join(', ') || '—'}
                               </td>
                               <td className="px-4 py-2.5">
                                 <select
-                                  aria-label={`Plan for ${u.name}`}
-                                  value={u.planId}
+                                  aria-label={`Plan for ${acc.username}`}
+                                  value={acc.planId}
                                   onChange={(e) =>
-                                    handleUserAction(u.id, u.name, 'plan', { planId: e.target.value as PlanId })
+                                    handleUserAction(acc.userId, acc.username, 'plan', {
+                                      planId: e.target.value as PlanId,
+                                    })
                                   }
                                   className="rounded border border-[#E4E6EB] bg-[#F5F6F8] px-2 py-1 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                                 >
@@ -1783,86 +2431,133 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                 </select>
                               </td>
                               <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#1C1E21] dark:text-white">
-                                {u.messagesSentToday}
+                                {acc.messagesSentToday}
                               </td>
-                              <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#D97706]">
-                                {u.rateLimitHits}
+                              <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
+                                {acc.conversationCount}
                               </td>
                               <td className="px-4 py-2.5">
                                 <span
                                   className={`font-medium ${
-                                    restricted
+                                    acc.banned
+                                      ? 'text-[#DC2626]'
+                                      : acc.restricted
                                       ? 'text-[#DC2626]'
                                       : muted
                                       ? 'text-[#D97706]'
-                                      : u.online
+                                      : acc.online
                                       ? 'text-[#16A34A]'
                                       : 'text-[#65676B]'
                                   }`}
                                 >
-                                  {restricted ? 'Restricted' : muted ? 'Muted' : u.online ? 'Online' : 'Offline'}
+                                  {acc.banned
+                                    ? 'Banned'
+                                    : acc.restricted
+                                    ? 'Restricted'
+                                    : muted
+                                    ? 'Muted'
+                                    : acc.online
+                                    ? 'Online'
+                                    : 'Offline'}
                                 </span>
                               </td>
                               <td className="px-4 py-2.5 text-right">
-                                <div className="inline-flex items-center gap-1">
+                                <div className="inline-flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openAccountEditor(acc)}
+                                    className="rounded p-1.5 text-[#0084FF] hover:bg-[#0084FF]/10"
+                                    title="Edit profile"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setResetPasswordTarget(acc);
+                                      setResetPasswordValue('');
+                                    }}
+                                    className="rounded p-1.5 text-[#65676B] hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                                    title="Reset password"
+                                  >
+                                    <KeyRound className="h-3.5 w-3.5" />
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      handleUserAction(u.id, u.name, restricted ? 'unrestrict' : 'restrict')
+                                      handleUserAction(
+                                        acc.userId,
+                                        acc.username,
+                                        acc.restricted ? 'unrestrict' : 'restrict'
+                                      )
                                     }
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                                      restricted
-                                        ? 'border-[#16A34A]/35 bg-[#16A34A]/10 text-[#15803D] hover:bg-[#16A34A]/15 dark:text-[#4ADE80]'
-                                        : 'border-[#DC2626]/30 bg-[#DC2626]/10 text-[#DC2626] hover:bg-[#DC2626]/20'
+                                    className={`rounded p-1.5 ${
+                                      acc.restricted
+                                        ? 'text-[#16A34A] hover:bg-[#16A34A]/10'
+                                        : 'text-[#D97706] hover:bg-[#D97706]/10'
                                     }`}
-                                    title={restricted ? 'Allow user to send messages' : 'Restrict user from messaging'}
+                                    title={acc.restricted ? 'Allow messaging' : 'Restrict messaging'}
                                   >
-                                    {restricted ? (
-                                      <>
-                                        <ShieldCheck className="h-3.5 w-3.5" />
-                                        <span>Allow</span>
-                                      </>
+                                    {acc.restricted ? (
+                                      <ShieldCheck className="h-3.5 w-3.5" />
                                     ) : (
-                                      <>
-                                        <ShieldBan className="h-3.5 w-3.5" />
-                                        <span>Restrict</span>
-                                      </>
+                                      <ShieldBan className="h-3.5 w-3.5" />
                                     )}
                                   </button>
                                   {muted ? (
                                     <button
                                       type="button"
-                                      onClick={() => handleUserAction(u.id, u.name, 'unmute')}
+                                      onClick={() => handleUserAction(acc.userId, acc.username, 'unmute')}
                                       className="rounded p-1.5 text-[#16A34A] hover:bg-[#16A34A]/10"
                                       title="Unmute"
                                     >
-                                      <Volume2 className="h-4 w-4" />
+                                      <Volume2 className="h-3.5 w-3.5" />
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
-                                      onClick={() => handleUserAction(u.id, u.name, 'mute', { minutes: 5 })}
+                                      onClick={() =>
+                                        handleUserAction(acc.userId, acc.username, 'mute', { minutes: 10 })
+                                      }
                                       className="rounded p-1.5 text-[#D97706] hover:bg-[#D97706]/10"
-                                      title="Mute 5 min"
+                                      title="Mute 10 min"
                                     >
-                                      <VolumeX className="h-4 w-4" />
+                                      <VolumeX className="h-3.5 w-3.5" />
                                     </button>
                                   )}
                                   <button
                                     type="button"
-                                    onClick={() => handleUserAction(u.id, u.name, 'kick')}
+                                    onClick={() => handleForceLogoutAccount(acc)}
                                     className="rounded p-1.5 text-[#65676B] hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
-                                    title="Kick from room"
+                                    title="Force sign-out"
                                   >
-                                    <UserX className="h-4 w-4" />
+                                    <LogOut className="h-3.5 w-3.5" />
                                   </button>
+                                  {acc.banned ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnban(acc.userId)}
+                                      className="rounded px-1.5 py-1 text-[10.5px] font-semibold text-[#16A34A] hover:bg-[#16A34A]/10"
+                                    >
+                                      Unban
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUserAction(acc.userId, acc.username, 'ban')}
+                                      className="rounded p-1.5 text-[#DC2626] hover:bg-[#DC2626]/10"
+                                      title="Ban user"
+                                    >
+                                      <Ban className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => handleUserAction(u.id, u.name, 'ban')}
+                                    onClick={() => handleDeleteAccount(acc)}
                                     className="rounded p-1.5 text-[#DC2626] hover:bg-[#DC2626]/10"
-                                    title="Ban user"
+                                    title="Delete account permanently"
                                   >
-                                    <Ban className="h-4 w-4" />
+                                    <Trash2 className="h-3.5 w-3.5" />
                                   </button>
                                 </div>
                               </td>
@@ -1874,6 +2569,138 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                   </table>
                 </div>
               </div>
+
+              {/* Edit Account Modal */}
+              {editingAccount && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+                  <form
+                    onSubmit={handleSaveAccountEdit}
+                    className="w-full max-w-md space-y-3 rounded-2xl border border-[#E4E6EB] bg-white p-5 text-xs shadow-xl dark:border-[#2A2E35] dark:bg-[#14171D]"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                        Edit account ({formatSafeNumber(editingAccount.safeNumber)})
+                      </h3>
+                      <button type="button" onClick={() => setEditingAccount(null)}>
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        value={accountEditDraft.fullName}
+                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, fullName: e.target.value })}
+                        placeholder="Full name"
+                        className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={accountEditDraft.username}
+                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, username: e.target.value })}
+                        placeholder="Display name"
+                        className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={accountEditDraft.country}
+                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, country: e.target.value })}
+                        placeholder="Country"
+                        className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={accountEditDraft.town}
+                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, town: e.target.value })}
+                        placeholder="City / Town"
+                        className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={accountEditDraft.about}
+                      onChange={(e) => setAccountEditDraft({ ...accountEditDraft, about: e.target.value })}
+                      placeholder="About"
+                      className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <select
+                        value={accountEditDraft.planId}
+                        onChange={(e) =>
+                          setAccountEditDraft({ ...accountEditDraft, planId: e.target.value as PlanId })
+                        }
+                        className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      >
+                        <option value="free">Free</option>
+                        <option value="pro">Standard</option>
+                        <option value="business">Plus</option>
+                      </select>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={accountEditDraft.restricted}
+                          onChange={(e) =>
+                            setAccountEditDraft({ ...accountEditDraft, restricted: e.target.checked })
+                          }
+                        />
+                        <span>Restrict messaging</span>
+                      </label>
+                    </div>
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingAccount(null)}
+                        className="rounded-lg border border-[#E4E6EB] px-3 py-1.5 dark:border-[#2A2E35]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[#0084FF] px-4 py-1.5 font-semibold text-white"
+                      >
+                        Save changes
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {/* Reset Password Modal */}
+              {resetPasswordTarget && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+                  <form
+                    onSubmit={handleSubmitPasswordReset}
+                    className="w-full max-w-sm space-y-3 rounded-2xl border border-[#E4E6EB] bg-white p-5 text-xs shadow-xl dark:border-[#2A2E35] dark:bg-[#14171D]"
+                  >
+                    <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                      Reset password for {resetPasswordTarget.username}
+                    </h3>
+                    <input
+                      type="password"
+                      minLength={8}
+                      value={resetPasswordValue}
+                      onChange={(e) => setResetPasswordValue(e.target.value)}
+                      placeholder="New password (8+ characters)"
+                      required
+                      className="min-h-[38px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setResetPasswordTarget(null)}
+                        className="rounded-lg border border-[#E4E6EB] px-3 py-1.5 dark:border-[#2A2E35]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[#0084FF] px-4 py-1.5 font-semibold text-white"
+                      >
+                        Reset &amp; Sign Out User
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
 
               {/* Banned List */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
@@ -1919,7 +2746,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       Push live broadcast banner
                     </h2>
                     <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                      Appears instantly at the top of every room (or one specific room code).
+                      Appears instantly at the top of every conversation (or one specific conversation ID).
                     </p>
                   </div>
                   {snapshot.broadcast && (
@@ -1946,9 +2773,9 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                   <input
                     type="text"
                     value={bcastTarget}
-                    onChange={(e) => setBcastTarget(e.target.value.toUpperCase())}
-                    placeholder="All rooms (or room code)"
-                    className="min-h-[38px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs uppercase dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    onChange={(e) => setBcastTarget(e.target.value.trim())}
+                    placeholder="All conversations (or conversation ID)"
+                    className="min-h-[38px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                   />
                   <select
                     aria-label="Broadcast tone"
@@ -1986,7 +2813,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     />
                   </label>
                   <label className="block">
-                    <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Default room theme</span>
+                    <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Default conversation theme</span>
                     <select
                       value={settingsDraft.defaultTheme}
                       onChange={(e) =>
@@ -2022,35 +2849,87 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
               </div>
             </div>
           ) : tab === 'audit' ? (
-            <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
-              <div className="flex flex-wrap items-center gap-3 border-b border-[#E4E6EB] p-4 dark:border-[#2A2E35]">
-                <div className="relative flex-1 min-w-[200px]">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#65676B]" />
-                  <input
-                    type="text"
-                    value={auditSearch}
-                    onChange={(e) => setAuditSearch(e.target.value)}
-                    placeholder="Search audit events..."
-                    className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] pl-9 pr-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                  />
+              <div className="space-y-5">
+                {/* Admin System Security Controls */}
+                <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                        System security &amp; sessions
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                        Active admin sessions: {snapshot.activeAdminSessions ?? 1} · Auth mode:{' '}
+                        {snapshot.authMode ?? 'claimed'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRevokeOtherAdmins}
+                        className="min-h-[34px] rounded-lg border border-[#E4E6EB] px-3 text-xs font-semibold text-[#1C1E21] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:text-white dark:hover:bg-[#1C1F26]"
+                      >
+                        Revoke other admin sessions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearAuditLog}
+                        className="min-h-[34px] rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/10 px-3 text-xs font-semibold text-[#DC2626] hover:bg-[#DC2626]/20"
+                      >
+                        Clear audit log
+                      </button>
+                    </div>
+                  </div>
+                  {snapshot.authMode === 'claimed' && (
+                    <form onSubmit={handleChangeAdminPassword} className="mt-3 flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        minLength={8}
+                        value={newAdminPassword}
+                        onChange={(e) => setNewAdminPassword(e.target.value)}
+                        placeholder="New admin password (8+ characters)"
+                        className="min-h-[36px] min-w-[220px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                      <button
+                        type="submit"
+                        className="min-h-[36px] rounded-lg bg-[#0084FF] px-4 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                      >
+                        Change admin password
+                      </button>
+                    </form>
+                  )}
                 </div>
-                <select
-                  aria-label="Filter by category"
-                  value={auditCat}
-                  onChange={(e) => setAuditCat(e.target.value)}
-                  className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                >
-                  <option value="all">All categories</option>
-                  <option value="room">Room</option>
-                  <option value="message">Message</option>
-                  <option value="rate_limit">Rate limit</option>
-                  <option value="moderation">Moderation</option>
-                  <option value="subscription">Subscription</option>
-                  <option value="settings">Settings</option>
-                  <option value="broadcast">Broadcast</option>
-                  <option value="auth">Auth</option>
-                </select>
-              </div>
+
+                <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
+                  <div className="flex flex-wrap items-center gap-3 border-b border-[#E4E6EB] p-4 dark:border-[#2A2E35]">
+                    <div className="relative min-w-[200px] flex-1">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#65676B]" />
+                      <input
+                        type="text"
+                        value={auditSearch}
+                        onChange={(e) => setAuditSearch(e.target.value)}
+                        placeholder="Search audit events..."
+                        className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] pl-9 pr-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                    </div>
+                    <select
+                      aria-label="Filter by category"
+                      value={auditCat}
+                      onChange={(e) => setAuditCat(e.target.value)}
+                      className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    >
+                      <option value="all">All categories</option>
+                      <option value="conversation">1-on-1 Chat</option>
+                      <option value="group">Group</option>
+                      <option value="account">Account</option>
+                      <option value="message">Message</option>
+                      <option value="rate_limit">Rate limit</option>
+                      <option value="moderation">Moderation</option>
+                      <option value="subscription">Subscription</option>
+                      <option value="settings">Settings</option>
+                      <option value="broadcast">Broadcast</option>
+                      <option value="auth">Auth</option>
+                    </select>
+                  </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#E4E6EB] text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
@@ -2098,6 +2977,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     )}
                   </tbody>
                 </table>
+              </div>
               </div>
             </div>
           ) : null}

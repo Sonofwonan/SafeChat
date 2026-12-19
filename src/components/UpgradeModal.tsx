@@ -16,16 +16,24 @@ import {
 } from 'lucide-react';
 import type {
   BillingDurationMonths,
+  GeoLocationInfo,
   PaymentMethodConfig,
   PaymentMethodType,
   PlanId,
   PublicAppConfig,
 } from '../../shared/types';
-import { BILLING_DURATIONS, MIN_SUBSCRIPTION_TOTAL, getPlanTermQuote } from '../../shared/types';
+import {
+  BILLING_DURATIONS,
+  MIN_SUBSCRIPTION_TOTAL,
+  filterPaymentMethodsForRegion,
+  formatLocalPrice,
+  getPlanTermQuote,
+} from '../../shared/types';
 
 interface UpgradeModalProps {
   open: boolean;
   config: PublicAppConfig;
+  geo: GeoLocationInfo;
   currentPlanId: PlanId;
   suggestedPlanId?: PlanId;
   userId: string;
@@ -55,6 +63,7 @@ function PaymentIcon({ type }: { type: PaymentMethodType }) {
 export function UpgradeModal({
   open,
   config,
+  geo,
   currentPlanId,
   suggestedPlanId = 'pro',
   userId,
@@ -63,7 +72,18 @@ export function UpgradeModal({
   reason,
   onClose,
 }: UpgradeModalProps) {
-  const enabledMethods: PaymentMethodConfig[] = config.paymentMethods ?? [];
+  const enabledMethods: PaymentMethodConfig[] = filterPaymentMethodsForRegion(
+    config.paymentMethods ?? [],
+    geo.regionGroup
+  );
+  const isUsd = geo.currencyCode === 'USD';
+  const regionNote =
+    geo.regionGroup === 'us'
+      ? `Gift cards are the available payment option for ${geo.country}.`
+      : geo.regionGroup === 'asia' || geo.regionGroup === 'russia'
+      ? `Card payment is the active payment option for ${geo.country}.`
+      : `Card payments are turned off in ${geo.country}. Choose an option below.`;
+
   const [selectedPlan, setSelectedPlan] = useState<PlanId>(
     suggestedPlanId === 'free' ? 'pro' : suggestedPlanId
   );
@@ -85,10 +105,15 @@ export function UpgradeModal({
   }, [open, suggestedPlanId]);
 
   useEffect(() => {
-    if (enabledMethods.length > 0 && !enabledMethods.some((m) => m.id === selectedMethodId)) {
-      setSelectedMethodId(enabledMethods[0].id);
+    if (enabledMethods.length === 0) {
+      if (selectedMethodId !== '') setSelectedMethodId('');
+      return;
     }
-  }, [enabledMethods, selectedMethodId]);
+    if (!enabledMethods.some((m) => m.id === selectedMethodId)) {
+      setSelectedMethodId(enabledMethods[0].id);
+      setProofCode('');
+    }
+  }, [enabledMethods, selectedMethodId, geo.regionGroup]);
 
   if (!open) return null;
 
@@ -137,10 +162,23 @@ export function UpgradeModal({
         return;
       }
       const planLabel = selectedPlan === 'business' ? 'Plus' : 'Standard';
-      const confirmedTotal = typeof data.quotedTotalUsd === 'number' ? data.quotedTotalUsd : selectedQuote.total;
-      const confirmedMonths = typeof data.durationMonths === 'number' ? data.durationMonths : durationMonths;
+      const confirmedTotalUsd =
+        typeof data.request?.quotedTotalUsd === 'number'
+          ? data.request.quotedTotalUsd
+          : typeof data.quotedTotalUsd === 'number'
+          ? data.quotedTotalUsd
+          : selectedQuote.total;
+      const confirmedMonths =
+        typeof data.request?.durationMonths === 'number'
+          ? data.request.durationMonths
+          : typeof data.durationMonths === 'number'
+          ? data.durationMonths
+          : durationMonths;
+      const localConfirmed = formatLocalPrice(confirmedTotalUsd, geo);
       setSubmittedMsg(
-        `Request sent via ${activeMethod.label} for ${planLabel} (${confirmedMonths} months, $${confirmedTotal}). Once verified, your chat unlocks right away.`
+        `Request sent via ${activeMethod.label} for ${planLabel} (${confirmedMonths} months, ${localConfirmed}${
+          isUsd ? '' : ` / $${confirmedTotalUsd} USD`
+        }). Once verified, your chat unlocks right away.`
       );
       setProofCode('');
       setNote('');
@@ -170,6 +208,10 @@ export function UpgradeModal({
             <p className="mt-1 text-xs text-[#65676B] dark:text-[#A0A6AE]">
               {reason || config.settings.upgradeSubtitle}
             </p>
+            <p className="mt-1 text-[11px] font-medium text-[#0084FF]">
+              Showing options for {geo.country} · {geo.currencyCode}
+              {geo.city ? ` (${geo.city})` : ''}
+            </p>
           </div>
           <button
             type="button"
@@ -189,7 +231,9 @@ export function UpgradeModal({
                 Billing length
               </p>
               <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                Starts at 3 months with discount applied to every plan. Minimum ${MIN_SUBSCRIPTION_TOTAL}.
+                Starts at 3 months with discount applied to every plan. Minimum{' '}
+                {formatLocalPrice(MIN_SUBSCRIPTION_TOTAL, geo)}
+                {isUsd ? '' : ` ($${MIN_SUBSCRIPTION_TOTAL} USD)`}.
               </p>
             </div>
             <div className="inline-flex rounded-xl bg-[#F0F2F5] p-1 dark:bg-[#1D2129]">
@@ -252,7 +296,7 @@ export function UpgradeModal({
                       <span className="text-xs font-medium text-[#16A34A]">Current</span>
                     ) : quote.discountPercent > 0 ? (
                       <span className="text-[11px] font-semibold text-[#16A34A]">
-                        Save ${quote.savings}
+                        Save {formatLocalPrice(quote.savings, geo)}
                       </span>
                     ) : null}
                   </div>
@@ -260,23 +304,27 @@ export function UpgradeModal({
 
                   {plan.id === 'free' ? (
                     <div className="mt-3 flex items-baseline gap-1 font-mono tabular-nums">
-                      <span className="text-2xl font-bold text-[#1C1E21] dark:text-white">$0</span>
+                      <span className="text-2xl font-bold text-[#1C1E21] dark:text-white">
+                        {formatLocalPrice(0, geo)}
+                      </span>
                       <span className="text-xs text-[#65676B] dark:text-[#A0A6AE]">forever</span>
                     </div>
                   ) : (
                     <div className="mt-3">
                       <div className="flex items-baseline gap-2 font-mono tabular-nums">
                         <span className="text-2xl font-bold text-[#1C1E21] dark:text-white">
-                          ${quote.total}
+                          {formatLocalPrice(quote.total, geo)}
                         </span>
                         {quote.regularTotal > quote.total && (
                           <span className="text-xs text-[#65676B] line-through dark:text-[#8E95A0]">
-                            ${quote.regularTotal}
+                            {formatLocalPrice(quote.regularTotal, geo)}
                           </span>
                         )}
                       </div>
                       <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                        ${quote.monthly} a month for {durationMonths} months ({quote.discountPercent}% off)
+                        {formatLocalPrice(quote.monthly, geo)} a month for {durationMonths} months (
+                        {quote.discountPercent}% off)
+                        {!isUsd && <span className="ml-1 opacity-75">· ${quote.total} USD</span>}
                       </p>
                     </div>
                   )}
@@ -351,12 +399,16 @@ export function UpgradeModal({
           {/* Payment Method Selector */}
           <div className="border-t border-[#E4E6EB] pt-5 dark:border-[#2A2E35]">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
-                Choose payment method
-              </h3>
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                  Choose payment method
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">{regionNote}</p>
+              </div>
               {selectedPlan !== 'free' && (
                 <span className="font-mono text-xs font-semibold tabular-nums text-[#0084FF]">
-                  Total: ${selectedQuote.total} for {durationMonths} months
+                  Total: {formatLocalPrice(selectedQuote.total, geo)} for {durationMonths} months
+                  {!isUsd && ` ($${selectedQuote.total} USD)`}
                 </span>
               )}
             </div>
@@ -438,6 +490,8 @@ export function UpgradeModal({
                             ? 'Enter gift card code'
                             : activeMethod.type === 'crypto'
                             ? 'Paste transaction hash'
+                            : activeMethod.type === 'card'
+                            ? 'Enter card payment reference / receipt ID'
                             : 'Enter payment reference'
                         }
                         className="min-h-[42px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
@@ -497,7 +551,9 @@ export function UpgradeModal({
                 >
                   {submitting
                     ? 'Submitting...'
-                    : `Pay $${selectedQuote.total} for ${selectedPlan === 'business' ? 'Plus' : 'Standard'}`}
+                    : `Pay ${formatLocalPrice(selectedQuote.total, geo)} for ${
+                        selectedPlan === 'business' ? 'Plus' : 'Standard'
+                      }`}
                 </button>
               </div>
             </div>

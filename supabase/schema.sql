@@ -52,18 +52,43 @@ create table if not exists public.safechat_conversations (
 );
 
 alter table public.safechat_conversations add column if not exists peer_avatar_url text not null default '';
+alter table public.safechat_conversations add column if not exists kind text not null default 'direct';
 
 create index if not exists idx_safechat_conversations_user_opened
   on public.safechat_conversations (user_id, last_opened_at desc);
 
 create table if not exists public.safechat_rooms (
   id text primary key,
+  kind text not null default 'direct',
+  title text not null default '',
+  description text not null default '',
+  avatar_color text not null default '#0084FF',
+  avatar_url text not null default '',
+  creator_id text not null default '',
+  invite_token text,
+  invite_enabled boolean not null default true,
+  member_ids jsonb not null default '[]'::jsonb,
+  admin_ids jsonb not null default '[]'::jsonb,
   theme text not null default 'messenger',
   locked boolean not null default false,
   plan_id text not null default 'free',
   created_at bigint not null,
   last_activity_at bigint not null
 );
+
+alter table public.safechat_rooms add column if not exists kind text not null default 'direct';
+alter table public.safechat_rooms add column if not exists title text not null default '';
+alter table public.safechat_rooms add column if not exists description text not null default '';
+alter table public.safechat_rooms add column if not exists avatar_color text not null default '#0084FF';
+alter table public.safechat_rooms add column if not exists avatar_url text not null default '';
+alter table public.safechat_rooms add column if not exists creator_id text not null default '';
+alter table public.safechat_rooms add column if not exists invite_token text;
+alter table public.safechat_rooms add column if not exists invite_enabled boolean not null default true;
+alter table public.safechat_rooms add column if not exists member_ids jsonb not null default '[]'::jsonb;
+alter table public.safechat_rooms add column if not exists admin_ids jsonb not null default '[]'::jsonb;
+
+create index if not exists idx_safechat_rooms_invite_token
+  on public.safechat_rooms (invite_token);
 
 create table if not exists public.safechat_messages (
   id text primary key,

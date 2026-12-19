@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { ConversationItem, UserProfile } from '../../shared/types';
+import type { ConversationItem, GeoLocationInfo, UserProfile } from '../../shared/types';
 import {
   AVATAR_COLORS,
   COUNTRY_OPTIONS,
@@ -25,6 +25,7 @@ interface RoomEntryProps {
   sessionToken: string | null;
   initialAuthMode?: 'signup' | 'login';
   lastSafeNumber?: string;
+  geo?: GeoLocationInfo;
   showReveal: boolean;
   onGoHome: () => void;
   onAuthenticated: (payload: {
@@ -57,6 +58,7 @@ export function RoomEntry({
   sessionToken,
   initialAuthMode,
   lastSafeNumber = '',
+  geo,
   showReveal,
   onGoHome,
   onAuthenticated,
@@ -69,8 +71,10 @@ export function RoomEntry({
   const [signupStep, setSignupStep] = useState<SignupStep>(1);
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
-  const [country, setCountry] = useState('United States');
-  const [town, setTown] = useState('');
+  const [country, setCountry] = useState(() => geo?.country || 'United States');
+  const [town, setTown] = useState(() => geo?.city || '');
+  const countryTouchedRef = useRef(false);
+  const townTouchedRef = useRef(false);
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [about, setAbout] = useState('Hey there! I am using SafeChat.');
   const [avatarUrl, setAvatarUrl] = useState('');
@@ -90,6 +94,24 @@ export function RoomEntry({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedNumber, setCopiedNumber] = useState(false);
+
+  const countryOptions = useMemo(() => {
+    const detected = geo?.country?.trim();
+    if (detected && !COUNTRY_OPTIONS.includes(detected)) {
+      return [detected, ...COUNTRY_OPTIONS];
+    }
+    return COUNTRY_OPTIONS;
+  }, [geo?.country]);
+
+  useEffect(() => {
+    if (!geo) return;
+    if (geo.detectedFromIp && !countryTouchedRef.current && geo.country) {
+      setCountry(geo.country);
+    }
+    if (geo.detectedFromIp && !townTouchedRef.current && geo.city) {
+      setTown((prev) => prev || geo.city);
+    }
+  }, [geo]);
 
   async function handlePhotoSelected(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -464,11 +486,14 @@ export function RoomEntry({
                   <select
                     id="signup-country"
                     value={country}
-                    onChange={(e) => setCountry(e.target.value)}
+                    onChange={(e) => {
+                      countryTouchedRef.current = true;
+                      setCountry(e.target.value);
+                    }}
                     required
                     className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   >
-                    {COUNTRY_OPTIONS.map((c) => (
+                    {countryOptions.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -488,13 +513,21 @@ export function RoomEntry({
                     required
                     maxLength={64}
                     value={town}
-                    onChange={(e) => setTown(e.target.value)}
+                    onChange={(e) => {
+                      townTouchedRef.current = true;
+                      setTown(e.target.value);
+                    }}
                     autoComplete="address-level2"
                     autoFocus
                     className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
               </div>
+              {geo?.detectedFromIp && (
+                <p className="-mt-1.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Detected from your location — you can change this anytime.
+                </p>
+              )}
 
               <div>
                 <label

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type {
+  AdminAccountSummary,
   AdminKPIs,
   AdminRoomSummary,
   AdminSnapshot,
@@ -9,7 +10,9 @@ import type {
   BroadcastBanner,
   ChatMessage,
   ConversationItem,
+  ConversationKind,
   GlobalSettings,
+  GroupInvitePreview,
   PaymentMethodConfig,
   PlanId,
   PublicAppConfig,
@@ -26,7 +29,10 @@ import {
   AVATAR_COLORS,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
+  getDirectNumbersFromId,
   getPlanTermQuote,
+  isDirectConversationId,
+  isGroupConversationId,
   normalizeSafeNumber,
 } from '../shared/types.ts';
 import type { BillingDurationMonths } from '../shared/types.ts';
@@ -35,6 +41,16 @@ import type { StoredAccountRecord } from './persistence.ts';
 
 export interface InternalRoom {
   id: string;
+  kind: ConversationKind;
+  title: string;
+  description: string;
+  avatarColor: string;
+  avatarUrl: string;
+  creatorId: string;
+  inviteToken: string | null;
+  inviteEnabled: boolean;
+  memberIds: Set<string>;
+  adminIds: Set<string>;
   theme: ThemeId;
   locked: boolean;
   planId: PlanId;
@@ -113,7 +129,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   maxMessageLength: 1000,
   maxImageKB: 500,
   maxMembersPerRoom: 2,
-  maxConcurrentRooms: 50,
+  maxGroupMembers: 50,
+  maxConcurrentRooms: 500,
   autoMuteStrikes: 4,
   autoMuteMinutes: 2,
   wordFilterEnabled: true,
@@ -123,24 +140,15 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
 
 export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
   {
-    id: 'btc',
-    type: 'crypto',
-    label: 'Bitcoin (BTC)',
+    id: 'card',
+    type: 'card',
+    label: 'Debit / Credit Card',
     enabled: true,
-    networkOrRegion: 'BTC Network',
-    instructions: 'Configure your BTC wallet address in Admin → Subscriptions → Payment Methods.',
+    networkOrRegion: 'Visa · Mastercard · Regional Cards',
+    instructions: 'Card payment instructions can be configured in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
-    proofLabel: 'Transaction Hash (TXID)',
-  },
-  {
-    id: 'usdt-trc20',
-    type: 'crypto',
-    label: 'USDT (TRC20)',
-    enabled: true,
-    networkOrRegion: 'Tron (TRC20)',
-    instructions: 'Configure your USDT TRC20 wallet address in Admin → Subscriptions → Payment Methods.',
-    requiresProofCode: true,
-    proofLabel: 'Transaction Hash (TXID)',
+    proofLabel: 'Payment Reference / Receipt ID',
+    allowedRegions: ['asia', 'russia'],
   },
   {
     id: 'gift-card',
@@ -151,6 +159,29 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Accepted brands can be customized in Admin. Enter the card brand, value, and redemption code below.',
     requiresProofCode: true,
     proofLabel: 'Gift Card Brand & Redemption Code',
+    allowedRegions: ['us', 'europe', 'africa', 'other'],
+  },
+  {
+    id: 'btc',
+    type: 'crypto',
+    label: 'Bitcoin (BTC)',
+    enabled: true,
+    networkOrRegion: 'BTC Network',
+    instructions: 'Configure your BTC wallet address in Admin → Subscriptions → Payment Methods.',
+    requiresProofCode: true,
+    proofLabel: 'Transaction Hash (TXID)',
+    allowedRegions: ['europe', 'africa', 'other'],
+  },
+  {
+    id: 'usdt-trc20',
+    type: 'crypto',
+    label: 'USDT (TRC20)',
+    enabled: true,
+    networkOrRegion: 'Tron (TRC20)',
+    instructions: 'Configure your USDT TRC20 wallet address in Admin → Subscriptions → Payment Methods.',
+    requiresProofCode: true,
+    proofLabel: 'Transaction Hash (TXID)',
+    allowedRegions: ['europe', 'africa', 'other'],
   },
   {
     id: 'bank-transfer',
@@ -161,38 +192,51 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your bank transfer details in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transfer Reference Number',
+    allowedRegions: ['europe', 'africa', 'other'],
   },
   {
     id: 'mobile-money',
     type: 'mobile_money',
     label: 'Mobile Money / Cash App',
     enabled: false,
-    networkOrRegion: 'Cash App · Venmo · Mobile Wallet',
+    networkOrRegion: 'Mobile Wallet',
     instructions: 'Configure your wallet handle or phone tag in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Payment Tag or Receipt ID',
+    allowedRegions: ['africa', 'other'],
   },
 ];
 
 export const DEFAULT_SETTINGS: GlobalSettings = {
   maintenanceMode: false,
-  pauseNewRooms: false,
-  allowGuestAccess: true,
+  allowRegistrations: true,
+  pauseNewGroups: false,
+  groupInvitesEnabled: true,
   imageUploadsEnabled: true,
+  voiceCallsEnabled: true,
+  videoCallsEnabled: true,
+  reactionsEnabled: true,
+  customThemesEnabled: true,
   showUpgradePrompts: true,
-  showDualPhoneMode: false,
-  requireRoomCode: false,
   allowFreeReplyToPaid: true,
   sponsorSharesFeatures: true,
   blurUnpaidContent: true,
   defaultTheme: 'messenger',
   upgradeHeadline: 'Unlock full private chat',
   upgradeSubtitle: 'Choose a plan starting from 3 months. Once one person subscribes, the other can reply and answer calls freely.',
-  welcomeNotice: 'Private one on one chat with no account and no phone number.',
+  welcomeNotice: 'Private 1-on-1 conversations and invite-only groups with your dedicated SafeChat number.',
 };
 
 function makeId(prefix = 'id'): string {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
+}
+
+export function makeInviteToken(): string {
+  return crypto.randomBytes(12).toString('base64url');
+}
+
+export function makeGroupId(): string {
+  return `G${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 }
 
 export function normalizeRoomCode(raw: unknown): string {
@@ -201,16 +245,6 @@ export function normalizeRoomCode(raw: unknown): string {
     .toUpperCase()
     .replace(/[^A-Z0-9-]/g, '')
     .slice(0, 24);
-}
-
-export function generateRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  const bytes = crypto.randomBytes(6);
-  for (let i = 0; i < 6; i++) {
-    code += chars[bytes[i] % chars.length];
-  }
-  return code;
 }
 
 export function sanitizeText(raw: unknown, maxLen: number): string {
@@ -381,6 +415,7 @@ export class SafeChatStore {
       }
       this.conversationsByUserId.get(conv.userId)!.set(conv.roomId, {
         roomId: conv.roomId,
+        kind: conv.kind === 'group' || isGroupConversationId(conv.roomId) ? 'group' : 'direct',
         peerNumber: conv.peerNumber,
         peerName: conv.peerName,
         peerColor: conv.peerColor,
@@ -394,8 +429,22 @@ export class SafeChatStore {
 
     this.rooms.clear();
     for (const r of data.rooms) {
+      const kind: ConversationKind =
+        r.kind === 'group' || isGroupConversationId(r.id) ? 'group' : 'direct';
+      // Drop legacy random room codes that are neither 1-on-1 direct pairs nor invite groups
+      if (kind === 'direct' && !isDirectConversationId(r.id)) continue;
       this.rooms.set(r.id, {
         id: r.id,
+        kind,
+        title: r.title ?? '',
+        description: r.description ?? '',
+        avatarColor: r.avatarColor ?? AVATAR_COLORS[0],
+        avatarUrl: r.avatarUrl ?? '',
+        creatorId: r.creatorId ?? '',
+        inviteToken: r.inviteToken ?? null,
+        inviteEnabled: r.inviteEnabled !== false,
+        memberIds: new Set(r.memberIds ?? []),
+        adminIds: new Set(r.adminIds ?? (r.creatorId ? [r.creatorId] : [])),
         theme: r.theme,
         locked: r.locked,
         planId: r.planId,
@@ -777,13 +826,19 @@ export class SafeChatStore {
       this.conversationsByUserId.set(userId, new Map());
     }
     const existing = this.conversationsByUserId.get(userId)!.get(item.roomId);
+    const kind: ConversationKind =
+      item.kind ?? existing?.kind ?? (isGroupConversationId(item.roomId) ? 'group' : 'direct');
     const merged: ConversationItem = {
       roomId: item.roomId,
+      kind,
       peerNumber: item.peerNumber,
       peerName: item.peerName,
       peerColor: item.peerColor,
       peerAvatarUrl: item.peerAvatarUrl !== undefined ? item.peerAvatarUrl : (existing?.peerAvatarUrl ?? ''),
       peerAbout: item.peerAbout ?? existing?.peerAbout ?? '',
+      memberCount: item.memberCount ?? existing?.memberCount,
+      inviteToken: item.inviteToken ?? existing?.inviteToken,
+      isGroupAdmin: item.isGroupAdmin ?? existing?.isGroupAdmin,
       lastMessagePreview: item.lastMessagePreview ?? existing?.lastMessagePreview ?? '',
       lastMessageAt: item.lastMessageAt ?? existing?.lastMessageAt ?? 0,
       lastOpenedAt: item.lastOpenedAt || Date.now(),
@@ -792,11 +847,46 @@ export class SafeChatStore {
     persistence.saveConversation(userId, merged);
   }
 
+  public syncGroupConversations(group: InternalRoom, lastMessage?: ChatMessage): void {
+    const preview = lastMessage
+      ? lastMessage.kind === 'image'
+        ? `${lastMessage.senderName}: Photo`
+        : lastMessage.kind === 'like'
+        ? `${lastMessage.senderName}: 👍`
+        : lastMessage.kind === 'system'
+        ? lastMessage.text.slice(0, 80)
+        : `${lastMessage.senderName}: ${lastMessage.text.slice(0, 65)}`
+      : undefined;
+
+    for (const memberId of group.memberIds) {
+      this.upsertConversation(memberId, {
+        roomId: group.id,
+        kind: 'group',
+        peerNumber: '',
+        peerName: group.title || 'Group',
+        peerColor: group.avatarColor,
+        peerAvatarUrl: group.avatarUrl || '',
+        peerAbout: group.description,
+        memberCount: group.memberIds.size,
+        inviteToken: group.inviteEnabled && group.inviteToken ? group.inviteToken : undefined,
+        isGroupAdmin: group.adminIds.has(memberId) || group.creatorId === memberId,
+        lastMessagePreview: preview,
+        lastMessageAt: lastMessage?.createdAt,
+        lastOpenedAt: lastMessage?.createdAt ?? Date.now(),
+      });
+    }
+  }
+
   public recordDirectMessageActivity(roomId: string, message: ChatMessage): void {
     if (message.kind === 'system') return;
-    if (!roomId.startsWith('D') || roomId.length !== 19) return;
-    const numA = roomId.slice(1, 10);
-    const numB = roomId.slice(10, 19);
+    const conv = this.rooms.get(roomId);
+    if (conv && conv.kind === 'group') {
+      this.syncGroupConversations(conv, message);
+      return;
+    }
+    const pair = getDirectNumbersFromId(roomId);
+    if (!pair) return;
+    const [numA, numB] = pair;
     const userIdA = this.userIdBySafeNumber.get(numA);
     const userIdB = this.userIdBySafeNumber.get(numB);
     const accA = userIdA ? this.accountsByUserId.get(userIdA) : undefined;
@@ -807,6 +897,7 @@ export class SafeChatStore {
     if (accA && accB) {
       this.upsertConversation(accA.userId, {
         roomId,
+        kind: 'direct',
         peerNumber: accB.safeNumber,
         peerName: accB.username,
         peerColor: accB.avatarColor,
@@ -818,6 +909,7 @@ export class SafeChatStore {
       });
       this.upsertConversation(accB.userId, {
         roomId,
+        kind: 'direct',
         peerNumber: accA.safeNumber,
         peerName: accA.username,
         peerColor: accA.avatarColor,
@@ -833,21 +925,41 @@ export class SafeChatStore {
   public getUserConversations(userId: string): ConversationItem[] {
     const map = this.conversationsByUserId.get(userId);
     if (!map) return [];
-    const list = Array.from(map.values()).map((c) => {
-      const peerUserId = this.userIdBySafeNumber.get(c.peerNumber);
-      const peerAcc = peerUserId ? this.accountsByUserId.get(peerUserId) : undefined;
-      return peerAcc
-        ? {
-            ...c,
-            peerName: peerAcc.username,
-            peerColor: peerAcc.avatarColor,
-            peerAvatarUrl: peerAcc.avatarUrl || '',
-            peerAbout: peerAcc.about,
-          }
-        : c;
-    });
+    const list: ConversationItem[] = [];
+    for (const c of map.values()) {
+      if (c.kind === 'group' || isGroupConversationId(c.roomId)) {
+        const grp = this.rooms.get(c.roomId);
+        if (!grp || !grp.memberIds.has(userId)) continue;
+        list.push({
+          ...c,
+          kind: 'group',
+          peerName: grp.title || c.peerName,
+          peerColor: grp.avatarColor,
+          peerAvatarUrl: grp.avatarUrl || '',
+          peerAbout: grp.description,
+          memberCount: grp.memberIds.size,
+          inviteToken: grp.inviteEnabled && grp.inviteToken ? grp.inviteToken : undefined,
+          isGroupAdmin: grp.adminIds.has(userId) || grp.creatorId === userId,
+        });
+      } else if (isDirectConversationId(c.roomId)) {
+        const peerUserId = this.userIdBySafeNumber.get(c.peerNumber);
+        const peerAcc = peerUserId ? this.accountsByUserId.get(peerUserId) : undefined;
+        list.push(
+          peerAcc
+            ? {
+                ...c,
+                kind: 'direct',
+                peerName: peerAcc.username,
+                peerColor: peerAcc.avatarColor,
+                peerAvatarUrl: peerAcc.avatarUrl || '',
+                peerAbout: peerAcc.about,
+              }
+            : { ...c, kind: 'direct' }
+        );
+      }
+    }
     list.sort((a, b) => Math.max(b.lastMessageAt ?? 0, b.lastOpenedAt) - Math.max(a.lastMessageAt ?? 0, a.lastOpenedAt));
-    return list.slice(0, 50);
+    return list.slice(0, 100);
   }
 
   // Admin auth state (never hardcoded secrets)
@@ -1038,21 +1150,77 @@ export class SafeChatStore {
     return next;
   }
 
-  // --- Rooms ---
-  public getOrCreateRoom(roomId: string, creatorPlan: PlanId = 'free'): { ok: true; room: InternalRoom; created: boolean } | { ok: false; error: string } {
+  // --- Persistence helper for conversations / groups ---
+  public persistRoom(room: InternalRoom): void {
+    persistence.saveRoom({
+      id: room.id,
+      kind: room.kind,
+      title: room.title,
+      description: room.description,
+      avatarColor: room.avatarColor,
+      avatarUrl: room.avatarUrl,
+      creatorId: room.creatorId,
+      inviteToken: room.inviteToken ?? undefined,
+      inviteEnabled: room.inviteEnabled,
+      memberIds: Array.from(room.memberIds),
+      adminIds: Array.from(room.adminIds),
+      theme: room.theme,
+      locked: room.locked,
+      planId: room.planId,
+      createdAt: room.createdAt,
+      lastActivityAt: room.lastActivityAt,
+    });
+  }
+
+  // --- Authorization: direct pairs (strictly 2 numbers) and invite groups (explicit members) ---
+  public canUserAccessConversation(roomId: string, user: UserProfile): boolean {
+    if (isDirectConversationId(roomId)) {
+      const pair = getDirectNumbersFromId(roomId);
+      if (!pair) return false;
+      return pair[0] === user.safeNumber || pair[1] === user.safeNumber;
+    }
+    if (isGroupConversationId(roomId)) {
+      const group = this.rooms.get(roomId);
+      return Boolean(group && group.kind === 'group' && group.memberIds.has(user.userId));
+    }
+    return false;
+  }
+
+  public getOrCreateDirectConversation(
+    roomId: string,
+    creatorPlan: PlanId = 'free'
+  ): { ok: true; room: InternalRoom; created: boolean } | { ok: false; error: string } {
+    if (!isDirectConversationId(roomId)) {
+      return { ok: false, error: 'Invalid conversation identifier.' };
+    }
     const existing = this.rooms.get(roomId);
     if (existing) {
       return { ok: true, room: existing, created: false };
     }
-    if (this.settings.pauseNewRooms) {
-      return { ok: false, error: 'Creating new rooms is temporarily paused by the administrator.' };
-    }
     if (this.rooms.size >= this.rateLimits.maxConcurrentRooms) {
-      return { ok: false, error: 'Maximum active room capacity reached. Please try again shortly.' };
+      return { ok: false, error: 'Maximum active conversations reached. Please try again shortly.' };
+    }
+    const pair = getDirectNumbersFromId(roomId);
+    const memberIds = new Set<string>();
+    if (pair) {
+      const uA = this.userIdBySafeNumber.get(pair[0]);
+      const uB = this.userIdBySafeNumber.get(pair[1]);
+      if (uA) memberIds.add(uA);
+      if (uB) memberIds.add(uB);
     }
     const now = Date.now();
     const room: InternalRoom = {
       id: roomId,
+      kind: 'direct',
+      title: '',
+      description: '',
+      avatarColor: AVATAR_COLORS[0],
+      avatarUrl: '',
+      creatorId: '',
+      inviteToken: null,
+      inviteEnabled: false,
+      memberIds,
+      adminIds: new Set(),
       theme: this.settings.defaultTheme,
       locked: false,
       planId: creatorPlan,
@@ -1063,16 +1231,226 @@ export class SafeChatStore {
       lastActivityAt: now,
     };
     this.rooms.set(roomId, room);
-    persistence.saveRoom({
-      id: room.id,
-      theme: room.theme,
-      locked: room.locked,
-      planId: room.planId,
-      createdAt: room.createdAt,
-      lastActivityAt: room.lastActivityAt,
-    });
-    this.addAudit('room', 'info', 'System', `Created room ${roomId}.`, roomId);
+    this.persistRoom(room);
+    this.addAudit('conversation', 'info', 'System', `Started 1-on-1 conversation ${roomId}.`, roomId);
     return { ok: true, room, created: true };
+  }
+
+  // Backward-compatible wrapper used by WebSocket direct/group join
+  public getOrCreateRoom(roomId: string, creatorPlan: PlanId = 'free'): { ok: true; room: InternalRoom; created: boolean } | { ok: false; error: string } {
+    if (isGroupConversationId(roomId)) {
+      const group = this.rooms.get(roomId);
+      if (!group) return { ok: false, error: 'Group not found or has been deleted.' };
+      return { ok: true, room: group, created: false };
+    }
+    return this.getOrCreateDirectConversation(roomId, creatorPlan);
+  }
+
+  // --- Invite-Link Groups ---
+  public createGroup(
+    creator: UserProfile,
+    params: { name: unknown; description?: unknown; avatarColor?: unknown; avatarUrl?: unknown }
+  ): { ok: true; group: InternalRoom } | { ok: false; error: string } {
+    if (this.settings.pauseNewGroups) {
+      return { ok: false, error: 'Creating new groups is temporarily paused by the administrator.' };
+    }
+    if (this.rooms.size >= this.rateLimits.maxConcurrentRooms) {
+      return { ok: false, error: 'Maximum conversation capacity reached. Please try again shortly.' };
+    }
+    const name = sanitizeText(params.name, 60);
+    if (name.length < 2) {
+      return { ok: false, error: 'Group name must be at least 2 characters.' };
+    }
+    const description = sanitizeText(params.description, 200);
+    const avatarColor =
+      typeof params.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(params.avatarColor)
+        ? params.avatarColor
+        : AVATAR_COLORS[crypto.randomInt(AVATAR_COLORS.length)];
+    let avatarUrl = '';
+    if (typeof params.avatarUrl === 'string' && params.avatarUrl.trim().length > 0) {
+      if (!isValidImageDataUrl(params.avatarUrl.trim(), 250)) {
+        return { ok: false, error: 'Group photo must be a valid image under 250 KB.' };
+      }
+      avatarUrl = params.avatarUrl.trim();
+    }
+
+    const id = makeGroupId();
+    const now = Date.now();
+    const group: InternalRoom = {
+      id,
+      kind: 'group',
+      title: name,
+      description,
+      avatarColor,
+      avatarUrl,
+      creatorId: creator.userId,
+      inviteToken: makeInviteToken(),
+      inviteEnabled: true,
+      memberIds: new Set([creator.userId]),
+      adminIds: new Set([creator.userId]),
+      theme: this.settings.defaultTheme,
+      locked: false,
+      planId: this.getUserPlanId(creator.userId),
+      members: new Map(),
+      messages: [],
+      typingUserIds: new Set(),
+      createdAt: now,
+      lastActivityAt: now,
+    };
+
+    this.rooms.set(id, group);
+    const createdMsg = this.makeSystemMessage(id, `${creator.username} created the group "${name}".`);
+    group.messages.push(createdMsg);
+    this.persistRoom(group);
+    persistence.saveMessage(createdMsg);
+    this.syncGroupConversations(group, createdMsg);
+    this.addAudit('group', 'info', creator.username, `Created group "${name}" (${id}).`, id);
+    return { ok: true, group };
+  }
+
+  public getGroupByInviteToken(rawToken: unknown): InternalRoom | null {
+    if (typeof rawToken !== 'string') return null;
+    const token = rawToken.trim();
+    if (token.length < 8 || token.length > 64) return null;
+    for (const room of this.rooms.values()) {
+      if (room.kind === 'group' && room.inviteToken && safeEqualHexOrText(room.inviteToken, token)) {
+        return room;
+      }
+    }
+    return null;
+  }
+
+  public getGroupInvitePreview(rawToken: string, viewerUserId?: string): GroupInvitePreview | null {
+    const group = this.getGroupByInviteToken(rawToken);
+    if (!group) return null;
+    return {
+      groupId: group.id,
+      name: group.title || 'Group',
+      description: group.description,
+      avatarColor: group.avatarColor,
+      avatarUrl: group.avatarUrl || '',
+      memberCount: group.memberIds.size,
+      maxMembers: Math.max(2, this.rateLimits.maxGroupMembers || 50),
+      inviteEnabled: Boolean(this.settings.groupInvitesEnabled && group.inviteEnabled),
+      alreadyMember: Boolean(viewerUserId && group.memberIds.has(viewerUserId)),
+    };
+  }
+
+  public joinGroupByToken(
+    user: UserProfile,
+    rawToken: unknown
+  ): { ok: true; group: InternalRoom; alreadyMember: boolean } | { ok: false; error: string; status: number } {
+    if (!this.settings.groupInvitesEnabled) {
+      return { ok: false, status: 403, error: 'Joining groups via invite link is temporarily paused.' };
+    }
+    const group = this.getGroupByInviteToken(rawToken);
+    if (!group) {
+      return { ok: false, status: 404, error: 'This group invite link is invalid or has expired.' };
+    }
+    if (group.memberIds.has(user.userId)) {
+      this.syncGroupConversations(group);
+      return { ok: true, group, alreadyMember: true };
+    }
+    if (!group.inviteEnabled) {
+      return { ok: false, status: 403, error: 'Invites are currently turned off for this group.' };
+    }
+    const maxMembers = Math.max(2, this.rateLimits.maxGroupMembers || 50);
+    if (group.memberIds.size >= maxMembers) {
+      return { ok: false, status: 403, error: `This group has reached its limit of ${maxMembers} members.` };
+    }
+
+    group.memberIds.add(user.userId);
+    group.lastActivityAt = Date.now();
+    const joinedMsg = this.makeSystemMessage(group.id, `${user.username} joined via invite link.`);
+    this.addMessageToRoom(group, joinedMsg);
+    this.syncGroupConversations(group, joinedMsg);
+    this.persistRoom(group);
+    this.addAudit('group', 'info', user.username, `Joined group "${group.title}" via invite link.`, group.id);
+    return { ok: true, group, alreadyMember: false };
+  }
+
+  public addGroupMemberById(
+    group: InternalRoom,
+    userId: string,
+    actor: string
+  ): { ok: true; message: ChatMessage } | { ok: false; error: string } {
+    if (group.kind !== 'group') return { ok: false, error: 'Cannot add members to a 1-on-1 conversation.' };
+    const acc = this.accountsByUserId.get(userId);
+    if (!acc) return { ok: false, error: 'Account not found.' };
+    if (group.memberIds.has(userId)) return { ok: false, error: 'User is already in this group.' };
+    group.memberIds.add(userId);
+    group.lastActivityAt = Date.now();
+    const msg = this.makeSystemMessage(group.id, `${acc.username} was added to the group.`);
+    this.addMessageToRoom(group, msg);
+    this.syncGroupConversations(group, msg);
+    this.persistRoom(group);
+    this.addAudit('group', 'info', actor, `Added ${acc.username} to group "${group.title}".`, group.id);
+    return { ok: true, message: msg };
+  }
+
+  public removeGroupMember(
+    group: InternalRoom,
+    targetUserId: string,
+    actor: string
+  ): { ok: true; message: ChatMessage } | { ok: false; error: string } {
+    if (group.kind !== 'group') return { ok: false, error: 'Not a group conversation.' };
+    if (!group.memberIds.has(targetUserId)) return { ok: false, error: 'User is not a member of this group.' };
+    const acc = this.accountsByUserId.get(targetUserId);
+    const targetName = acc?.username ?? group.members.get(targetUserId)?.name ?? targetUserId;
+    group.memberIds.delete(targetUserId);
+    group.adminIds.delete(targetUserId);
+    group.members.delete(targetUserId);
+    group.typingUserIds.delete(targetUserId);
+    const userMap = this.conversationsByUserId.get(targetUserId);
+    if (userMap) userMap.delete(group.id);
+    persistence.deleteConversation(targetUserId, group.id);
+    const msg = this.makeSystemMessage(
+      group.id,
+      actor === targetName ? `${targetName} left the group.` : `${targetName} was removed from the group.`
+    );
+    this.addMessageToRoom(group, msg);
+    this.syncGroupConversations(group, msg);
+    this.persistRoom(group);
+    this.addAudit('group', 'info', actor, `Removed ${targetName} from group "${group.title}".`, group.id);
+    return { ok: true, message: msg };
+  }
+
+  public rotateGroupInvite(group: InternalRoom, actor: string): string {
+    group.inviteToken = makeInviteToken();
+    group.inviteEnabled = true;
+    group.lastActivityAt = Date.now();
+    this.persistRoom(group);
+    this.syncGroupConversations(group);
+    this.addAudit('group', 'warning', actor, `Regenerated invite link for group "${group.title}".`, group.id);
+    return group.inviteToken;
+  }
+
+  public setGroupInviteEnabled(group: InternalRoom, enabled: boolean, actor: string): void {
+    group.inviteEnabled = enabled;
+    group.lastActivityAt = Date.now();
+    this.persistRoom(group);
+    this.syncGroupConversations(group);
+    this.addAudit('group', 'info', actor, `${enabled ? 'Enabled' : 'Disabled'} invite link for "${group.title}".`, group.id);
+  }
+
+  public updateGroupDetails(
+    group: InternalRoom,
+    patch: { title?: unknown; description?: unknown },
+    actor: string
+  ): { ok: true } | { ok: false; error: string } {
+    if (patch.title !== undefined) {
+      const clean = sanitizeText(patch.title, 60);
+      if (clean.length < 2) return { ok: false, error: 'Group name must be at least 2 characters.' };
+      group.title = clean;
+    }
+    if (patch.description !== undefined) {
+      group.description = sanitizeText(patch.description, 200);
+    }
+    group.lastActivityAt = Date.now();
+    this.persistRoom(group);
+    this.syncGroupConversations(group);
+    this.addAudit('group', 'info', actor, `Updated group details for "${group.title}".`, group.id);
+    return { ok: true };
   }
 
   public getRoomPublicState(roomId: string): RoomPublicState | null {
@@ -1086,24 +1464,68 @@ export class SafeChatStore {
     const paidReplyUnlocked =
       this.settings.allowFreeReplyToPaid &&
       (sponsor.paidUserHasMessaged || sponsor.sponsorPlanId !== 'free');
+
+    // Include live sockets AND offline group members so member rosters stay accurate
+    const membersMap = new Map<string, RoomMember>();
+    for (const m of room.members.values()) {
+      const planId = this.getUserPlanId(m.id);
+      const acc = this.accountsByUserId.get(m.id);
+      membersMap.set(m.id, {
+        ...m,
+        safeNumber: acc?.safeNumber ?? m.safeNumber,
+        planId,
+        isSubscribed: planId !== 'free',
+        restrictedFromMessaging: this.isUserRestricted(m.id),
+        messagesSentToday: this.getDailyCount(m.id),
+        isGroupAdmin: room.kind === 'group' ? (room.adminIds.has(m.id) || room.creatorId === m.id) : undefined,
+      });
+    }
+    if (room.kind === 'group') {
+      for (const memberId of room.memberIds) {
+        if (membersMap.has(memberId)) continue;
+        const acc = this.accountsByUserId.get(memberId);
+        if (!acc) continue;
+        const planId = this.getUserPlanId(memberId);
+        membersMap.set(memberId, {
+          id: acc.userId,
+          name: acc.username,
+          safeNumber: acc.safeNumber,
+          avatarColor: acc.avatarColor,
+          avatarUrl: acc.avatarUrl || '',
+          planId,
+          online: false,
+          joinedAt: acc.createdAt,
+          lastSeenMsgId: null,
+          messagesSentToday: this.getDailyCount(memberId),
+          rateLimitHits: 0,
+          mutedUntil: null,
+          restrictedFromMessaging: this.isUserRestricted(memberId),
+          isSubscribed: planId !== 'free',
+          isGroupAdmin: room.adminIds.has(memberId) || room.creatorId === memberId,
+          roomId: room.id,
+        });
+      }
+    }
+
     return {
       id: room.id,
+      kind: room.kind,
+      title: room.title || undefined,
+      description: room.description || undefined,
+      avatarColor: room.kind === 'group' ? room.avatarColor : undefined,
+      avatarUrl: room.kind === 'group' ? room.avatarUrl || '' : undefined,
+      creatorId: room.creatorId || undefined,
+      inviteToken: room.kind === 'group' ? (room.inviteToken ?? undefined) : undefined,
+      inviteEnabled: room.kind === 'group' ? room.inviteEnabled : undefined,
+      memberIds: room.kind === 'group' ? Array.from(room.memberIds) : undefined,
+      adminIds: room.kind === 'group' ? Array.from(room.adminIds) : undefined,
       theme: room.theme,
       locked: room.locked,
       planId: sponsor.sponsorPlanId !== 'free' ? sponsor.sponsorPlanId : room.planId,
       sponsorUserId: sponsor.sponsorUserId,
       sponsorUserName: sponsor.sponsorUserName,
       paidReplyUnlocked,
-      members: Array.from(room.members.values()).map((m) => {
-        const planId = this.getUserPlanId(m.id);
-        return {
-          ...m,
-          planId,
-          isSubscribed: planId !== 'free',
-          restrictedFromMessaging: this.isUserRestricted(m.id),
-          messagesSentToday: this.getDailyCount(m.id),
-        };
-      }),
+      members: Array.from(membersMap.values()),
       messages: room.messages.slice(-MAX_ROOM_MESSAGES),
       typingUserIds: Array.from(room.typingUserIds),
       broadcast: activeBroadcast,
@@ -1123,17 +1545,193 @@ export class SafeChatStore {
     this.totalMessagesCount += 1;
     this.messageTimestamps.push(Date.now());
     this.pruneMessageTimestamps();
-    persistence.saveRoom({
-      id: room.id,
-      theme: room.theme,
-      locked: room.locked,
-      planId: room.planId,
-      createdAt: room.createdAt,
-      lastActivityAt: room.lastActivityAt,
-    });
+    this.persistRoom(room);
     persistence.saveMessage(message);
     this.recordDirectMessageActivity(room.id, message);
     return true;
+  }
+
+  // --- Admin Absolute Control Methods ---
+  public adminEditMessage(roomId: string, messageId: string, newText: unknown): { ok: true; message: ChatMessage } | { ok: false; error: string } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: 'Conversation not found.' };
+    const msg = room.messages.find((m) => m.id === messageId);
+    if (!msg) return { ok: false, error: 'Message not found.' };
+    const clean = sanitizeText(newText, this.rateLimits.maxMessageLength);
+    if (!clean) return { ok: false, error: 'Edited message cannot be empty.' };
+    msg.text = clean;
+    msg.editedAt = Date.now();
+    msg.moderated = true;
+    persistence.saveMessage(msg);
+    this.addAudit('moderation', 'warning', 'Admin', `Edited a message in ${roomId}.`, roomId);
+    return { ok: true, message: msg };
+  }
+
+  public adminUpdateAccount(
+    userId: string,
+    patch: Record<string, unknown>
+  ): { ok: true; account: StoredAccountRecord } | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    if (patch.fullName !== undefined) {
+      const v = sanitizeText(patch.fullName, 64);
+      if (v.length < 2) return { ok: false, error: 'Full name must be at least 2 characters.' };
+      account.fullName = v;
+    }
+    if (patch.username !== undefined) {
+      const v = sanitizeText(patch.username, 32);
+      if (v.length < 2) return { ok: false, error: 'Display name must be at least 2 characters.' };
+      account.username = v;
+    }
+    if (patch.country !== undefined) account.country = sanitizeText(patch.country, 64);
+    if (patch.town !== undefined) account.town = sanitizeText(patch.town, 64);
+    if (patch.about !== undefined) account.about = sanitizeText(patch.about, 160);
+    if (patch.planId === 'free' || patch.planId === 'pro' || patch.planId === 'business') {
+      account.planId = patch.planId;
+      this.userPlans.set(userId, patch.planId);
+    }
+    if (typeof patch.restricted === 'boolean') {
+      account.restricted = patch.restricted;
+      if (patch.restricted) this.restrictedUsers.add(userId);
+      else this.restrictedUsers.delete(userId);
+    }
+    account.updatedAt = Date.now();
+    persistence.saveAccount(account);
+    for (const room of this.rooms.values()) {
+      const m = room.members.get(userId);
+      if (m) {
+        m.name = account.username;
+        m.planId = account.planId;
+        m.isSubscribed = account.planId !== 'free';
+        m.restrictedFromMessaging = account.restricted;
+      }
+    }
+    this.addAudit('account', 'info', 'Admin', `Updated account ${account.username} (${account.safeNumber}).`);
+    return { ok: true, account };
+  }
+
+  public adminResetPassword(userId: string, newPassword: unknown): { ok: true } | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    const pw = typeof newPassword === 'string' ? newPassword : '';
+    if (pw.length < 8 || pw.length > 128) {
+      return { ok: false, error: 'New password must be 8–128 characters.' };
+    }
+    const { salt, hash } = hashPassword(pw);
+    account.passwordSalt = salt;
+    account.passwordHash = hash;
+    account.updatedAt = Date.now();
+    persistence.saveAccount(account);
+    this.revokeAllUserSessions(userId);
+    this.addAudit('account', 'warning', 'Admin', `Reset password for ${account.username}.`);
+    return { ok: true };
+  }
+
+  public adminForceLogoutUser(userId: string): boolean {
+    const account = this.accountsByUserId.get(userId);
+    this.revokeAllUserSessions(userId);
+    if (account) {
+      this.addAudit('account', 'warning', 'Admin', `Signed out all sessions for ${account.username}.`);
+      return true;
+    }
+    return false;
+  }
+
+  public adminForceLogoutAllUsers(): number {
+    const count = this.userSessions.size;
+    for (const accountId of this.accountsByUserId.keys()) {
+      persistence.deleteUserSessions(accountId);
+    }
+    this.userSessions.clear();
+    this.addAudit('auth', 'critical', 'Admin', `Revoked all ${count} active user session(s).`);
+    return count;
+  }
+
+  public adminDeleteAccount(userId: string): { ok: true; username: string } | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    this.revokeAllUserSessions(userId);
+    this.accountsByUserId.delete(userId);
+    this.userIdBySafeNumber.delete(account.safeNumber);
+    this.userPlans.delete(userId);
+    this.restrictedUsers.delete(userId);
+    this.bans.delete(userId);
+    this.conversationsByUserId.delete(userId);
+    for (const room of this.rooms.values()) {
+      if (room.kind === 'group' && room.memberIds.has(userId)) {
+        room.memberIds.delete(userId);
+        room.adminIds.delete(userId);
+        room.members.delete(userId);
+        room.typingUserIds.delete(userId);
+        this.persistRoom(room);
+      } else {
+        room.members.delete(userId);
+        room.typingUserIds.delete(userId);
+      }
+    }
+    persistence.deleteBan(userId);
+    persistence.deleteUserSessions(userId);
+    persistence.deleteAccount(userId);
+    this.addAudit('account', 'critical', 'Admin', `Permanently deleted account ${account.username} (${account.safeNumber}).`);
+    return { ok: true, username: account.username };
+  }
+
+  public removeConversationFromAllUsers(roomId: string): void {
+    for (const userMap of this.conversationsByUserId.values()) {
+      userMap.delete(roomId);
+    }
+  }
+
+  public adminResetAllDailyQuotas(): void {
+    this.userDailyQuota.clear();
+    this.userStrikes.clear();
+    this.userSendHistory.clear();
+    this.addAudit('rate_limit', 'info', 'Admin', 'Reset daily message quotas and strike counts for all users.');
+  }
+
+  public adminDeleteUpgradeRequest(id: string): boolean {
+    const idx = this.upgradeRequests.findIndex((r) => r.id === id);
+    if (idx < 0) return false;
+    this.upgradeRequests.splice(idx, 1);
+    this.addAudit('subscription', 'info', 'Admin', `Deleted upgrade request ${id}.`);
+    return true;
+  }
+
+  public adminClearResolvedUpgrades(): number {
+    const before = this.upgradeRequests.length;
+    this.upgradeRequests = this.upgradeRequests.filter((r) => r.status === 'pending');
+    const removed = before - this.upgradeRequests.length;
+    this.addAudit('subscription', 'info', 'Admin', `Cleared ${removed} resolved upgrade request(s).`);
+    return removed;
+  }
+
+  public adminClearAuditLog(): void {
+    this.auditLog = [];
+  }
+
+  public adminRevokeOtherAdminSessions(currentToken: string): number {
+    let removed = 0;
+    for (const token of Array.from(this.adminSessions.keys())) {
+      if (token !== currentToken) {
+        this.adminSessions.delete(token);
+        removed += 1;
+      }
+    }
+    this.addAudit('auth', 'warning', 'Admin', `Revoked ${removed} other admin session(s).`);
+    return removed;
+  }
+
+  public adminChangeClaimedPassword(newPassword: unknown): { ok: true } | { ok: false; error: string } {
+    if (this.getEnvAdminPasscode().length > 0) {
+      return { ok: false, error: 'Admin password is managed by ADMIN_PASSCODE in your environment settings.' };
+    }
+    const pw = typeof newPassword === 'string' ? newPassword : '';
+    if (pw.length < 8 || pw.length > 128) {
+      return { ok: false, error: 'New admin password must be 8–128 characters.' };
+    }
+    this.claimedAdminCredential = hashPassword(pw);
+    this.addAudit('auth', 'warning', 'Admin', 'Updated admin console password.');
+    return { ok: true };
   }
 
   private pruneMessageTimestamps(): void {
@@ -1396,6 +1994,7 @@ export class SafeChatStore {
         maxMessageLength: this.rateLimits.maxMessageLength,
         maxImageKB: this.rateLimits.maxImageKB,
         maxMembersPerRoom: this.rateLimits.maxMembersPerRoom,
+        maxGroupMembers: this.rateLimits.maxGroupMembers,
       },
       broadcast: this.broadcast && this.broadcast.targetRoomId === null ? this.broadcast : null,
     };
@@ -1403,15 +2002,29 @@ export class SafeChatStore {
 
   public getAdminSnapshot(): AdminSnapshot {
     this.pruneMessageTimestamps();
+    this.pruneAdminSessions();
     const rooms: AdminRoomSummary[] = [];
     const users: RoomMember[] = [];
+    const onlineUserIds = new Set<string>();
+    const mutedUntilByUser = new Map<string, number>();
 
-    let connectedUsers = 0;
+    let directConversations = 0;
+    let groupConversations = 0;
+
     for (const room of this.rooms.values()) {
+      if (room.kind === 'group') groupConversations += 1;
+      else directConversations += 1;
+
       const members = Array.from(room.members.values()).map((m) => {
         const planId = this.getUserPlanId(m.id);
+        const acc = this.accountsByUserId.get(m.id);
+        if (m.online) onlineUserIds.add(m.id);
+        if (m.mutedUntil && m.mutedUntil > Date.now()) {
+          mutedUntilByUser.set(m.id, Math.max(mutedUntilByUser.get(m.id) ?? 0, m.mutedUntil));
+        }
         return {
           ...m,
+          safeNumber: acc?.safeNumber ?? m.safeNumber,
           planId,
           isSubscribed: planId !== 'free',
           restrictedFromMessaging: this.isUserRestricted(m.id),
@@ -1419,14 +2032,34 @@ export class SafeChatStore {
         };
       });
       const onlineCount = members.filter((m) => m.online).length;
-      connectedUsers += onlineCount;
+      const totalMembers = room.kind === 'group' ? Math.max(room.memberIds.size, members.length) : Math.max(2, members.length);
+
+      let displayTitle = room.title;
+      if (room.kind === 'direct' && !displayTitle) {
+        const pair = getDirectNumbersFromId(room.id);
+        if (pair) {
+          const uA = this.userIdBySafeNumber.get(pair[0]);
+          const uB = this.userIdBySafeNumber.get(pair[1]);
+          const nA = uA ? this.accountsByUserId.get(uA)?.username : pair[0];
+          const nB = uB ? this.accountsByUserId.get(uB)?.username : pair[1];
+          displayTitle = `${nA ?? pair[0]} ↔ ${nB ?? pair[1]}`;
+        }
+      }
+
       rooms.push({
         id: room.id,
+        kind: room.kind,
+        title: displayTitle || undefined,
+        description: room.description || undefined,
+        creatorId: room.creatorId || undefined,
+        inviteToken: room.kind === 'group' ? (room.inviteToken ?? undefined) : undefined,
+        inviteEnabled: room.kind === 'group' ? room.inviteEnabled : undefined,
+        memberIds: room.kind === 'group' ? Array.from(room.memberIds) : undefined,
         theme: room.theme,
         locked: room.locked,
         planId: room.planId,
         onlineCount,
-        totalMembers: members.length,
+        totalMembers,
         messageCount: room.messages.length,
         createdAt: room.createdAt,
         lastActivityAt: room.lastActivityAt,
@@ -1435,12 +2068,43 @@ export class SafeChatStore {
       users.push(...members);
     }
 
+    const accounts: AdminAccountSummary[] = Array.from(this.accountsByUserId.values()).map((acc) => {
+      const ban = this.bans.get(acc.userId);
+      return {
+        userId: acc.userId,
+        fullName: acc.fullName,
+        username: acc.username,
+        safeNumber: acc.safeNumber,
+        country: acc.country,
+        town: acc.town,
+        dateOfBirth: acc.dateOfBirth,
+        about: acc.about,
+        avatarColor: acc.avatarColor,
+        avatarUrl: acc.avatarUrl || '',
+        planId: this.getUserPlanId(acc.userId),
+        restricted: this.isUserRestricted(acc.userId),
+        mutedUntil: mutedUntilByUser.get(acc.userId) ?? null,
+        banned: Boolean(ban),
+        banReason: ban?.reason,
+        online: onlineUserIds.has(acc.userId),
+        messagesSentToday: this.getDailyCount(acc.userId),
+        conversationCount: this.getUserConversations(acc.userId).length,
+        createdAt: acc.createdAt,
+        updatedAt: acc.updatedAt,
+      };
+    });
+
     rooms.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
     users.sort((a, b) => Number(b.online) - Number(a.online) || b.joinedAt - a.joinedAt);
+    accounts.sort((a, b) => Number(b.online) - Number(a.online) || b.createdAt - a.createdAt);
 
     const kpis: AdminKPIs = {
       activeRooms: this.rooms.size,
-      connectedUsers,
+      directConversations,
+      groupConversations,
+      totalAccounts: this.accountsByUserId.size,
+      connectedUsers: onlineUserIds.size,
+      activeSessions: this.userSessions.size,
       messagesPerMinute: this.messageTimestamps.length,
       totalMessages: this.totalMessagesCount,
       rateLimitHits: this.rateLimitHitsCount,
@@ -1452,6 +2116,7 @@ export class SafeChatStore {
     return {
       kpis,
       rooms,
+      accounts,
       users,
       plans: {
         free: { ...this.plans.free },
@@ -1468,6 +2133,8 @@ export class SafeChatStore {
       bans: Array.from(this.bans.values()),
       broadcast: this.broadcast ? { ...this.broadcast } : null,
       auditLog: this.auditLog.slice(0, 200),
+      authMode: this.getAuthStatus().mode,
+      activeAdminSessions: this.adminSessions.size,
     };
   }
 
