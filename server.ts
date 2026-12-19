@@ -1,0 +1,1290 @@
+import 'dotenv/config';
+import express from 'express';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+import type { Request, Response, NextFunction } from 'express';
+import type {
+  ChatMessage,
+  PaymentMethodType,
+  PlanId,
+  ReplyRef,
+  RoomMember,
+  ThemeId,
+} from './shared/types.ts';
+import { AVATAR_COLORS, THEME_PRESETS } from './shared/types.ts';
+import {
+  generateRoomCode,
+  normalizeRoomCode,
+  sanitizeText,
+  store,
+} from './server/store.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+const ALLOWED_REACTIONS = new Set(['❤️', '😂', '😮', '😢', '👍', '🔥']);
+const VALID_PLANS: PlanId[] = ['free', 'pro', 'business'];
+const VALID_THEMES = new Set<ThemeId>(THEME_PRESETS.map((t) => t.id));
+
+function isPlanId(val: unknown): val is PlanId {
+  return typeof val === 'string' && VALID_PLANS.includes(val as PlanId);
+}
+
+function isThemeId(val: unknown): val is ThemeId {
+  return typeof val === 'string' && VALID_THEMES.has(val as ThemeId);
+}
+
+function getBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return null;
+  if (!header.startsWith('Bearer ')) return null;
+  return header.slice(7).trim() || null;
+}
+
+function clampNumber(val: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+// Lightweight per-IP limiter for auth/public POST routes
+const ipHits = new Map<string, number[]>();
+function checkIpLimit(req: Request, maxPerMinute: number): boolean {
+  const key = `${req.path}:${req.ip ?? 'local'}`;
+  const now = Date.now();
+  const hits = (ipHits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (hits.length >= maxPerMinute) {
+    ipHits.set(key, hits);
+    return false;
+  }
+  hits.push(now);
+  ipHits.set(key, hits);
+  return true;
+}
+
+// --- WebSocket Tracking ---
+interface UserSocketMeta {
+  ws: WebSocket;
+  userId: string;
+  roomId: string;
+}
+
+const roomSockets = new Map<string, Set<UserSocketMeta>>();
+const userSockets = new Map<string, Set<UserSocketMeta>>();
+const adminSockets = new Set<WebSocket>();
+let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+
+function safeSend(ws: WebSocket, payload: unknown): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function broadcastToRoom(roomId: string, payload: unknown): void {
+  const set = roomSockets.get(roomId);
+  if (!set) return;
+  const serialized = JSON.stringify(payload);
+  for (const meta of set) {
+    if (meta.ws.readyState === WebSocket.OPEN) {
+      meta.ws.send(serialized);
+    }
+  }
+}
+
+function broadcastToAllUsers(payload: unknown): void {
+  const serialized = JSON.stringify(payload);
+  for (const set of roomSockets.values()) {
+    for (const meta of set) {
+      if (meta.ws.readyState === WebSocket.OPEN) {
+        meta.ws.send(serialized);
+      }
+    }
+  }
+}
+
+function broadcastPublicConfig(): void {
+  broadcastToAllUsers({
+    type: 'config:updated',
+    config: store.getPublicConfig(),
+  });
+}
+
+function broadcastToAdmins(payload: unknown): void {
+  if (adminSockets.size === 0) return;
+  const serialized = JSON.stringify(payload);
+  for (const ws of adminSockets) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(serialized);
+    }
+  }
+}
+
+function scheduleAdminSnapshot(): void {
+  if (adminSockets.size === 0) return;
+  if (snapshotTimer) return;
+  snapshotTimer = setTimeout(() => {
+    snapshotTimer = null;
+    broadcastToAdmins({
+      type: 'admin:snapshot',
+      snapshot: store.getAdminSnapshot(),
+    });
+  }, 150);
+}
+
+function pushRoomState(roomId: string): void {
+  const state = store.getRoomPublicState(roomId);
+  if (!state) return;
+  broadcastToRoom(roomId, {
+    type: 'room:state',
+    room: state,
+  });
+  scheduleAdminSnapshot();
+}
+
+function disconnectUser(userId: string, eventType: 'user:kicked' | 'user:banned', message: string): void {
+  const sockets = userSockets.get(userId);
+  if (!sockets) return;
+  for (const meta of Array.from(sockets)) {
+    safeSend(meta.ws, { type: eventType, message });
+    try {
+      meta.ws.close(1008, message);
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+function disconnectRoom(roomId: string, message: string): void {
+  const sockets = roomSockets.get(roomId);
+  if (!sockets) return;
+  for (const meta of Array.from(sockets)) {
+    safeSend(meta.ws, { type: 'room:closed', message });
+    try {
+      meta.ws.close(1000, message);
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+function removeUserSocket(meta: UserSocketMeta): void {
+  const rSet = roomSockets.get(meta.roomId);
+  if (rSet) {
+    rSet.delete(meta);
+    if (rSet.size === 0) roomSockets.delete(meta.roomId);
+  }
+  const uSet = userSockets.get(meta.userId);
+  if (uSet) {
+    uSet.delete(meta);
+    if (uSet.size === 0) userSockets.delete(meta.userId);
+  }
+
+  const room = store.rooms.get(meta.roomId);
+  if (!room) return;
+  const member = room.members.get(meta.userId);
+  if (member) {
+    const stillInRoom =
+      rSet && Array.from(rSet).some((other) => other.userId === meta.userId && other.ws.readyState === WebSocket.OPEN);
+    if (!stillInRoom) {
+      member.online = false;
+      room.typingUserIds.delete(meta.userId);
+      pushRoomState(meta.roomId);
+    }
+  }
+}
+
+// --- Express App ---
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
+
+// Health check for Render / Cloud Run
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    uptimeSeconds: Math.floor(process.uptime()),
+    activeRooms: store.rooms.size,
+  });
+});
+
+// Public configuration (no secrets, no private room data)
+app.get('/api/public/config', (_req: Request, res: Response) => {
+  res.json(store.getPublicConfig());
+});
+
+// Create a fresh unique room code
+app.post('/api/rooms/generate', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 30)) {
+    res.status(429).json({ error: 'Too many room requests. Please wait a moment.' });
+    return;
+  }
+  if (store.settings.maintenanceMode) {
+    res.status(503).json({ error: 'SafeChat is currently in maintenance mode.' });
+    return;
+  }
+  if (store.settings.pauseNewRooms) {
+    res.status(403).json({ error: 'Creating new rooms is temporarily paused by the administrator.' });
+    return;
+  }
+  let code = generateRoomCode();
+  for (let i = 0; i < 10 && store.rooms.has(code); i++) {
+    code = generateRoomCode();
+  }
+  res.json({ roomId: code });
+});
+
+// Public upgrade request submission (appears live in Admin Console)
+app.post('/api/upgrades/request', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 15)) {
+    res.status(429).json({ error: 'Too many upgrade requests. Please try again shortly.' });
+    return;
+  }
+  const { userId, userName, roomId, requestedPlan, paymentMethodId, proofCode, note } = req.body ?? {};
+  if (!isPlanId(requestedPlan) || requestedPlan === 'free') {
+    res.status(400).json({ error: 'Please select Pro or Business plan.' });
+    return;
+  }
+  const safeUserId = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim().slice(0, 80) : store.makeSimpleId('guest');
+  const result = store.createUpgradeRequest({
+    userId: safeUserId,
+    userName: sanitizeText(userName, 40) || 'Guest',
+    roomId: normalizeRoomCode(roomId),
+    requestedPlan,
+    paymentMethodId: typeof paymentMethodId === 'string' ? paymentMethodId.trim().slice(0, 40) : '',
+    proofCode: typeof proofCode === 'string' ? proofCode : '',
+    note: sanitizeText(note, 240),
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  scheduleAdminSnapshot();
+  // Return sanitized confirmation (do not echo raw gift card code/proof unnecessarily)
+  res.status(201).json({
+    request: {
+      id: result.request.id,
+      requestedPlan: result.request.requestedPlan,
+      paymentMethodLabel: result.request.paymentMethodLabel,
+      status: result.request.status,
+      createdAt: result.request.createdAt,
+    },
+  });
+});
+
+// --- Admin Authentication Routes ---
+app.get('/api/admin/auth/status', (_req: Request, res: Response) => {
+  res.json(store.getAuthStatus());
+});
+
+app.post('/api/admin/auth/claim', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 10)) {
+    res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+    return;
+  }
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const result = store.claimAdminPassword(password);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ token: result.token });
+});
+
+app.post('/api/admin/auth/login', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 15)) {
+    res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute.' });
+    return;
+  }
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const result = store.verifyAdminLogin(password);
+  if (!result.ok) {
+    res.status(401).json({ error: result.error });
+    return;
+  }
+  res.json({ token: result.token });
+});
+
+app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
+  const token = getBearerToken(req);
+  if (token) store.revokeAdminToken(token);
+  res.json({ ok: true });
+});
+
+function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  const token = getBearerToken(req);
+  if (!store.isValidAdminToken(token)) {
+    res.status(401).json({ error: 'Unauthorized admin session.' });
+    return;
+  }
+  next();
+}
+
+// --- Protected Admin API Routes ---
+app.get('/api/admin/snapshot', requireAdmin, (_req: Request, res: Response) => {
+  res.json(store.getAdminSnapshot());
+});
+
+app.get('/api/admin/rooms/:roomId/messages', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  const state = store.getRoomPublicState(roomId);
+  if (!state) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  res.json({ room: state });
+});
+
+app.patch('/api/admin/settings', requireAdmin, (req: Request, res: Response) => {
+  const body = req.body ?? {};
+  if (typeof body.maintenanceMode === 'boolean') store.settings.maintenanceMode = body.maintenanceMode;
+  if (typeof body.pauseNewRooms === 'boolean') store.settings.pauseNewRooms = body.pauseNewRooms;
+  if (typeof body.allowGuestAccess === 'boolean') store.settings.allowGuestAccess = body.allowGuestAccess;
+  if (typeof body.imageUploadsEnabled === 'boolean') store.settings.imageUploadsEnabled = body.imageUploadsEnabled;
+  if (typeof body.showUpgradePrompts === 'boolean') store.settings.showUpgradePrompts = body.showUpgradePrompts;
+  if (typeof body.showDualPhoneMode === 'boolean') store.settings.showDualPhoneMode = body.showDualPhoneMode;
+  if (typeof body.requireRoomCode === 'boolean') store.settings.requireRoomCode = body.requireRoomCode;
+  if (typeof body.allowFreeReplyToPaid === 'boolean') store.settings.allowFreeReplyToPaid = body.allowFreeReplyToPaid;
+  if (typeof body.sponsorSharesFeatures === 'boolean') store.settings.sponsorSharesFeatures = body.sponsorSharesFeatures;
+  if (typeof body.blurUnpaidContent === 'boolean') store.settings.blurUnpaidContent = body.blurUnpaidContent;
+  if (isThemeId(body.defaultTheme)) store.settings.defaultTheme = body.defaultTheme;
+  if (typeof body.upgradeHeadline === 'string') {
+    store.settings.upgradeHeadline = sanitizeText(body.upgradeHeadline, 90) || store.settings.upgradeHeadline;
+  }
+  if (typeof body.upgradeSubtitle === 'string') {
+    store.settings.upgradeSubtitle = sanitizeText(body.upgradeSubtitle, 200);
+  }
+  if (typeof body.welcomeNotice === 'string') {
+    store.settings.welcomeNotice = sanitizeText(body.welcomeNotice, 200);
+  }
+  store.addAudit('settings', 'info', 'Admin', 'Updated global SafeChat platform settings.');
+  broadcastPublicConfig();
+  for (const rId of store.rooms.keys()) {
+    pushRoomState(rId);
+  }
+  scheduleAdminSnapshot();
+  res.json({ settings: store.settings });
+});
+
+app.patch('/api/admin/rate-limits', requireAdmin, (req: Request, res: Response) => {
+  const body = req.body ?? {};
+  store.rateLimits.windowSeconds = clampNumber(body.windowSeconds, 1, 120, store.rateLimits.windowSeconds);
+  store.rateLimits.maxMessagesPerWindow = clampNumber(body.maxMessagesPerWindow, 1, 100, store.rateLimits.maxMessagesPerWindow);
+  store.rateLimits.slowModeSeconds = clampNumber(body.slowModeSeconds, 0, 120, store.rateLimits.slowModeSeconds);
+  store.rateLimits.maxMessageLength = clampNumber(body.maxMessageLength, 40, 5000, store.rateLimits.maxMessageLength);
+  store.rateLimits.maxImageKB = clampNumber(body.maxImageKB, 50, 2048, store.rateLimits.maxImageKB);
+  store.rateLimits.maxMembersPerRoom = clampNumber(body.maxMembersPerRoom, 2, 100, store.rateLimits.maxMembersPerRoom);
+  store.rateLimits.maxConcurrentRooms = clampNumber(body.maxConcurrentRooms, 1, 500, store.rateLimits.maxConcurrentRooms);
+  store.rateLimits.autoMuteStrikes = clampNumber(body.autoMuteStrikes, 0, 50, store.rateLimits.autoMuteStrikes);
+  store.rateLimits.autoMuteMinutes = clampNumber(body.autoMuteMinutes, 1, 1440, store.rateLimits.autoMuteMinutes);
+  if (typeof body.wordFilterEnabled === 'boolean') store.rateLimits.wordFilterEnabled = body.wordFilterEnabled;
+  if (body.wordFilterMode === 'mask' || body.wordFilterMode === 'block') {
+    store.rateLimits.wordFilterMode = body.wordFilterMode;
+  }
+  if (Array.isArray(body.blockedWords)) {
+    store.rateLimits.blockedWords = body.blockedWords
+      .map((w: unknown) => sanitizeText(w, 40).toLowerCase())
+      .filter(Boolean)
+      .slice(0, 100);
+  }
+  store.addAudit(
+    'rate_limit',
+    'info',
+    'Admin',
+    `Updated rate limits (${store.rateLimits.maxMessagesPerWindow}/${store.rateLimits.windowSeconds}s, slow-mode ${store.rateLimits.slowModeSeconds}s).`
+  );
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ rateLimits: store.rateLimits });
+});
+
+app.put('/api/admin/plans/:planId', requireAdmin, (req: Request, res: Response) => {
+  const planId = req.params.planId;
+  if (!isPlanId(planId)) {
+    res.status(400).json({ error: 'Invalid plan ID.' });
+    return;
+  }
+  const current = store.plans[planId];
+  const body = req.body ?? {};
+  store.plans[planId] = {
+    id: planId,
+    name: typeof body.name === 'string' ? sanitizeText(body.name, 24) || current.name : current.name,
+    tagline: typeof body.tagline === 'string' ? sanitizeText(body.tagline, 80) : current.tagline,
+    priceMonthly: clampNumber(body.priceMonthly, 0, 9999, current.priceMonthly),
+    dailyMessageLimit: clampNumber(body.dailyMessageLimit, 0, 100000, current.dailyMessageLimit),
+    rateLimitMultiplier: Math.min(10, Math.max(0.5, Number(body.rateLimitMultiplier) || current.rateLimitMultiplier)),
+    maxRoomSize: clampNumber(body.maxRoomSize, 2, 500, current.maxRoomSize),
+    allowImages: typeof body.allowImages === 'boolean' ? body.allowImages : current.allowImages,
+    allowCustomThemes: typeof body.allowCustomThemes === 'boolean' ? body.allowCustomThemes : current.allowCustomThemes,
+    allowReactions: typeof body.allowReactions === 'boolean' ? body.allowReactions : current.allowReactions,
+    allowDualPhone: typeof body.allowDualPhone === 'boolean' ? body.allowDualPhone : current.allowDualPhone,
+  };
+  store.addAudit('subscription', 'info', 'Admin', `Updated ${store.plans[planId].name} subscription tier.`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ plan: store.plans[planId] });
+});
+
+app.post('/api/admin/payment-methods', requireAdmin, (req: Request, res: Response) => {
+  const validTypes: PaymentMethodType[] = ['crypto', 'gift_card', 'bank_transfer', 'mobile_money', 'card', 'custom'];
+  const body = req.body ?? {};
+  const label = sanitizeText(body.label, 60);
+  if (!label) {
+    res.status(400).json({ error: 'Payment method label is required.' });
+    return;
+  }
+  const type: PaymentMethodType = validTypes.includes(body.type) ? body.type : 'custom';
+  const method = {
+    id: store.makeSimpleId('pm'),
+    type,
+    label,
+    enabled: body.enabled !== false,
+    networkOrRegion: sanitizeText(body.networkOrRegion, 80),
+    instructions: sanitizeText(body.instructions, 400),
+    requiresProofCode: body.requiresProofCode !== false,
+    proofLabel: sanitizeText(body.proofLabel, 60) || 'Payment Reference / Code',
+  };
+  store.paymentMethods.push(method);
+  store.addAudit('settings', 'info', 'Admin', `Added payment method: ${method.label}.`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.status(201).json({ paymentMethod: method });
+});
+
+app.put('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Response) => {
+  const validTypes: PaymentMethodType[] = ['crypto', 'gift_card', 'bank_transfer', 'mobile_money', 'card', 'custom'];
+  const target = store.paymentMethods.find((pm) => pm.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: 'Payment method not found.' });
+    return;
+  }
+  const body = req.body ?? {};
+  if (typeof body.label === 'string') target.label = sanitizeText(body.label, 60) || target.label;
+  if (validTypes.includes(body.type)) target.type = body.type;
+  if (typeof body.enabled === 'boolean') target.enabled = body.enabled;
+  if (typeof body.networkOrRegion === 'string') target.networkOrRegion = sanitizeText(body.networkOrRegion, 80);
+  if (typeof body.instructions === 'string') target.instructions = sanitizeText(body.instructions, 400);
+  if (typeof body.requiresProofCode === 'boolean') target.requiresProofCode = body.requiresProofCode;
+  if (typeof body.proofLabel === 'string') target.proofLabel = sanitizeText(body.proofLabel, 60) || target.proofLabel;
+  store.addAudit('settings', 'info', 'Admin', `Updated payment method: ${target.label} (${target.enabled ? 'enabled' : 'disabled'}).`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ paymentMethod: target });
+});
+
+app.delete('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Response) => {
+  const idx = store.paymentMethods.findIndex((pm) => pm.id === req.params.id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Payment method not found.' });
+    return;
+  }
+  const [removed] = store.paymentMethods.splice(idx, 1);
+  store.addAudit('settings', 'warning', 'Admin', `Removed payment method: ${removed.label}.`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Response) => {
+  const target = store.upgradeRequests.find((r) => r.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: 'Upgrade request not found.' });
+    return;
+  }
+  const decision = req.body?.decision;
+  if (decision !== 'approve' && decision !== 'decline') {
+    res.status(400).json({ error: 'Decision must be approve or decline.' });
+    return;
+  }
+  target.status = decision === 'approve' ? 'approved' : 'declined';
+  target.resolvedAt = Date.now();
+
+  if (decision === 'approve') {
+    store.setUserPlan(target.userId, target.requestedPlan);
+    const room = target.roomId ? store.rooms.get(target.roomId) : undefined;
+    if (room) {
+      room.planId = target.requestedPlan;
+      const msg = store.makeSystemMessage(
+        room.id,
+        `${target.userName} upgraded to ${store.plans[target.requestedPlan].name}! Other members in this room can reply freely.`
+      );
+      store.addMessageToRoom(room, msg);
+      broadcastToRoom(room.id, { type: 'message:new', message: msg });
+      broadcastToAdmins({ type: 'admin:room_message', message: msg });
+      pushRoomState(room.id);
+    }
+    const sockets = userSockets.get(target.userId);
+    if (sockets) {
+      for (const s of sockets) {
+        safeSend(s.ws, {
+          type: 'plan:updated',
+          planId: target.requestedPlan,
+          message: `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}.`,
+        });
+      }
+    }
+    store.addAudit(
+      'subscription',
+      'info',
+      'Admin',
+      `Approved ${target.userName}'s upgrade to ${store.plans[target.requestedPlan].name}.`,
+      target.roomId || undefined
+    );
+  } else {
+    const sockets = userSockets.get(target.userId);
+    if (sockets) {
+      for (const s of sockets) {
+        safeSend(s.ws, {
+          type: 'plan:updated',
+          planId: store.getUserPlanId(target.userId),
+          message: `Your upgrade request for ${store.plans[target.requestedPlan].name} was declined by the admin.`,
+        });
+      }
+    }
+    store.addAudit(
+      'subscription',
+      'warning',
+      'Admin',
+      `Declined ${target.userName}'s upgrade request for ${store.plans[target.requestedPlan].name}.`,
+      target.roomId || undefined
+    );
+  }
+
+  scheduleAdminSnapshot();
+  res.json({ request: target });
+});
+
+app.post('/api/admin/rooms/:roomId/lock', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  const room = store.rooms.get(roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  room.locked = Boolean(req.body?.locked);
+  const msg = store.makeSystemMessage(
+    roomId,
+    room.locked ? 'Room locked by admin (read-only mode).' : 'Room unlocked by admin. You can text again.'
+  );
+  store.addMessageToRoom(room, msg);
+  broadcastToRoom(roomId, { type: 'message:new', message: msg });
+  broadcastToAdmins({ type: 'admin:room_message', message: msg });
+  pushRoomState(roomId);
+  store.addAudit('moderation', room.locked ? 'warning' : 'info', 'Admin', `${room.locked ? 'Locked' : 'Unlocked'} room ${roomId}.`, roomId);
+  res.json({ locked: room.locked });
+});
+
+app.post('/api/admin/rooms/:roomId/clear', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  const room = store.rooms.get(roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  room.messages = [];
+  const notice = store.makeSystemMessage(roomId, 'Chat history was cleared by the administrator.');
+  store.addMessageToRoom(room, notice);
+  pushRoomState(roomId);
+  broadcastToAdmins({ type: 'admin:room_message', message: notice });
+  store.addAudit('moderation', 'warning', 'Admin', `Cleared message history in room ${roomId}.`, roomId);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/rooms/:roomId/close', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  if (!store.rooms.has(roomId)) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  disconnectRoom(roomId, 'This room was closed by the administrator.');
+  store.rooms.delete(roomId);
+  roomSockets.delete(roomId);
+  store.addAudit('room', 'critical', 'Admin', `Force-closed room ${roomId}.`, roomId);
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/rooms/:roomId/system-message', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  const room = store.rooms.get(roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  const text = sanitizeText(req.body?.text, 500);
+  if (!text) {
+    res.status(400).json({ error: 'System message cannot be empty.' });
+    return;
+  }
+  const msg = store.makeSystemMessage(roomId, text);
+  store.addMessageToRoom(room, msg);
+  broadcastToRoom(roomId, { type: 'message:new', message: msg });
+  broadcastToAdmins({ type: 'admin:room_message', message: msg });
+  store.addAudit('message', 'info', 'Admin', `Sent system notice into ${roomId}.`, roomId);
+  scheduleAdminSnapshot();
+  res.json({ message: msg });
+});
+
+app.post('/api/admin/rooms/:roomId/plan', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  const room = store.rooms.get(roomId);
+  const planId = req.body?.planId;
+  if (!room || !isPlanId(planId)) {
+    res.status(400).json({ error: 'Valid room and plan required.' });
+    return;
+  }
+  room.planId = planId;
+  const notice = store.makeSystemMessage(roomId, `Admin updated this room's plan to ${store.plans[planId].name}.`);
+  store.addMessageToRoom(room, notice);
+  broadcastToRoom(roomId, { type: 'message:new', message: notice });
+  pushRoomState(roomId);
+  store.addAudit('subscription', 'info', 'Admin', `Assigned ${store.plans[planId].name} plan to room ${roomId}.`, roomId);
+  res.json({ planId });
+});
+
+app.delete('/api/admin/rooms/:roomId/messages/:messageId', requireAdmin, (req: Request, res: Response) => {
+  const roomId = normalizeRoomCode(req.params.roomId);
+  const room = store.rooms.get(roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  const before = room.messages.length;
+  room.messages = room.messages.filter((m) => m.id !== req.params.messageId);
+  if (room.messages.length === before) {
+    res.status(404).json({ error: 'Message not found.' });
+    return;
+  }
+  broadcastToRoom(roomId, { type: 'message:deleted', messageId: req.params.messageId });
+  store.addAudit('moderation', 'warning', 'Admin', `Deleted a message in room ${roomId}.`, roomId);
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/mute', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const minutes = clampNumber(req.body?.minutes, 1, 1440, 5);
+  const until = Date.now() + minutes * 60_000;
+  let foundName = userId;
+  for (const room of store.rooms.values()) {
+    const member = room.members.get(userId);
+    if (member) {
+      member.mutedUntil = until;
+      foundName = member.name;
+      pushRoomState(room.id);
+    }
+  }
+  store.addAudit('moderation', 'warning', 'Admin', `Muted ${foundName} for ${minutes} min.`);
+  scheduleAdminSnapshot();
+  res.json({ ok: true, mutedUntil: until });
+});
+
+app.post('/api/admin/users/:userId/unmute', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  let foundName = userId;
+  for (const room of store.rooms.values()) {
+    const member = room.members.get(userId);
+    if (member) {
+      member.mutedUntil = null;
+      foundName = member.name;
+      pushRoomState(room.id);
+    }
+  }
+  store.addAudit('moderation', 'info', 'Admin', `Unmuted ${foundName}.`);
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/kick', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  disconnectUser(userId, 'user:kicked', 'You were removed from the room by an administrator.');
+  for (const room of store.rooms.values()) {
+    if (room.members.delete(userId)) {
+      room.typingUserIds.delete(userId);
+      pushRoomState(room.id);
+    }
+  }
+  store.addAudit('moderation', 'warning', 'Admin', `Kicked user ${userId}.`);
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:userId/restrict', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const restricted = Boolean(req.body?.restricted);
+  store.setUserRestricted(userId, restricted);
+  let foundName = userId;
+  for (const room of store.rooms.values()) {
+    const member = room.members.get(userId);
+    if (member) {
+      foundName = member.name;
+      if (restricted) room.typingUserIds.delete(userId);
+      pushRoomState(room.id);
+    }
+  }
+  const sockets = userSockets.get(userId);
+  if (sockets) {
+    for (const s of sockets) {
+      if (restricted) {
+        safeSend(s.ws, {
+          type: 'user:error',
+          code: 'RESTRICTED',
+          message: 'You are restricted from sending messages by the administrator.',
+        });
+      } else {
+        safeSend(s.ws, {
+          type: 'user:notice',
+          tone: 'success',
+          message: 'Your messaging restriction has been lifted by the administrator.',
+        });
+      }
+    }
+  }
+  store.addAudit(
+    'moderation',
+    restricted ? 'warning' : 'info',
+    'Admin',
+    `${restricted ? 'Restricted' : 'Allowed'} messaging for ${foundName}.`
+  );
+  scheduleAdminSnapshot();
+  res.json({ ok: true, restricted });
+});
+
+app.post('/api/admin/users/:userId/plan', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const planId = req.body?.planId;
+  if (!isPlanId(planId)) {
+    res.status(400).json({ error: 'Invalid plan.' });
+    return;
+  }
+  store.setUserPlan(userId, planId);
+  let foundName = userId;
+  for (const room of store.rooms.values()) {
+    const member = room.members.get(userId);
+    if (member) {
+      foundName = member.name;
+      if (planId === 'free') {
+        // Recompute room plan if no other paid member remains in this room
+        const hasOtherPaid = Array.from(room.members.values()).some(
+          (m) => m.id !== userId && store.getUserPlanId(m.id) !== 'free'
+        );
+        if (!hasOtherPaid) {
+          room.planId = 'free';
+        }
+      }
+      pushRoomState(room.id);
+    }
+  }
+  const sockets = userSockets.get(userId);
+  if (sockets) {
+    for (const s of sockets) {
+      safeSend(s.ws, {
+        type: 'plan:updated',
+        planId,
+        message:
+          planId === 'free'
+            ? 'Your account is now Unsubscribed (Free).'
+            : `Your account is now Subscribed (SafeChat ${store.plans[planId].name})!`,
+      });
+    }
+  }
+  store.addAudit(
+    'subscription',
+    'info',
+    'Admin',
+    `Set ${foundName} to ${planId === 'free' ? 'Unsubscribed (Free)' : `Subscribed (${store.plans[planId].name})`}.`
+  );
+  scheduleAdminSnapshot();
+  res.json({ ok: true, planId });
+});
+
+app.post('/api/admin/users/:userId/ban', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const reason = sanitizeText(req.body?.reason, 160) || 'Violated SafeChat rules';
+  let userName = sanitizeText(req.body?.userName, 40) || userId;
+  for (const room of store.rooms.values()) {
+    const m = room.members.get(userId);
+    if (m) userName = m.name;
+  }
+  const ban = {
+    id: store.makeSimpleId('ban'),
+    userId,
+    userName,
+    reason,
+    createdAt: Date.now(),
+  };
+  store.bans.set(userId, ban);
+  disconnectUser(userId, 'user:banned', `You have been banned: ${reason}`);
+  for (const room of store.rooms.values()) {
+    if (room.members.delete(userId)) {
+      room.typingUserIds.delete(userId);
+      pushRoomState(room.id);
+    }
+  }
+  store.addAudit('moderation', 'critical', 'Admin', `Banned ${userName} (${reason}).`);
+  scheduleAdminSnapshot();
+  res.json({ ban });
+});
+
+app.delete('/api/admin/bans/:userId', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const removed = store.bans.get(userId);
+  if (!removed) {
+    res.status(404).json({ error: 'Ban not found.' });
+    return;
+  }
+  store.bans.delete(userId);
+  store.addAudit('moderation', 'info', 'Admin', `Unbanned ${removed.userName}.`);
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/broadcast', requireAdmin, (req: Request, res: Response) => {
+  const message = sanitizeText(req.body?.message, 240);
+  if (!message) {
+    res.status(400).json({ error: 'Broadcast message cannot be empty.' });
+    return;
+  }
+  const targetRaw = req.body?.targetRoomId ? normalizeRoomCode(req.body.targetRoomId) : null;
+  const tone = req.body?.tone === 'warning' || req.body?.tone === 'promo' ? req.body.tone : 'info';
+  store.broadcast = {
+    id: store.makeSimpleId('bcast'),
+    message,
+    targetRoomId: targetRaw || null,
+    tone,
+    createdAt: Date.now(),
+  };
+  if (store.broadcast.targetRoomId) {
+    broadcastToRoom(store.broadcast.targetRoomId, { type: 'broadcast:updated', broadcast: store.broadcast });
+  } else {
+    broadcastToAllUsers({ type: 'broadcast:updated', broadcast: store.broadcast });
+  }
+  store.addAudit(
+    'broadcast',
+    tone === 'warning' ? 'warning' : 'info',
+    'Admin',
+    `Sent broadcast${store.broadcast.targetRoomId ? ` to ${store.broadcast.targetRoomId}` : ' to all rooms'}: "${message}".`,
+    store.broadcast.targetRoomId ?? undefined
+  );
+  scheduleAdminSnapshot();
+  res.json({ broadcast: store.broadcast });
+});
+
+app.delete('/api/admin/broadcast', requireAdmin, (_req: Request, res: Response) => {
+  store.broadcast = null;
+  broadcastToAllUsers({ type: 'broadcast:updated', broadcast: null });
+  store.addAudit('broadcast', 'info', 'Admin', 'Cleared active broadcast banner.');
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/export', requireAdmin, (_req: Request, res: Response) => {
+  const snapshot = store.getAdminSnapshot();
+  const transcripts: Record<string, ChatMessage[]> = {};
+  for (const [id, room] of store.rooms.entries()) {
+    transcripts[id] = room.messages;
+  }
+  res.setHeader('Content-Disposition', 'attachment; filename="safechat-export.json"');
+  res.json({ exportedAt: new Date().toISOString(), snapshot, transcripts });
+});
+
+// Unknown API route handler
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// --- HTTP Server + Dual WebSocket Upgrade Routing ---
+const server = http.createServer(app);
+const userWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 * 2 });
+const adminWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+
+server.on('upgrade', (request, socket, head) => {
+  let pathname = '';
+  try {
+    const parsed = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+    pathname = parsed.pathname;
+  } catch {
+    socket.destroy();
+    return;
+  }
+
+  if (pathname === '/ws') {
+    userWss.handleUpgrade(request, socket, head, (ws) => {
+      userWss.emit('connection', ws);
+    });
+  } else if (pathname === '/ws-admin') {
+    adminWss.handleUpgrade(request, socket, head, (ws) => {
+      adminWss.emit('connection', ws);
+    });
+  } else {
+    socket.destroy();
+  }
+});
+
+// --- User WebSocket Handler ---
+userWss.on('connection', (ws: WebSocket) => {
+  let meta: UserSocketMeta | null = null;
+
+  ws.on('message', (raw) => {
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(raw.toString()) as Record<string, unknown>;
+    } catch {
+      safeSend(ws, { type: 'user:error', code: 'INVALID', message: 'Invalid JSON message.' });
+      return;
+    }
+
+    const type = data.type;
+
+    if (type === 'ping') {
+      safeSend(ws, { type: 'pong', ts: Date.now() });
+      return;
+    }
+
+    if (type === 'room:join') {
+      if (store.settings.maintenanceMode) {
+        safeSend(ws, { type: 'user:error', code: 'MAINTENANCE', message: 'SafeChat is currently under maintenance. Please check back soon.' });
+        return;
+      }
+
+      const rawRoom = normalizeRoomCode(data.roomId);
+      const roomId = rawRoom || generateRoomCode();
+      const userId =
+        typeof data.userId === 'string' && data.userId.trim().length >= 3
+          ? data.userId.trim().slice(0, 80)
+          : store.makeSimpleId('usr');
+      const userName = sanitizeText(data.userName, 36) || 'Guest';
+      const avatarColor =
+        typeof data.avatarColor === 'string' && AVATAR_COLORS.includes(data.avatarColor)
+          ? data.avatarColor
+          : AVATAR_COLORS[0];
+
+      const ban = store.isUserBanned(userId);
+      if (ban) {
+        safeSend(ws, { type: 'user:banned', message: `You are banned from SafeChat: ${ban.reason}` });
+        ws.close(1008, 'Banned');
+        return;
+      }
+
+      const roomResult = store.getOrCreateRoom(roomId, store.getUserPlanId(userId));
+      if (!roomResult.ok) {
+        safeSend(ws, { type: 'user:error', code: 'PAUSED', message: roomResult.error });
+        return;
+      }
+      const { room } = roomResult;
+
+      const existingMember = room.members.get(userId);
+      if (!existingMember) {
+        const roomPlan = store.plans[room.planId];
+        const cap = Math.min(store.rateLimits.maxMembersPerRoom, Math.max(roomPlan.maxRoomSize, 2));
+        if (room.members.size >= cap) {
+          safeSend(ws, {
+            type: 'user:error',
+            code: 'ROOM_FULL',
+            message: `This room is full (${cap} max on ${roomPlan.name}).`,
+            requiredPlan: room.planId === 'free' ? 'pro' : 'business',
+          });
+          return;
+        }
+        const userPlan = store.getUserPlanId(userId);
+        const member: RoomMember = {
+          id: userId,
+          name: userName,
+          avatarColor,
+          planId: userPlan,
+          isSubscribed: userPlan !== 'free',
+          restrictedFromMessaging: store.isUserRestricted(userId),
+          online: true,
+          joinedAt: Date.now(),
+          lastSeenMsgId: room.messages.length > 0 ? room.messages[room.messages.length - 1].id : null,
+          messagesSentToday: store.getDailyCount(userId),
+          rateLimitHits: 0,
+          mutedUntil: null,
+          roomId,
+        };
+        room.members.set(userId, member);
+        store.addAudit('room', 'info', userName, `Joined room ${roomId}.`, roomId);
+      } else {
+        const userPlan = store.getUserPlanId(userId);
+        existingMember.name = userName;
+        existingMember.avatarColor = avatarColor;
+        existingMember.online = true;
+        existingMember.planId = userPlan;
+        existingMember.isSubscribed = userPlan !== 'free';
+        existingMember.restrictedFromMessaging = store.isUserRestricted(userId);
+      }
+
+      if (meta) removeUserSocket(meta);
+      meta = { ws, userId, roomId };
+      if (!roomSockets.has(roomId)) roomSockets.set(roomId, new Set());
+      roomSockets.get(roomId)!.add(meta);
+      if (!userSockets.has(userId)) userSockets.set(userId, new Set());
+      userSockets.get(userId)!.add(meta);
+
+      safeSend(ws, {
+        type: 'config:updated',
+        config: store.getPublicConfig(),
+      });
+      safeSend(ws, {
+        type: 'room:joined',
+        userId,
+        roomId,
+        room: store.getRoomPublicState(roomId),
+      });
+      pushRoomState(roomId);
+      return;
+    }
+
+    if (!meta) {
+      safeSend(ws, { type: 'user:error', code: 'NOT_JOINED', message: 'Join a room first.' });
+      return;
+    }
+
+    const room = store.rooms.get(meta.roomId);
+    const member = room?.members.get(meta.userId);
+    if (!room || !member) return;
+
+    if (type === 'message:send') {
+      const kind = data.kind === 'image' || data.kind === 'like' ? data.kind : 'text';
+      const rawText = kind === 'like' ? '👍' : kind === 'image' ? sanitizeText(data.text, 240) : sanitizeText(data.text, store.rateLimits.maxMessageLength + 10);
+      const imageData = kind === 'image' && typeof data.imageData === 'string' ? data.imageData : undefined;
+
+      const check = store.checkSendAllowed(room, member, kind, rawText, imageData);
+      if (!check.ok) {
+        safeSend(ws, {
+          type: 'user:error',
+          code: check.code,
+          message: check.error,
+          retryAfterMs: check.retryAfterMs,
+          requiredPlan: check.requiredPlan,
+          clientTempId: typeof data.clientTempId === 'string' ? data.clientTempId : undefined,
+        });
+        scheduleAdminSnapshot();
+        return;
+      }
+
+      let replyTo: ReplyRef | undefined;
+      if (data.replyTo && typeof data.replyTo === 'object') {
+        const refObj = data.replyTo as Record<string, unknown>;
+        if (typeof refObj.id === 'string') {
+          replyTo = {
+            id: refObj.id.slice(0, 80),
+            senderName: sanitizeText(refObj.senderName, 36) || 'User',
+            preview: sanitizeText(refObj.preview, 80),
+          };
+        }
+      }
+
+      const clientId = typeof data.id === 'string' && data.id.length > 0 && data.id.length <= 80 ? data.id : store.makeMessageId();
+      const message: ChatMessage = {
+        id: clientId,
+        roomId: room.id,
+        senderId: member.id,
+        senderName: member.name,
+        senderColor: member.avatarColor,
+        senderPlan: store.getEffectivePlan(room.id, member.id).id,
+        kind,
+        text: check.finalText,
+        imageData,
+        replyTo,
+        reactions: {},
+        createdAt: Date.now(),
+        moderated: check.moderated,
+      };
+
+      const wasReplyUnlocked = store.getRoomPublicState(room.id)?.paidReplyUnlocked ?? false;
+      const added = store.addMessageToRoom(room, message);
+      if (added) {
+        room.typingUserIds.delete(member.id);
+        member.lastSeenMsgId = message.id;
+        broadcastToRoom(room.id, { type: 'message:new', message });
+        broadcastToRoom(room.id, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
+        broadcastToAdmins({ type: 'admin:room_message', message });
+        const nowReplyUnlocked = store.getRoomPublicState(room.id)?.paidReplyUnlocked ?? false;
+        if (!wasReplyUnlocked && nowReplyUnlocked) {
+          pushRoomState(room.id);
+        } else {
+          scheduleAdminSnapshot();
+        }
+      }
+      return;
+    }
+
+    if (type === 'typing:set') {
+      const isTyping = Boolean(data.isTyping);
+      const changed = isTyping ? !room.typingUserIds.has(member.id) : room.typingUserIds.has(member.id);
+      if (changed) {
+        if (isTyping) room.typingUserIds.add(member.id);
+        else room.typingUserIds.delete(member.id);
+        broadcastToRoom(room.id, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
+      }
+      return;
+    }
+
+    if (type === 'message:react') {
+      const plan = store.getEffectivePlan(room.id, member.id);
+      if (!plan.allowReactions) {
+        safeSend(ws, {
+          type: 'user:error',
+          code: 'PLAN_FEATURE',
+          message: 'Emoji reactions are disabled on your current plan.',
+          requiredPlan: 'pro',
+        });
+        return;
+      }
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      const emoji = typeof data.emoji === 'string' ? data.emoji : '';
+      if (!ALLOWED_REACTIONS.has(emoji)) return;
+      const msg = room.messages.find((m) => m.id === messageId);
+      if (!msg || msg.kind === 'system') return;
+
+      const list = msg.reactions[emoji] ?? [];
+      const idx = list.indexOf(member.id);
+      if (idx >= 0) {
+        list.splice(idx, 1);
+      } else {
+        list.push(member.id);
+      }
+      if (list.length === 0) delete msg.reactions[emoji];
+      else msg.reactions[emoji] = list;
+
+      broadcastToRoom(room.id, {
+        type: 'message:reactions',
+        messageId: msg.id,
+        reactions: msg.reactions,
+      });
+      return;
+    }
+
+    if (type === 'message:read') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      if (!messageId) return;
+      if (member.lastSeenMsgId !== messageId && room.messages.some((m) => m.id === messageId)) {
+        member.lastSeenMsgId = messageId;
+        broadcastToRoom(room.id, {
+          type: 'read:updated',
+          userId: member.id,
+          lastSeenMsgId: messageId,
+        });
+      }
+      return;
+    }
+
+    if (type === 'theme:update') {
+      const theme = data.theme;
+      if (!isThemeId(theme)) return;
+      const plan = store.getEffectivePlan(room.id, member.id);
+      if (theme !== 'messenger' && !plan.allowCustomThemes) {
+        safeSend(ws, {
+          type: 'user:error',
+          code: 'PLAN_FEATURE',
+          message: `Custom Messenger themes require Pro or Business (current: ${plan.name}).`,
+          requiredPlan: 'pro',
+        });
+        return;
+      }
+      room.theme = theme;
+      const notice = store.makeSystemMessage(
+        room.id,
+        `${member.name} changed the chat theme to ${THEME_PRESETS.find((t) => t.id === theme)?.name ?? theme}.`
+      );
+      store.addMessageToRoom(room, notice);
+      broadcastToRoom(room.id, { type: 'message:new', message: notice });
+      pushRoomState(room.id);
+    }
+  });
+
+  ws.on('close', () => {
+    if (meta) {
+      removeUserSocket(meta);
+      meta = null;
+    }
+  });
+});
+
+// --- Admin Live Monitoring WebSocket Handler ---
+adminWss.on('connection', (ws: WebSocket) => {
+  let authed = false;
+  const authTimer = setTimeout(() => {
+    if (!authed) {
+      ws.close(1008, 'Authentication timeout');
+    }
+  }, 5000);
+
+  ws.on('message', (raw) => {
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(raw.toString()) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (!authed) {
+      if (data.type === 'admin:auth' && typeof data.token === 'string' && store.isValidAdminToken(data.token)) {
+        authed = true;
+        clearTimeout(authTimer);
+        adminSockets.add(ws);
+        safeSend(ws, {
+          type: 'admin:authed',
+          snapshot: store.getAdminSnapshot(),
+        });
+      } else {
+        safeSend(ws, { type: 'admin:error', message: 'Unauthorized.' });
+        ws.close(1008, 'Unauthorized');
+      }
+      return;
+    }
+
+    if (data.type === 'ping') {
+      safeSend(ws, { type: 'pong', ts: Date.now() });
+    } else if (data.type === 'admin:request_snapshot') {
+      safeSend(ws, { type: 'admin:snapshot', snapshot: store.getAdminSnapshot() });
+    }
+  });
+
+  ws.on('close', () => {
+    clearTimeout(authTimer);
+    adminSockets.delete(ws);
+  });
+});
+
+// --- Frontend Serving (Vite Dev Middleware or Static Production dist/) ---
+async function start() {
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get('*', (req: Request, res: Response) => {
+        if (req.path.startsWith('/api/')) {
+          res.status(404).json({ error: 'Not found' });
+          return;
+        }
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`SafeChat server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start SafeChat server:', err);
+  process.exit(1);
+});

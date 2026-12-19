@@ -1,0 +1,350 @@
+import { useEffect, useState } from 'react';
+import { Check, Copy, Gift, Landmark, Smartphone, Wallet, CreditCard, X } from 'lucide-react';
+import type { PaymentMethodConfig, PaymentMethodType, PlanId, PublicAppConfig } from '../../shared/types';
+
+interface UpgradeModalProps {
+  open: boolean;
+  config: PublicAppConfig;
+  currentPlanId: PlanId;
+  suggestedPlanId?: PlanId;
+  userId: string;
+  userName: string;
+  roomId: string;
+  reason?: string;
+  onClose: () => void;
+}
+
+function PaymentIcon({ type }: { type: PaymentMethodType }) {
+  switch (type) {
+    case 'crypto':
+      return <Wallet className="h-4 w-4 shrink-0" />;
+    case 'gift_card':
+      return <Gift className="h-4 w-4 shrink-0" />;
+    case 'bank_transfer':
+      return <Landmark className="h-4 w-4 shrink-0" />;
+    case 'mobile_money':
+      return <Smartphone className="h-4 w-4 shrink-0" />;
+    case 'card':
+      return <CreditCard className="h-4 w-4 shrink-0" />;
+    default:
+      return <CreditCard className="h-4 w-4 shrink-0" />;
+  }
+}
+
+export function UpgradeModal({
+  open,
+  config,
+  currentPlanId,
+  suggestedPlanId = 'pro',
+  userId,
+  userName,
+  roomId,
+  reason,
+  onClose,
+}: UpgradeModalProps) {
+  const enabledMethods: PaymentMethodConfig[] = config.paymentMethods ?? [];
+  const [selectedPlan, setSelectedPlan] = useState<PlanId>(suggestedPlanId === 'free' ? 'pro' : suggestedPlanId);
+  const [selectedMethodId, setSelectedMethodId] = useState<string>(enabledMethods[0]?.id ?? '');
+  const [proofCode, setProofCode] = useState('');
+  const [note, setNote] = useState('');
+  const [copiedAddr, setCopiedAddr] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (enabledMethods.length > 0 && !enabledMethods.some((m) => m.id === selectedMethodId)) {
+      setSelectedMethodId(enabledMethods[0].id);
+    }
+  }, [enabledMethods, selectedMethodId]);
+
+  if (!open) return null;
+
+  const activeMethod = enabledMethods.find((m) => m.id === selectedMethodId) ?? enabledMethods[0] ?? null;
+
+  function copyInstructions() {
+    if (!activeMethod?.instructions) return;
+    navigator.clipboard?.writeText(activeMethod.instructions).catch(() => {});
+    setCopiedAddr(true);
+    setTimeout(() => setCopiedAddr(false), 1800);
+  }
+
+  async function handleSubmit() {
+    if (!activeMethod) {
+      setErrorMsg('No payment methods are currently enabled by the administrator.');
+      return;
+    }
+    if (activeMethod.requiresProofCode && !proofCode.trim()) {
+      setErrorMsg(`Please enter your ${activeMethod.proofLabel}.`);
+      return;
+    }
+
+    setSubmitting(true);
+    setErrorMsg(null);
+    setSubmittedMsg(null);
+    try {
+      const res = await fetch('/api/upgrades/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          userName: userName || 'Guest',
+          roomId,
+          requestedPlan: selectedPlan,
+          paymentMethodId: activeMethod.id,
+          proofCode: proofCode.trim(),
+          note: note.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Could not submit payment request.');
+        return;
+      }
+      setSubmittedMsg(
+        `Payment submitted via ${activeMethod.label} for ${selectedPlan === 'business' ? 'Business' : 'Pro'}. Once verified by the admin, your open chat upgrades and the other person in your room can reply freely.`
+      );
+      setProofCode('');
+      setNote('');
+    } catch {
+      setErrorMsg('Network error while sending payment request.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="upgrade-modal-title"
+    >
+      <div className="safechat-scroll max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#E4E6EB] bg-white shadow-xl dark:border-[#2A2E35] dark:bg-[#14171D]">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-[#E4E6EB] bg-white px-6 py-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
+          <div>
+            <h2 id="upgrade-modal-title" className="text-xl font-bold tracking-tight text-[#1C1E21] dark:text-white">
+              {config.settings.upgradeHeadline}
+            </h2>
+            <p className="mt-1 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+              {reason || config.settings.upgradeSubtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#65676B] transition-colors hover:bg-[#F0F2F5] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#23272F] dark:hover:text-white"
+            aria-label="Close upgrade modal"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="space-y-6 p-6">
+          {/* Step 1: Plan cards */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {config.plans.map((plan) => {
+              const isCurrent = plan.id === currentPlanId;
+              const isSelected = plan.id === selectedPlan;
+              const selectable = plan.id !== 'free' && plan.id !== currentPlanId;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  disabled={!selectable}
+                  onClick={() => setSelectedPlan(plan.id)}
+                  className={`flex flex-col rounded-xl border p-4 text-left transition-colors ${
+                    isSelected && selectable
+                      ? 'border-[#0084FF] bg-[#0084FF]/5 dark:bg-[#0084FF]/10'
+                      : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#191C23]'
+                  } ${selectable ? 'cursor-pointer hover:border-[#0084FF]/60' : 'cursor-default opacity-85'}`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-display text-base font-bold text-[#1C1E21] dark:text-white">{plan.name}</span>
+                    {isCurrent && (
+                      <span className="text-xs font-medium text-[#16A34A]">Current</span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">{plan.tagline}</p>
+                  <div className="mt-3 flex items-baseline gap-1 font-mono tabular-nums">
+                    <span className="text-2xl font-bold text-[#1C1E21] dark:text-white">${plan.priceMonthly}</span>
+                    <span className="text-xs text-[#65676B] dark:text-[#A0A6AE]">/month</span>
+                  </div>
+
+                  <ul className="mt-3.5 space-y-1.5 text-xs text-[#1C1E21] dark:text-[#D5D9DF]">
+                    <li className="flex items-center gap-2">
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                      <span className="tabular-nums">
+                        {plan.dailyMessageLimit === 0 ? 'Unlimited messages' : `${plan.dailyMessageLimit} msgs / day`}
+                      </span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                      <span className="tabular-nums">Up to {plan.maxRoomSize} people / room</span>
+                    </li>
+                    <li className={`flex items-center gap-2 ${plan.allowImages ? '' : 'text-[#65676B] line-through dark:text-[#6B7280]'}`}>
+                      <Check className={`h-3.5 w-3.5 shrink-0 ${plan.allowImages ? 'text-[#0084FF]' : 'opacity-30'}`} />
+                      <span>Photo sharing</span>
+                    </li>
+                    <li className={`flex items-center gap-2 ${plan.allowCustomThemes ? '' : 'text-[#65676B] line-through dark:text-[#6B7280]'}`}>
+                      <Check className={`h-3.5 w-3.5 shrink-0 ${plan.allowCustomThemes ? 'text-[#0084FF]' : 'opacity-30'}`} />
+                      <span>Custom themes</span>
+                    </li>
+                    {plan.id !== 'free' && config.settings.allowFreeReplyToPaid && (
+                      <li className="flex items-center gap-2 font-medium text-[#16A34A]">
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                        <span>Other person replies freely</span>
+                      </li>
+                    )}
+                  </ul>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Step 2: Payment Method Selector */}
+          <div className="border-t border-[#E4E6EB] pt-5 dark:border-[#2A2E35]">
+            <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+              Choose payment method
+            </h3>
+
+            {enabledMethods.length === 0 ? (
+              <p className="mt-3 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                No payment methods are currently enabled. Contact the administrator.
+              </p>
+            ) : (
+              <>
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
+                  {enabledMethods.map((method) => {
+                    const active = activeMethod?.id === method.id;
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedMethodId(method.id);
+                          setProofCode('');
+                        }}
+                        className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-[#0084FF] bg-[#0084FF]/10 text-[#0084FF]'
+                            : 'border-[#E4E6EB] bg-white text-[#1C1E21] hover:bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E5E7EB]'
+                        }`}
+                      >
+                        <PaymentIcon type={method.type} />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold">{method.label}</p>
+                          {method.networkOrRegion && (
+                            <p className="truncate text-[10px] opacity-75">{method.networkOrRegion}</p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeMethod && (
+                  <div className="mt-4 space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-4 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
+                          Payment instructions · {activeMethod.label}
+                        </p>
+                        <p className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-[#65676B] dark:text-[#D5D9DF]">
+                          {activeMethod.instructions || 'Contact admin for payment details.'}
+                        </p>
+                      </div>
+                      {activeMethod.instructions && (
+                        <button
+                          type="button"
+                          onClick={copyInstructions}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#1C1E21] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
+                        >
+                          {copiedAddr ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
+                          <span>{copiedAddr ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div>
+                      <label htmlFor="upgrade-proof" className="mb-1 block text-xs font-medium text-[#1C1E21] dark:text-[#E5E7EB]">
+                        {activeMethod.proofLabel}
+                        {activeMethod.requiresProofCode ? ' *' : ' (optional)'}
+                      </label>
+                      <input
+                        id="upgrade-proof"
+                        type="text"
+                        value={proofCode}
+                        onChange={(e) => setProofCode(e.target.value)}
+                        maxLength={200}
+                        placeholder={
+                          activeMethod.type === 'gift_card'
+                            ? 'e.g., Apple $10 — XXXXX-XXXXX-XXXXX'
+                            : activeMethod.type === 'crypto'
+                            ? 'Paste transaction hash (TXID)...'
+                            : 'Enter payment reference or receipt ID...'
+                        }
+                        className="min-h-[42px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="upgrade-note" className="mb-1 block text-xs font-medium text-[#65676B] dark:text-[#A0A6AE]">
+                        Optional note
+                      </label>
+                      <input
+                        id="upgrade-note"
+                        type="text"
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        maxLength={240}
+                        placeholder={roomId ? `Room ${roomId} upgrade` : 'Any extra details for verification'}
+                        className="min-h-[40px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {errorMsg && (
+              <p className="mt-3 text-sm text-[#DC2626]" role="alert">
+                {errorMsg}
+              </p>
+            )}
+            {submittedMsg && (
+              <p className="mt-3 text-sm text-[#16A34A]" role="status">
+                {submittedMsg}
+              </p>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                Payment proofs go privately to the administrator for verification.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[40px] rounded-xl px-4 py-2 text-sm font-medium text-[#65676B] transition-colors hover:bg-[#F0F2F5] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#23272F] dark:hover:text-white"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting || !activeMethod || selectedPlan === currentPlanId || selectedPlan === 'free'}
+                  onClick={handleSubmit}
+                  className="min-h-[40px] rounded-xl bg-[#0084FF] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {submitting
+                    ? 'Submitting...'
+                    : `Submit ${selectedPlan === 'business' ? 'Business' : 'Pro'} Payment`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
