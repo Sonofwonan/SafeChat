@@ -1,6 +1,6 @@
 {
   "name": "SafeChat",
-  "description": "Real-time Facebook Messenger-style WebSocket chat app with a full Admin Control Console for live monitoring, rate limiting, moderation, and subscription plans.",
+  "description": "Private room chat with simple invite codes, no account required, and clean moderation tools.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

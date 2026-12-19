@@ -18,8 +18,15 @@ import type {
   SubscriptionPlan,
   ThemeId,
   UpgradeRequest,
+  UserProfile,
 } from '../shared/types.ts';
-import { THEME_PRESETS } from '../shared/types.ts';
+import {
+  MIN_SUBSCRIPTION_TOTAL,
+  THEME_PRESETS,
+  getPlanTermQuote,
+  normalizeSafeNumber,
+} from '../shared/types.ts';
+import type { BillingDurationMonths } from '../shared/types.ts';
 
 export interface InternalRoom {
   id: string;
@@ -41,41 +48,53 @@ export const DEFAULT_PLANS: Record<PlanId, SubscriptionPlan> = {
   free: {
     id: 'free',
     name: 'Free',
-    tagline: 'For casual 1-on-1 texting',
+    tagline: 'Simple texting to get started',
     priceMonthly: 0,
+    listPriceMonthly: 0,
+    termPrices: { 3: 0, 6: 0, 12: 0 },
     dailyMessageLimit: 40,
     rateLimitMultiplier: 1,
     maxRoomSize: 2,
     allowImages: false,
+    allowVoiceCalls: false,
+    allowVideoCalls: false,
     allowCustomThemes: false,
     allowReactions: true,
-    allowDualPhone: true,
+    allowDualPhone: false,
   },
   pro: {
     id: 'pro',
-    name: 'Pro',
-    tagline: 'For power chatters & creators',
-    priceMonthly: 9,
+    name: 'Standard',
+    tagline: 'More messages, photos, and voice calls',
+    priceMonthly: 28,
+    listPriceMonthly: 32,
+    termPrices: { 3: 84, 6: 156, 12: 276 },
     dailyMessageLimit: 500,
     rateLimitMultiplier: 2,
-    maxRoomSize: 8,
+    maxRoomSize: 2,
     allowImages: true,
+    allowVoiceCalls: true,
+    allowVideoCalls: false,
     allowCustomThemes: true,
     allowReactions: true,
-    allowDualPhone: true,
+    allowDualPhone: false,
   },
   business: {
     id: 'business',
-    name: 'Business',
-    tagline: 'For teams & high-volume rooms',
-    priceMonthly: 29,
+    name: 'Plus',
+    tagline: 'Unlimited chat, photos, voice, and video calls',
+    priceMonthly: 40,
+    listPriceMonthly: 48,
+    termPrices: { 3: 120, 6: 216, 12: 384 },
     dailyMessageLimit: 0,
     rateLimitMultiplier: 4,
-    maxRoomSize: 50,
+    maxRoomSize: 2,
     allowImages: true,
+    allowVoiceCalls: true,
+    allowVideoCalls: true,
     allowCustomThemes: true,
     allowReactions: true,
-    allowDualPhone: true,
+    allowDualPhone: false,
   },
 };
 
@@ -85,7 +104,7 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   slowModeSeconds: 0,
   maxMessageLength: 1000,
   maxImageKB: 500,
-  maxMembersPerRoom: 10,
+  maxMembersPerRoom: 2,
   maxConcurrentRooms: 50,
   autoMuteStrikes: 4,
   autoMuteMinutes: 2,
@@ -159,9 +178,9 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   sponsorSharesFeatures: true,
   blurUnpaidContent: true,
   defaultTheme: 'messenger',
-  upgradeHeadline: 'Upgrade your SafeChat experience',
-  upgradeSubtitle: 'Pay once to unlock photo sharing, custom themes, higher limits — and let the other person reply freely in your room.',
-  welcomeNotice: 'Messages are private to your room code and synced live over WebSockets.',
+  upgradeHeadline: 'Unlock full private chat',
+  upgradeSubtitle: 'Choose a plan starting from 3 months. Once one person subscribes, the other can reply and answer calls freely.',
+  welcomeNotice: 'Private one on one chat with no account and no phone number.',
 };
 
 function makeId(prefix = 'id'): string {
@@ -173,7 +192,7 @@ export function normalizeRoomCode(raw: unknown): string {
   return raw
     .toUpperCase()
     .replace(/[^A-Z0-9-]/g, '')
-    .slice(0, 12);
+    .slice(0, 24);
 }
 
 export function generateRoomCode(): string {
@@ -247,6 +266,59 @@ export class SafeChatStore {
   private userDailyQuota = new Map<string, { day: string; count: number }>();
   private userPlans = new Map<string, PlanId>();
   private restrictedUsers = new Set<string>();
+  public profilesByUserId = new Map<string, UserProfile>();
+  public userIdBySafeNumber = new Map<string, string>();
+
+  // --- User Profiles & Dedicated SafeChat Numbers ---
+  public generateUniqueSafeNumber(): string {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const first = 2 + (crypto.randomBytes(1)[0] % 8); // 2..9 like a real number
+      const restBytes = crypto.randomBytes(8);
+      let rest = '';
+      for (let i = 0; i < 8; i++) rest += String(restBytes[i] % 10);
+      const candidate = `${first}${rest}`;
+      if (!this.userIdBySafeNumber.has(candidate)) return candidate;
+    }
+    return String(Date.now()).slice(-9);
+  }
+
+  public registerOrGetProfile(
+    userId: string,
+    username: string,
+    avatarColor: string,
+    preferredNumber?: string
+  ): UserProfile {
+    const cleanName = sanitizeText(username, 32) || 'User';
+    const existing = this.profilesByUserId.get(userId);
+    if (existing) {
+      existing.username = cleanName;
+      if (avatarColor) existing.avatarColor = avatarColor;
+      return existing;
+    }
+    const cleanPref = normalizeSafeNumber(preferredNumber);
+    const chosenNumber =
+      cleanPref.length === 9 && !this.userIdBySafeNumber.has(cleanPref)
+        ? cleanPref
+        : this.generateUniqueSafeNumber();
+    const profile: UserProfile = {
+      userId,
+      username: cleanName,
+      safeNumber: chosenNumber,
+      avatarColor: avatarColor || '#0084FF',
+      createdAt: Date.now(),
+    };
+    this.profilesByUserId.set(userId, profile);
+    this.userIdBySafeNumber.set(chosenNumber, userId);
+    return profile;
+  }
+
+  public getProfileByNumber(rawNumber: string): UserProfile | undefined {
+    const clean = normalizeSafeNumber(rawNumber);
+    if (clean.length !== 9) return undefined;
+    const userId = this.userIdBySafeNumber.get(clean);
+    if (!userId) return undefined;
+    return this.profilesByUserId.get(userId);
+  }
 
   // Admin auth state (never hardcoded secrets)
   private claimedAdminCredential: { salt: string; hash: string } | null = null;
@@ -273,7 +345,7 @@ export class SafeChatStore {
     }
     this.claimedAdminCredential = hashPassword(password);
     const token = this.issueAdminToken();
-    this.addAudit('auth', 'info', 'Admin', 'Completed first-run admin password setup.');
+    this.addAudit('auth', 'info', 'Admin', 'Completed initial admin password setup.');
     return { ok: true, token };
   }
 
@@ -283,7 +355,7 @@ export class SafeChatStore {
       const providedDigest = crypto.createHash('sha256').update(password).digest('hex');
       const expectedDigest = crypto.createHash('sha256').update(envCode).digest('hex');
       if (!safeEqualHexOrText(providedDigest, expectedDigest)) {
-        this.addAudit('auth', 'warning', 'Anonymous', 'Failed admin sign-in attempt.');
+        this.addAudit('auth', 'warning', 'Anonymous', 'Failed admin sign in attempt.');
         return { ok: false, error: 'Invalid admin password.' };
       }
       const token = this.issueAdminToken();
@@ -297,7 +369,7 @@ export class SafeChatStore {
 
     const derived = hashPassword(password, this.claimedAdminCredential.salt);
     if (!safeEqualHexOrText(derived.hash, this.claimedAdminCredential.hash)) {
-      this.addAudit('auth', 'warning', 'Anonymous', 'Failed admin sign-in attempt.');
+      this.addAudit('auth', 'warning', 'Anonymous', 'Failed admin sign in attempt.');
       return { ok: false, error: 'Invalid admin password.' };
     }
 
@@ -553,14 +625,14 @@ export class SafeChatStore {
     const now = Date.now();
 
     if (room.locked) {
-      return { ok: false, code: 'LOCKED', error: 'This room is locked (read-only) by the administrator.' };
+      return { ok: false, code: 'LOCKED', error: 'Sending is paused for this chat.' };
     }
 
     if (this.isUserRestricted(member.id)) {
       return {
         ok: false,
         code: 'RESTRICTED',
-        error: 'You are restricted from sending messages by the administrator.',
+        error: 'Messaging is currently unavailable for your account.',
       };
     }
 
@@ -630,14 +702,14 @@ export class SafeChatStore {
         this.addAudit(
           'moderation',
           'warning',
-          'Auto-Moderator',
-          `Auto-muted ${member.name} in ${room.id} for ${this.rateLimits.autoMuteMinutes} min after repeated rate-limit violations.`,
+          'Auto Moderator',
+          `Muted ${member.name} in ${room.id} for ${this.rateLimits.autoMuteMinutes} min after repeated limit warnings.`,
           room.id
         );
         return {
           ok: false,
           code: 'MUTED',
-          error: `Too many rapid messages. Auto-muted for ${this.rateLimits.autoMuteMinutes} minute(s).`,
+          error: `Too many rapid messages. Muted for ${this.rateLimits.autoMuteMinutes} minute(s).`,
           retryAfterMs: muteMs,
         };
       }
@@ -654,29 +726,21 @@ export class SafeChatStore {
       return {
         ok: false,
         code: 'RATE_LIMIT',
-        error: `Slow down — limit is ${maxAllowed} messages every ${this.rateLimits.windowSeconds}s.`,
+        error: `Slow down. Limit is ${maxAllowed} messages every ${this.rateLimits.windowSeconds}s.`,
         retryAfterMs: waitMs,
       };
     }
 
-    // Image checks
+    // Image checks (unsubscribed users may send images; they appear blurred until upgraded)
     if (kind === 'image') {
       if (!this.settings.imageUploadsEnabled) {
-        return { ok: false, code: 'IMAGES_DISABLED', error: 'Image uploads are currently disabled by the administrator.' };
-      }
-      if (!plan.allowImages) {
-        return {
-          ok: false,
-          code: 'PLAN_FEATURE',
-          error: `Photo sharing requires Pro or Business (current: ${plan.name}).`,
-          requiredPlan: 'pro',
-        };
+        return { ok: false, code: 'IMAGES_DISABLED', error: 'Photo sharing is paused right now.' };
       }
       if (!isValidImageDataUrl(imageData, this.rateLimits.maxImageKB)) {
         return {
           ok: false,
           code: 'INVALID',
-          error: `Invalid image or exceeds ${this.rateLimits.maxImageKB} KB limit.`,
+          error: `Photo is invalid or larger than ${this.rateLimits.maxImageKB} KB.`,
         };
       }
     }
@@ -852,6 +916,7 @@ export class SafeChatStore {
     userName: string;
     roomId: string;
     requestedPlan: PlanId;
+    durationMonths: BillingDurationMonths;
     paymentMethodId: string;
     proofCode: string;
     note: string;
@@ -865,6 +930,12 @@ export class SafeChatStore {
       return { ok: false, error: `Please enter your ${method.proofLabel}.` };
     }
 
+    const plan = this.plans[params.requestedPlan];
+    const durationMonths: BillingDurationMonths =
+      params.durationMonths === 6 || params.durationMonths === 12 ? params.durationMonths : 3;
+    const quote = getPlanTermQuote(plan, durationMonths);
+    const quotedTotalUsd = Math.max(MIN_SUBSCRIPTION_TOTAL, quote.total);
+
     const req: UpgradeRequest = {
       id: makeId('upg'),
       userId: params.userId,
@@ -872,6 +943,8 @@ export class SafeChatStore {
       roomId: normalizeRoomCode(params.roomId),
       currentPlan: this.getUserPlanId(params.userId),
       requestedPlan: params.requestedPlan,
+      durationMonths,
+      quotedTotalUsd,
       paymentMethodId: method.id,
       paymentMethodLabel: method.label,
       paymentMethodType: method.type,
@@ -887,7 +960,7 @@ export class SafeChatStore {
       'subscription',
       'info',
       req.userName,
-      `Submitted ${this.plans[req.requestedPlan].name} payment request via ${method.label}${req.roomId ? ` (room ${req.roomId})` : ''}.`,
+      `Submitted ${plan.name} (${durationMonths} mo, $${quotedTotalUsd}) payment via ${method.label}${req.roomId ? ` (chat ${req.roomId})` : ''}.`,
       req.roomId || undefined
     );
     return { ok: true, request: req };

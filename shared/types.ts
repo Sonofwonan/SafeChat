@@ -65,18 +65,81 @@ export const AVATAR_COLORS = [
   '#4F46E5',
 ];
 
+export type BillingDurationMonths = 3 | 6 | 12;
+export const BILLING_DURATIONS: BillingDurationMonths[] = [3, 6, 12];
+export const MIN_SUBSCRIPTION_TOTAL = 84;
+
+export interface PlanTermPrices {
+  3: number;
+  6: number;
+  12: number;
+}
+
+export interface UserProfile {
+  userId: string;
+  username: string;
+  safeNumber: string; // 9 digits raw, e.g. "742819304"
+  avatarColor: string;
+  createdAt: number;
+}
+
+export interface ConversationItem {
+  peerNumber: string;
+  peerName: string;
+  peerColor: string;
+  roomId: string;
+  lastOpenedAt: number;
+}
+
+export function normalizeSafeNumber(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\D/g, '').slice(0, 9);
+}
+
+export function formatSafeNumber(raw: string): string {
+  const digits = normalizeSafeNumber(raw);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+  return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`;
+}
+
+export function makeDirectRoomId(numA: string, numB: string): string {
+  const a = normalizeSafeNumber(numA);
+  const b = normalizeSafeNumber(numB);
+  const [first, second] = a <= b ? [a, b] : [b, a];
+  return `D${first}${second}`;
+}
+
 export interface SubscriptionPlan {
   id: PlanId;
   name: string;
   tagline: string;
-  priceMonthly: number;
+  priceMonthly: number; // effective monthly rate at 3 months
+  listPriceMonthly: number; // regular monthly rate before discount
+  termPrices: PlanTermPrices; // exact discounted totals (always >= $84 for paid tiers)
   dailyMessageLimit: number; // 0 = unlimited
   rateLimitMultiplier: number; // multiplier on global window maxMessages
-  maxRoomSize: number;
+  maxRoomSize: number; // always 2 for one on one chats
   allowImages: boolean;
+  allowVoiceCalls: boolean;
+  allowVideoCalls: boolean;
   allowCustomThemes: boolean;
   allowReactions: boolean;
   allowDualPhone: boolean;
+}
+
+export function getPlanTermQuote(
+  plan: SubscriptionPlan,
+  months: BillingDurationMonths
+): { total: number; monthly: number; regularTotal: number; savings: number; discountPercent: number } {
+  const rawTotal = plan.termPrices?.[months] ?? plan.priceMonthly * months;
+  const total = plan.id === 'free' ? 0 : Math.max(MIN_SUBSCRIPTION_TOTAL, Math.round(rawTotal));
+  const regularBase = Math.max(plan.listPriceMonthly || plan.priceMonthly, Math.ceil(total / months));
+  const regularTotal = plan.id === 'free' ? 0 : regularBase * months;
+  const savings = Math.max(0, regularTotal - total);
+  const discountPercent = regularTotal > 0 ? Math.round((savings / regularTotal) * 100) : 0;
+  const monthly = Math.round(total / months);
+  return { total, monthly, regularTotal, savings, discountPercent };
 }
 
 export interface RateLimitConfig {
@@ -194,6 +257,8 @@ export interface UpgradeRequest {
   roomId: string;
   currentPlan: PlanId;
   requestedPlan: PlanId;
+  durationMonths: BillingDurationMonths;
+  quotedTotalUsd: number;
   paymentMethodId: string;
   paymentMethodLabel: string;
   paymentMethodType: PaymentMethodType;

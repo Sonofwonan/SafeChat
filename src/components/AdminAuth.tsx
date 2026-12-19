@@ -87,7 +87,7 @@ export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
             </h1>
             <p className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
               {mode === 'unclaimed'
-                ? 'First-run setup: claim your SafeChat Admin Console.'
+                ? 'Initial setup: set your SafeChat admin password.'
                 : mode === 'env'
                 ? 'Protected by ADMIN_PASSCODE environment secret.'
                 : 'Enter your administrator password to continue.'}

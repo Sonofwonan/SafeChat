@@ -39,7 +39,7 @@ import type {
   SubscriptionPlan,
   ThemeId,
 } from '../../shared/types';
-import { THEME_PRESETS } from '../../shared/types';
+import { BILLING_DURATIONS, MIN_SUBSCRIPTION_TOTAL, THEME_PRESETS, getPlanTermQuote } from '../../shared/types';
 import { formatTime, getWsUrl } from '../lib/ws';
 import { Avatar } from './Avatar';
 
@@ -145,9 +145,9 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     setBlockedWordsInput((prev) => prev || next.rateLimits.blockedWords.join(', '));
     setSettingsDraft((prev) => prev ?? { ...next.settings });
     setPlansDraft((prev) => prev ?? {
-      free: { ...next.plans.free },
-      pro: { ...next.plans.pro },
-      business: { ...next.plans.business },
+      free: { ...next.plans.free, termPrices: { ...next.plans.free.termPrices } },
+      pro: { ...next.plans.pro, termPrices: { ...next.plans.pro.termPrices } },
+      business: { ...next.plans.business, termPrices: { ...next.plans.business.termPrices } },
     });
     setMethodsDraft((prev) => prev ?? next.paymentMethods.map((pm) => ({ ...pm })));
   }
@@ -394,7 +394,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
         await adminFetch(`/api/admin/rooms/${encodeURIComponent(roomId)}/close`, { method: 'POST' });
         setSelectedRoomId(null);
         setInspectedRoom(null);
-        showToast(`Force-closed room ${roomId}.`);
+        showToast(`Closed room ${roomId}.`);
       }
       await refreshSnapshot();
     } catch (err) {
@@ -470,7 +470,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
         showToast(
           extra.planId === 'free'
             ? `${userName} set to Unsubscribed (Free).`
-            : `${userName} set to Subscribed (${extra.planId.toUpperCase()}).`
+            : `${userName} set to Subscribed (${extra.planId === 'business' ? 'Plus' : 'Standard'}).`
         );
       }
       await refreshSnapshot();
@@ -934,8 +934,8 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                           className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs font-medium text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                         >
                           <option value="free">Plan: Free</option>
-                          <option value="pro">Plan: Pro</option>
-                          <option value="business">Plan: Business</option>
+                          <option value="pro">Plan: Standard</option>
+                          <option value="business">Plan: Plus</option>
                         </select>
                         <button
                           type="button"
@@ -1063,10 +1063,9 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     { label: 'Slow mode cooldown (sec)', key: 'slowModeSeconds' as const, min: 0, max: 120 },
                     { label: 'Max message length (chars)', key: 'maxMessageLength' as const, min: 40, max: 5000 },
                     { label: 'Max image size (KB)', key: 'maxImageKB' as const, min: 50, max: 2048 },
-                    { label: 'Max members / room', key: 'maxMembersPerRoom' as const, min: 2, max: 100 },
-                    { label: 'Max concurrent rooms', key: 'maxConcurrentRooms' as const, min: 1, max: 500 },
-                    { label: 'Auto-mute strike threshold', key: 'autoMuteStrikes' as const, min: 0, max: 50 },
-                    { label: 'Auto-mute duration (min)', key: 'autoMuteMinutes' as const, min: 1, max: 1440 },
+                    { label: 'Max concurrent chats', key: 'maxConcurrentRooms' as const, min: 1, max: 500 },
+                    { label: 'Auto mute strike threshold', key: 'autoMuteStrikes' as const, min: 0, max: 50 },
+                    { label: 'Auto mute duration (min)', key: 'autoMuteMinutes' as const, min: 1, max: 1440 },
                   ].map((field) => (
                     <label key={field.key} className="block">
                       <span className="mb-1.5 block text-xs font-medium text-[#65676B] dark:text-[#A0A6AE]">
@@ -1084,6 +1083,10 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       />
                     </label>
                   ))}
+                  <div className="flex flex-col justify-center rounded-lg border border-dashed border-[#E4E6EB] px-3.5 py-2.5 text-xs text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
+                    <span className="font-semibold text-[#1C1E21] dark:text-white">People per chat</span>
+                    <span className="mt-0.5">Chats are fixed to 2 people</span>
+                  </div>
                 </div>
               </div>
 
@@ -1131,7 +1134,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                   rows={3}
                   value={blockedWordsInput}
                   onChange={(e) => setBlockedWordsInput(e.target.value)}
-                  placeholder="Enter comma-separated words or phrases..."
+                  placeholder="Enter words separated by commas..."
                   className="mt-4 w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] p-3 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                 />
                 <div className="mt-4 flex justify-end">
@@ -1147,10 +1150,10 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
             </div>
           ) : tab === 'subscriptions' && plansDraft && settingsDraft ? (
             <div className="space-y-6">
-              {/* Paid-Room Reply Access Rules */}
+              {/* Paid room reply access rules */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
                 <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
-                  Paid-room reply access
+                  Paid room reply access
                 </h2>
                 <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
                   Control how a room behaves when 1 user pays and texts a free user.
@@ -1236,9 +1239,11 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         {snapshot.upgradeRequests.map((req) => (
                           <tr key={req.id}>
                             <td className="px-4 py-3 font-semibold text-[#1C1E21] dark:text-white">{req.userName}</td>
-                            <td className="px-4 py-3 font-mono text-[#65676B] dark:text-[#A0A6AE]">{req.roomId || '—'}</td>
+                            <td className="px-4 py-3 font-mono text-[#65676B] dark:text-[#A0A6AE]">{req.roomId || 'None'}</td>
                             <td className="px-4 py-3 font-medium text-[#0084FF]">
-                              {req.requestedPlan.toUpperCase()}
+                              {req.requestedPlan === 'business' ? 'PLUS' : req.requestedPlan === 'pro' ? 'STANDARD' : 'FREE'}
+                              {req.durationMonths ? ` · ${req.durationMonths} mo` : ''}
+                              {req.quotedTotalUsd ? ` · $${req.quotedTotalUsd}` : ''}
                             </td>
                             <td className="px-4 py-3 text-[#1C1E21] dark:text-[#E5E7EB]">
                               {req.paymentMethodLabel || 'Manual'}
@@ -1260,7 +1265,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                   </button>
                                 </div>
                               ) : (
-                                <span className="text-[#65676B]">—</span>
+                                <span className="text-[#65676B]">None</span>
                               )}
                             </td>
                             <td className="px-4 py-3">
@@ -1449,7 +1454,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       type="text"
                       value={newMethod.label}
                       onChange={(e) => setNewMethod({ ...newMethod, label: e.target.value })}
-                      placeholder="Name (e.g., Ethereum, Steam Card, M-Pesa)"
+                      placeholder="Name (Ethereum, Steam Card, Mobile Wallet)"
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
                     <select
@@ -1513,21 +1518,64 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       </div>
 
                       <div className="mt-4 space-y-3 text-xs">
-                        <label className="block">
-                          <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Monthly price ($)</span>
-                          <input
-                            type="number"
-                            min={0}
-                            value={p.priceMonthly}
-                            onChange={(e) =>
-                              setPlansDraft({
-                                ...plansDraft,
-                                [planId]: { ...p, priceMonthly: Number(e.target.value) },
-                              })
-                            }
-                            className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                          />
-                        </label>
+                        {planId !== 'free' && (
+                          <>
+                            <label className="block">
+                              <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">
+                                Regular list price / mo ($)
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={p.listPriceMonthly}
+                                onChange={(e) =>
+                                  setPlansDraft({
+                                    ...plansDraft,
+                                    [planId]: { ...p, listPriceMonthly: Number(e.target.value) },
+                                  })
+                                }
+                                className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                              />
+                            </label>
+                            <div className="space-y-2 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                              <p className="text-[11px] font-semibold text-[#1C1E21] dark:text-white">
+                                Discounted term totals (${MIN_SUBSCRIPTION_TOTAL} min)
+                              </p>
+                              {BILLING_DURATIONS.map((months) => {
+                                const q = getPlanTermQuote(p, months);
+                                return (
+                                  <label key={months} className="block">
+                                    <span className="mb-1 flex items-center justify-between text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                                      <span>{months} mo total ($)</span>
+                                      <span className="font-mono text-[#16A34A]">
+                                        ${q.monthly}/mo ({q.discountPercent}% off)
+                                      </span>
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={MIN_SUBSCRIPTION_TOTAL}
+                                      value={p.termPrices?.[months] ?? q.total}
+                                      onChange={(e) =>
+                                        setPlansDraft({
+                                          ...plansDraft,
+                                          [planId]: {
+                                            ...p,
+                                            termPrices: {
+                                              ...p.termPrices,
+                                              [months]: Number(e.target.value),
+                                            },
+                                          },
+                                        })
+                                      }
+                                      className="min-h-[34px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                                    />
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
+
                         <label className="block">
                           <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">
                             Daily message limit (0 = unlimited)
@@ -1545,45 +1593,29 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                             className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                           />
                         </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="block">
-                            <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Rate multiplier</span>
-                            <input
-                              type="number"
-                              step="0.5"
-                              min={0.5}
-                              max={10}
-                              value={p.rateLimitMultiplier}
-                              onChange={(e) =>
-                                setPlansDraft({
-                                  ...plansDraft,
-                                  [planId]: { ...p, rateLimitMultiplier: Number(e.target.value) },
-                                })
-                              }
-                              className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                            />
-                          </label>
-                          <label className="block">
-                            <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Max room size</span>
-                            <input
-                              type="number"
-                              min={2}
-                              max={500}
-                              value={p.maxRoomSize}
-                              onChange={(e) =>
-                                setPlansDraft({
-                                  ...plansDraft,
-                                  [planId]: { ...p, maxRoomSize: Number(e.target.value) },
-                                })
-                              }
-                              className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                            />
-                          </label>
-                        </div>
+                        <label className="block">
+                          <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Rate multiplier</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0.5}
+                            max={10}
+                            value={p.rateLimitMultiplier}
+                            onChange={(e) =>
+                              setPlansDraft({
+                                ...plansDraft,
+                                [planId]: { ...p, rateLimitMultiplier: Number(e.target.value) },
+                              })
+                            }
+                            className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono tabular-nums dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                          />
+                        </label>
 
                         <div className="space-y-2 pt-2">
                           {[
                             { key: 'allowImages' as const, label: 'Allow photo sharing' },
+                            { key: 'allowVoiceCalls' as const, label: 'Allow voice calls' },
+                            { key: 'allowVideoCalls' as const, label: 'Allow video calls' },
                             { key: 'allowCustomThemes' as const, label: 'Allow custom themes' },
                             { key: 'allowReactions' as const, label: 'Allow emoji reactions' },
                           ].map((feat) => (
@@ -1731,7 +1763,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                       ? 'border-[#16A34A]/35 bg-[#16A34A]/10 text-[#15803D] hover:bg-[#16A34A]/15 dark:text-[#4ADE80]'
                                       : 'border-[#E4E6EB] bg-[#F5F6F8] text-[#65676B] hover:bg-[#E4E6EB] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-[#A0A6AE]'
                                   }`}
-                                  title={subscribed ? 'Click to unsubscribe user' : 'Click to mark user subscribed (Pro)'}
+                                  title={subscribed ? 'Click to unsubscribe user' : 'Click to mark user subscribed (Standard)'}
                                 >
                                   {subscribed ? 'Subscribed' : 'Unsubscribed'}
                                 </button>
@@ -1746,8 +1778,8 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                   className="rounded border border-[#E4E6EB] bg-[#F5F6F8] px-2 py-1 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                                 >
                                   <option value="free">Free</option>
-                                  <option value="pro">Pro</option>
-                                  <option value="business">Business</option>
+                                  <option value="pro">Standard</option>
+                                  <option value="business">Plus</option>
                                 </select>
                               </td>
                               <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#1C1E21] dark:text-white">
@@ -1906,7 +1938,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                   value={bcastMsg}
                   onChange={(e) => setBcastMsg(e.target.value)}
                   maxLength={240}
-                  placeholder="e.g., Welcome to SafeChat! Pro plans unlock photo sharing and custom themes."
+                  placeholder="e.g., Welcome to SafeChat. Standard unlocks photos and voice calls."
                   className="mt-4 w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] p-3 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                 />
 

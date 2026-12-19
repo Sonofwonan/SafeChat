@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Request, Response, NextFunction } from 'express';
 import type {
+  BillingDurationMonths,
   ChatMessage,
   PaymentMethodType,
   PlanId,
@@ -14,7 +15,13 @@ import type {
   RoomMember,
   ThemeId,
 } from './shared/types.ts';
-import { AVATAR_COLORS, THEME_PRESETS } from './shared/types.ts';
+import {
+  AVATAR_COLORS,
+  MIN_SUBSCRIPTION_TOTAL,
+  THEME_PRESETS,
+  makeDirectRoomId,
+  normalizeSafeNumber,
+} from './shared/types.ts';
 import {
   generateRoomCode,
   normalizeRoomCode,
@@ -239,23 +246,116 @@ app.post('/api/rooms/generate', (req: Request, res: Response) => {
   res.json({ roomId: code });
 });
 
+// Register or update a user profile and get a dedicated SafeChat number
+app.post('/api/profile/register', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 40)) {
+    res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+    return;
+  }
+  const { userId, username, avatarColor, preferredNumber } = req.body ?? {};
+  const cleanName = sanitizeText(username, 32);
+  if (!cleanName || cleanName.length < 2) {
+    res.status(400).json({ error: 'Choose a username with at least 2 characters.' });
+    return;
+  }
+  const safeUserId =
+    typeof userId === 'string' && userId.trim().length >= 3
+      ? userId.trim().slice(0, 80)
+      : store.makeSimpleId('usr');
+  const safeColor =
+    typeof avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(avatarColor)
+      ? avatarColor
+      : AVATAR_COLORS[0];
+  const profile = store.registerOrGetProfile(
+    safeUserId,
+    cleanName,
+    safeColor,
+    typeof preferredNumber === 'string' ? preferredNumber : undefined
+  );
+  res.json({ profile });
+});
+
+// Public lookup by dedicated SafeChat number (exposes only username, number, and color)
+app.get('/api/profile/:number', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 60)) {
+    res.status(429).json({ error: 'Too many lookups. Please wait a moment.' });
+    return;
+  }
+  const target = store.getProfileByNumber(req.params.number);
+  if (!target) {
+    res.status(404).json({ error: 'No user found with that SafeChat number.' });
+    return;
+  }
+  res.json({
+    profile: {
+      username: target.username,
+      safeNumber: target.safeNumber,
+      avatarColor: target.avatarColor,
+    },
+  });
+});
+
+// Start or reopen a deterministic 1 on 1 chat between two SafeChat numbers
+app.post('/api/direct/start', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 40)) {
+    res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+    return;
+  }
+  if (store.settings.maintenanceMode) {
+    res.status(503).json({ error: 'SafeChat is paused for a short while.' });
+    return;
+  }
+  const { userId, targetNumber } = req.body ?? {};
+  const caller =
+    typeof userId === 'string' ? store.profilesByUserId.get(userId.trim()) : undefined;
+  if (!caller) {
+    res.status(400).json({ error: 'Create your profile first.' });
+    return;
+  }
+  const cleanTarget = normalizeSafeNumber(targetNumber);
+  if (cleanTarget.length !== 9) {
+    res.status(400).json({ error: 'Enter a valid 9 digit SafeChat number.' });
+    return;
+  }
+  if (cleanTarget === caller.safeNumber) {
+    res.status(400).json({ error: 'Enter someone else’s SafeChat number to start a chat.' });
+    return;
+  }
+  const peer = store.getProfileByNumber(cleanTarget);
+  if (!peer) {
+    res.status(404).json({ error: 'No user found with that SafeChat number.' });
+    return;
+  }
+  const roomId = makeDirectRoomId(caller.safeNumber, peer.safeNumber);
+  res.json({
+    roomId,
+    peer: {
+      username: peer.username,
+      safeNumber: peer.safeNumber,
+      avatarColor: peer.avatarColor,
+    },
+  });
+});
+
 // Public upgrade request submission (appears live in Admin Console)
 app.post('/api/upgrades/request', (req: Request, res: Response) => {
   if (!checkIpLimit(req, 15)) {
     res.status(429).json({ error: 'Too many upgrade requests. Please try again shortly.' });
     return;
   }
-  const { userId, userName, roomId, requestedPlan, paymentMethodId, proofCode, note } = req.body ?? {};
+  const { userId, userName, roomId, requestedPlan, durationMonths: rawMonths, paymentMethodId, proofCode, note } = req.body ?? {};
   if (!isPlanId(requestedPlan) || requestedPlan === 'free') {
-    res.status(400).json({ error: 'Please select Pro or Business plan.' });
+    res.status(400).json({ error: 'Please select Standard or Plus.' });
     return;
   }
+  const durationMonths: BillingDurationMonths = rawMonths === 6 || rawMonths === 12 ? rawMonths : 3;
   const safeUserId = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim().slice(0, 80) : store.makeSimpleId('guest');
   const result = store.createUpgradeRequest({
     userId: safeUserId,
     userName: sanitizeText(userName, 40) || 'Guest',
     roomId: normalizeRoomCode(roomId),
     requestedPlan,
+    durationMonths,
     paymentMethodId: typeof paymentMethodId === 'string' ? paymentMethodId.trim().slice(0, 40) : '',
     proofCode: typeof proofCode === 'string' ? proofCode : '',
     note: sanitizeText(note, 240),
@@ -270,6 +370,8 @@ app.post('/api/upgrades/request', (req: Request, res: Response) => {
     request: {
       id: result.request.id,
       requestedPlan: result.request.requestedPlan,
+      durationMonths: result.request.durationMonths,
+      quotedTotalUsd: result.request.quotedTotalUsd,
       paymentMethodLabel: result.request.paymentMethodLabel,
       status: result.request.status,
       createdAt: result.request.createdAt,
@@ -298,7 +400,7 @@ app.post('/api/admin/auth/claim', (req: Request, res: Response) => {
 
 app.post('/api/admin/auth/login', (req: Request, res: Response) => {
   if (!checkIpLimit(req, 15)) {
-    res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute.' });
+    res.status(429).json({ error: 'Too many sign in attempts. Please wait a minute.' });
     return;
   }
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -378,7 +480,7 @@ app.patch('/api/admin/rate-limits', requireAdmin, (req: Request, res: Response) 
   store.rateLimits.slowModeSeconds = clampNumber(body.slowModeSeconds, 0, 120, store.rateLimits.slowModeSeconds);
   store.rateLimits.maxMessageLength = clampNumber(body.maxMessageLength, 40, 5000, store.rateLimits.maxMessageLength);
   store.rateLimits.maxImageKB = clampNumber(body.maxImageKB, 50, 2048, store.rateLimits.maxImageKB);
-  store.rateLimits.maxMembersPerRoom = clampNumber(body.maxMembersPerRoom, 2, 100, store.rateLimits.maxMembersPerRoom);
+  store.rateLimits.maxMembersPerRoom = 2;
   store.rateLimits.maxConcurrentRooms = clampNumber(body.maxConcurrentRooms, 1, 500, store.rateLimits.maxConcurrentRooms);
   store.rateLimits.autoMuteStrikes = clampNumber(body.autoMuteStrikes, 0, 50, store.rateLimits.autoMuteStrikes);
   store.rateLimits.autoMuteMinutes = clampNumber(body.autoMuteMinutes, 1, 1440, store.rateLimits.autoMuteMinutes);
@@ -396,7 +498,7 @@ app.patch('/api/admin/rate-limits', requireAdmin, (req: Request, res: Response) 
     'rate_limit',
     'info',
     'Admin',
-    `Updated rate limits (${store.rateLimits.maxMessagesPerWindow}/${store.rateLimits.windowSeconds}s, slow-mode ${store.rateLimits.slowModeSeconds}s).`
+    `Updated rate limits (${store.rateLimits.maxMessagesPerWindow}/${store.rateLimits.windowSeconds}s, slow mode ${store.rateLimits.slowModeSeconds}s).`
   );
   broadcastPublicConfig();
   scheduleAdminSnapshot();
@@ -411,18 +513,36 @@ app.put('/api/admin/plans/:planId', requireAdmin, (req: Request, res: Response) 
   }
   const current = store.plans[planId];
   const body = req.body ?? {};
+  const isPaid = planId !== 'free';
+  const rawTerms = body.termPrices && typeof body.termPrices === 'object' ? body.termPrices : {};
+  const term3 = isPaid
+    ? clampNumber(rawTerms[3] ?? rawTerms['3'], MIN_SUBSCRIPTION_TOTAL, 99999, Math.max(MIN_SUBSCRIPTION_TOTAL, current.termPrices[3]))
+    : 0;
+  const term6 = isPaid
+    ? clampNumber(rawTerms[6] ?? rawTerms['6'], MIN_SUBSCRIPTION_TOTAL, 99999, Math.max(MIN_SUBSCRIPTION_TOTAL, current.termPrices[6]))
+    : 0;
+  const term12 = isPaid
+    ? clampNumber(rawTerms[12] ?? rawTerms['12'], MIN_SUBSCRIPTION_TOTAL, 99999, Math.max(MIN_SUBSCRIPTION_TOTAL, current.termPrices[12]))
+    : 0;
+
   store.plans[planId] = {
     id: planId,
     name: typeof body.name === 'string' ? sanitizeText(body.name, 24) || current.name : current.name,
     tagline: typeof body.tagline === 'string' ? sanitizeText(body.tagline, 80) : current.tagline,
-    priceMonthly: clampNumber(body.priceMonthly, 0, 9999, current.priceMonthly),
+    priceMonthly: isPaid ? Math.max(28, Math.round(term3 / 3)) : 0,
+    listPriceMonthly: isPaid
+      ? clampNumber(body.listPriceMonthly, Math.round(term3 / 3), 9999, current.listPriceMonthly)
+      : 0,
+    termPrices: { 3: term3, 6: term6, 12: term12 },
     dailyMessageLimit: clampNumber(body.dailyMessageLimit, 0, 100000, current.dailyMessageLimit),
     rateLimitMultiplier: Math.min(10, Math.max(0.5, Number(body.rateLimitMultiplier) || current.rateLimitMultiplier)),
-    maxRoomSize: clampNumber(body.maxRoomSize, 2, 500, current.maxRoomSize),
+    maxRoomSize: 2,
     allowImages: typeof body.allowImages === 'boolean' ? body.allowImages : current.allowImages,
+    allowVoiceCalls: typeof body.allowVoiceCalls === 'boolean' ? body.allowVoiceCalls : current.allowVoiceCalls,
+    allowVideoCalls: typeof body.allowVideoCalls === 'boolean' ? body.allowVideoCalls : current.allowVideoCalls,
     allowCustomThemes: typeof body.allowCustomThemes === 'boolean' ? body.allowCustomThemes : current.allowCustomThemes,
     allowReactions: typeof body.allowReactions === 'boolean' ? body.allowReactions : current.allowReactions,
-    allowDualPhone: typeof body.allowDualPhone === 'boolean' ? body.allowDualPhone : current.allowDualPhone,
+    allowDualPhone: false,
   };
   store.addAudit('subscription', 'info', 'Admin', `Updated ${store.plans[planId].name} subscription tier.`);
   broadcastPublicConfig();
@@ -511,7 +631,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
       room.planId = target.requestedPlan;
       const msg = store.makeSystemMessage(
         room.id,
-        `${target.userName} upgraded to ${store.plans[target.requestedPlan].name}! Other members in this room can reply freely.`
+        `${target.userName} upgraded to ${store.plans[target.requestedPlan].name}. Both people can reply freely.`
       );
       store.addMessageToRoom(room, msg);
       broadcastToRoom(room.id, { type: 'message:new', message: msg });
@@ -569,7 +689,7 @@ app.post('/api/admin/rooms/:roomId/lock', requireAdmin, (req: Request, res: Resp
   room.locked = Boolean(req.body?.locked);
   const msg = store.makeSystemMessage(
     roomId,
-    room.locked ? 'Room locked by admin (read-only mode).' : 'Room unlocked by admin. You can text again.'
+    room.locked ? 'Messaging is paused for this chat.' : 'Messaging is open again.'
   );
   store.addMessageToRoom(room, msg);
   broadcastToRoom(roomId, { type: 'message:new', message: msg });
@@ -587,7 +707,7 @@ app.post('/api/admin/rooms/:roomId/clear', requireAdmin, (req: Request, res: Res
     return;
   }
   room.messages = [];
-  const notice = store.makeSystemMessage(roomId, 'Chat history was cleared by the administrator.');
+  const notice = store.makeSystemMessage(roomId, 'Chat history cleared.');
   store.addMessageToRoom(room, notice);
   pushRoomState(roomId);
   broadcastToAdmins({ type: 'admin:room_message', message: notice });
@@ -604,7 +724,7 @@ app.post('/api/admin/rooms/:roomId/close', requireAdmin, (req: Request, res: Res
   disconnectRoom(roomId, 'This room was closed by the administrator.');
   store.rooms.delete(roomId);
   roomSockets.delete(roomId);
-  store.addAudit('room', 'critical', 'Admin', `Force-closed room ${roomId}.`, roomId);
+  store.addAudit('room', 'critical', 'Admin', `Closed room ${roomId}.`, roomId);
   scheduleAdminSnapshot();
   res.json({ ok: true });
 });
@@ -639,7 +759,7 @@ app.post('/api/admin/rooms/:roomId/plan', requireAdmin, (req: Request, res: Resp
     return;
   }
   room.planId = planId;
-  const notice = store.makeSystemMessage(roomId, `Admin updated this room's plan to ${store.plans[planId].name}.`);
+  const notice = store.makeSystemMessage(roomId, `Chat plan updated to ${store.plans[planId].name}.`);
   store.addMessageToRoom(room, notice);
   broadcastToRoom(roomId, { type: 'message:new', message: notice });
   pushRoomState(roomId);
@@ -734,13 +854,13 @@ app.post('/api/admin/users/:userId/restrict', requireAdmin, (req: Request, res: 
         safeSend(s.ws, {
           type: 'user:error',
           code: 'RESTRICTED',
-          message: 'You are restricted from sending messages by the administrator.',
+          message: 'Messaging is currently unavailable for your account.',
         });
       } else {
         safeSend(s.ws, {
           type: 'user:notice',
           tone: 'success',
-          message: 'Your messaging restriction has been lifted by the administrator.',
+          message: 'Messaging is active again.',
         });
       }
     }
@@ -980,14 +1100,12 @@ userWss.on('connection', (ws: WebSocket) => {
 
       const existingMember = room.members.get(userId);
       if (!existingMember) {
-        const roomPlan = store.plans[room.planId];
-        const cap = Math.min(store.rateLimits.maxMembersPerRoom, Math.max(roomPlan.maxRoomSize, 2));
+        const cap = 2;
         if (room.members.size >= cap) {
           safeSend(ws, {
             type: 'user:error',
             code: 'ROOM_FULL',
-            message: `This room is full (${cap} max on ${roomPlan.name}).`,
-            requiredPlan: room.planId === 'free' ? 'pro' : 'business',
+            message: 'This private chat already has two people.',
           });
           return;
         }
@@ -1183,7 +1301,7 @@ userWss.on('connection', (ws: WebSocket) => {
         safeSend(ws, {
           type: 'user:error',
           code: 'PLAN_FEATURE',
-          message: `Custom Messenger themes require Pro or Business (current: ${plan.name}).`,
+          message: `Custom chat themes are included in Standard and Plus.`,
           requiredPlan: 'pro',
         });
         return;
@@ -1191,11 +1309,91 @@ userWss.on('connection', (ws: WebSocket) => {
       room.theme = theme;
       const notice = store.makeSystemMessage(
         room.id,
-        `${member.name} changed the chat theme to ${THEME_PRESETS.find((t) => t.id === theme)?.name ?? theme}.`
+        `${member.name} changed the chat color to ${THEME_PRESETS.find((t) => t.id === theme)?.name ?? theme}.`
       );
       store.addMessageToRoom(room, notice);
       broadcastToRoom(room.id, { type: 'message:new', message: notice });
       pushRoomState(room.id);
+      return;
+    }
+
+    // Peer to peer WebRTC call signaling strictly inside this 1 on 1 chat
+    if (
+      type === 'call:offer' ||
+      type === 'call:answer' ||
+      type === 'call:ice' ||
+      type === 'call:reject' ||
+      type === 'call:end'
+    ) {
+      const peerSet = roomSockets.get(room.id);
+      if (!peerSet) return;
+      const otherSockets = Array.from(peerSet).filter(
+        (other) => other.userId !== member.id && other.ws.readyState === WebSocket.OPEN
+      );
+
+      if (type === 'call:offer') {
+        const callKind = data.callKind === 'video' ? 'video' : 'voice';
+        if (room.locked || store.isUserRestricted(member.id)) {
+          safeSend(ws, {
+            type: 'user:error',
+            code: 'RESTRICTED',
+            message: 'Calling is currently unavailable.',
+          });
+          return;
+        }
+        const plan = store.getEffectivePlan(room.id, member.id);
+        if (callKind === 'voice' && !plan.allowVoiceCalls) {
+          safeSend(ws, {
+            type: 'user:error',
+            code: 'PLAN_FEATURE',
+            message: 'Voice calls are included on Standard and Plus.',
+            requiredPlan: 'pro',
+          });
+          return;
+        }
+        if (callKind === 'video' && !plan.allowVideoCalls) {
+          safeSend(ws, {
+            type: 'user:error',
+            code: 'PLAN_FEATURE',
+            message: 'Video calls are included on Plus.',
+            requiredPlan: 'business',
+          });
+          return;
+        }
+        if (otherSockets.length === 0) {
+          safeSend(ws, {
+            type: 'call:unavailable',
+            message: 'The other person is not online right now.',
+          });
+          return;
+        }
+        const offerPayload = {
+          type: 'call:offer',
+          callKind,
+          fromUserId: member.id,
+          fromName: member.name,
+          fromColor: member.avatarColor,
+          sdp: data.sdp,
+        };
+        for (const other of otherSockets) {
+          safeSend(other.ws, offerPayload);
+        }
+        return;
+      }
+
+      const relayPayload: Record<string, unknown> = {
+        type,
+        fromUserId: member.id,
+      };
+      if (type === 'call:answer') relayPayload.sdp = data.sdp;
+      if (type === 'call:ice') relayPayload.candidate = data.candidate;
+      if (type === 'call:reject' || type === 'call:end') {
+        relayPayload.reason = typeof data.reason === 'string' ? sanitizeText(data.reason, 60) : '';
+      }
+      for (const other of otherSockets) {
+        safeSend(other.ws, relayPayload);
+      }
+      return;
     }
   });
 

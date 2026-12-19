@@ -5,16 +5,20 @@ import {
   CheckCheck,
   Copy,
   Image as ImageIcon,
-  Info,
   Lock,
-  LogOut,
   Megaphone,
+  Mic,
+  MicOff,
   Moon,
+  Phone,
+  PhoneOff,
   Reply,
   SendHorizontal,
   Smile,
   Sun,
   ThumbsUp,
+  Video,
+  VideoOff,
   X,
   ArrowDown,
   ShieldAlert,
@@ -28,9 +32,8 @@ import type {
   ReplyRef,
   RoomMember,
   RoomPublicState,
-  ThemeId,
 } from '../../shared/types';
-import { THEME_PRESETS } from '../../shared/types';
+import { THEME_PRESETS, formatSafeNumber } from '../../shared/types';
 import { compressImageFile, formatDateDivider, formatTime, getWsUrl, makeClientId } from '../lib/ws';
 import { Avatar } from './Avatar';
 
@@ -42,6 +45,9 @@ interface MessengerClientProps {
   userId: string;
   userName: string;
   avatarColor: string;
+  peerName?: string;
+  peerNumber?: string;
+  peerColor?: string;
   config: PublicAppConfig;
   dark?: boolean;
   onToggleDark?: () => void;
@@ -56,6 +62,9 @@ export function MessengerClient({
   userId,
   userName,
   avatarColor,
+  peerName,
+  peerNumber,
+  peerColor,
   config,
   dark = false,
   onToggleDark,
@@ -72,7 +81,6 @@ export function MessengerClient({
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [showInfo, setShowInfo] = useState(true);
   const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -84,6 +92,14 @@ export function MessengerClient({
   const [uploadingImage, setUploadingImage] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
+  // WebRTC voice and video call state
+  const [callPhase, setCallPhase] = useState<'idle' | 'outgoing' | 'incoming' | 'active'>('idle');
+  const [callKind, setCallKind] = useState<'voice' | 'video'>('voice');
+  const [callPeer, setCallPeer] = useState<{ id: string; name: string; color: string } | null>(null);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [micMuted, setMicMuted] = useState(false);
+  const [camOff, setCamOff] = useState(false);
+
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,6 +109,143 @@ export function MessengerClient({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const incomingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; callKind: 'voice' | 'video'; fromUserId: string; fromName: string; fromColor: string } | null>(null);
+  const callPhaseRef = useRef<'idle' | 'outgoing' | 'incoming' | 'active'>('idle');
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  callPhaseRef.current = callPhase;
+
+  function formatCallTimer(secs: number): string {
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+
+  function cleanupCall() {
+    if (pcRef.current) {
+      pcRef.current.onicecandidate = null;
+      pcRef.current.ontrack = null;
+      pcRef.current.onconnectionstatechange = null;
+      try {
+        pcRef.current.close();
+      } catch {
+        // ignore close errors
+      }
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (remoteStreamRef.current) {
+      remoteStreamRef.current.getTracks().forEach((t) => t.stop());
+      remoteStreamRef.current = null;
+    }
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    pendingIceRef.current = [];
+    incomingOfferRef.current = null;
+    setCallPhase('idle');
+    setCallPeer(null);
+    setCallSeconds(0);
+    setMicMuted(false);
+    setCamOff(false);
+  }
+
+  function attachStreamsToMedia() {
+    if (localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+    }
+    if (remoteVideoRef.current && remoteStreamRef.current) {
+      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+    }
+    if (remoteAudioRef.current && remoteStreamRef.current) {
+      remoteAudioRef.current.srcObject = remoteStreamRef.current;
+    }
+  }
+
+  function createPeerConnection(kind: 'voice' | 'video'): RTCPeerConnection {
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+    pcRef.current = pc;
+    remoteStreamRef.current = new MediaStream();
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'call:ice',
+            candidate: ev.candidate.toJSON(),
+          })
+        );
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      if (ev.streams && ev.streams[0]) {
+        remoteStreamRef.current = ev.streams[0];
+      } else if (ev.track) {
+        remoteStreamRef.current?.addTrack(ev.track);
+      }
+      attachStreamsToMedia();
+      if (callPhaseRef.current !== 'idle') {
+        setCallPhase('active');
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        setCallPhase('active');
+        attachStreamsToMedia();
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        cleanupCall();
+      }
+    };
+
+    setCallKind(kind);
+    return pc;
+  }
+
+  async function flushPendingIce(pc: RTCPeerConnection) {
+    while (pendingIceRef.current.length > 0) {
+      const candidate = pendingIceRef.current.shift();
+      if (!candidate) continue;
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale candidate
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (callPhase === 'active' || callPhase === 'outgoing') {
+      attachStreamsToMedia();
+    }
+  }, [callPhase, callKind]);
+
+  useEffect(() => {
+    if (callPhase !== 'active') {
+      setCallSeconds(0);
+      return;
+    }
+    const id = setInterval(() => setCallSeconds((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [callPhase]);
+
+  useEffect(() => {
+    return () => {
+      cleanupCall();
+    };
+  }, []);
 
   // Sync cooldown countdown ticker
   useEffect(() => {
@@ -281,11 +434,84 @@ export function MessengerClient({
           return;
         }
 
+        if (type === 'call:offer' && data.sdp) {
+          if (callPhaseRef.current !== 'idle') {
+            ws.send(JSON.stringify({ type: 'call:reject', reason: 'Busy' }));
+            return;
+          }
+          const incomingKind: 'voice' | 'video' = data.callKind === 'video' ? 'video' : 'voice';
+          const caller = {
+            id: String(data.fromUserId ?? ''),
+            name: String(data.fromName ?? 'Partner'),
+            color: String(data.fromColor ?? '#0084FF'),
+          };
+          incomingOfferRef.current = {
+            sdp: data.sdp as RTCSessionDescriptionInit,
+            callKind: incomingKind,
+            fromUserId: caller.id,
+            fromName: caller.name,
+            fromColor: caller.color,
+          };
+          pendingIceRef.current = [];
+          setCallKind(incomingKind);
+          setCallPeer(caller);
+          setCallPhase('incoming');
+          return;
+        }
+
+        if (type === 'call:answer' && data.sdp) {
+          const pc = pcRef.current;
+          if (!pc) return;
+          pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit))
+            .then(() => {
+              flushPendingIce(pc);
+              setCallPhase('active');
+            })
+            .catch(() => {
+              cleanupCall();
+              setNotice({ text: 'Could not connect the call.', tone: 'error' });
+            });
+          return;
+        }
+
+        if (type === 'call:ice' && data.candidate) {
+          const cand = data.candidate as RTCIceCandidateInit;
+          const pc = pcRef.current;
+          if (pc && pc.remoteDescription) {
+            pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          } else {
+            pendingIceRef.current.push(cand);
+          }
+          return;
+        }
+
+        if (type === 'call:reject') {
+          cleanupCall();
+          setNotice({ text: 'Call declined.', tone: 'info' });
+          return;
+        }
+
+        if (type === 'call:end') {
+          cleanupCall();
+          setNotice({ text: 'Call ended.', tone: 'info' });
+          return;
+        }
+
+        if (type === 'call:unavailable') {
+          cleanupCall();
+          setNotice({
+            text: String(data.message ?? 'The other person is not online right now.'),
+            tone: 'warning',
+          });
+          return;
+        }
+
         if (type === 'user:kicked' || type === 'user:banned' || type === 'room:closed') {
+          cleanupCall();
           intentionallyClosedRef.current = true;
           setConnState('closed');
           setNotice({
-            text: String(data.message ?? 'Disconnected from room.'),
+            text: String(data.message ?? 'Disconnected from chat.'),
             tone: 'error',
           });
         }
@@ -385,10 +611,6 @@ export function MessengerClient({
     config.settings.blurUnpaidContent && !isSubscribed && !roomState?.paidReplyUnlocked
   );
   const composerDisabled = connState === 'closed' || Boolean(roomState?.locked) || isRestricted;
-  const sharedPhotos = useMemo(
-    () => messages.filter((m) => m.kind === 'image' && Boolean(m.imageData)),
-    [messages]
-  );
 
   // Latest message ID read by each peer (for mini avatar receipts)
   const seenByMsgId = useMemo(() => {
@@ -434,7 +656,7 @@ export function MessengerClient({
   function sendPayload(kind: 'text' | 'image' | 'like', text: string, imageData?: string) {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setNotice({ text: 'Reconnecting to server — please wait a moment.', tone: 'warning' });
+      setNotice({ text: 'Reconnecting, please wait a moment.', tone: 'warning' });
       return;
     }
     const id = makeClientId('msg');
@@ -469,21 +691,159 @@ export function MessengerClient({
     inputRef.current?.focus();
   }
 
+  async function handleStartCall(kind: 'voice' | 'video') {
+    if (composerDisabled) return;
+    if (callPhaseRef.current !== 'idle') return;
+
+    if (kind === 'voice' && !activePlan.allowVoiceCalls) {
+      if (config.settings.showUpgradePrompts) {
+        onRequestUpgrade('pro', 'Voice calls are included on Standard and Plus.');
+      } else {
+        setNotice({ text: 'Voice calls are included on Standard and Plus.', tone: 'warning' });
+      }
+      return;
+    }
+    if (kind === 'video' && !activePlan.allowVideoCalls) {
+      if (config.settings.showUpgradePrompts) {
+        onRequestUpgrade('business', 'Video calls are included on Plus.');
+      } else {
+        setNotice({ text: 'Video calls are included on Plus.', tone: 'warning' });
+      }
+      return;
+    }
+
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setNotice({ text: 'Reconnecting, please wait a moment.', tone: 'warning' });
+      return;
+    }
+    if (!primaryPeer || !primaryPeer.online) {
+      setNotice({ text: 'Wait until the other person is online to call.', tone: 'warning' });
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setNotice({ text: 'Calling is not supported in this browser.', tone: 'error' });
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: kind === 'video',
+      });
+      localStreamRef.current = stream;
+      const pc = createPeerConnection(kind);
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      setCallPeer({ id: primaryPeer.id, name: primaryPeer.name, color: primaryPeer.avatarColor });
+      setCallKind(kind);
+      setCallPhase('outgoing');
+      ws.send(
+        JSON.stringify({
+          type: 'call:offer',
+          callKind: kind,
+          sdp: offer,
+        })
+      );
+    } catch {
+      cleanupCall();
+      setNotice({
+        text: kind === 'video' ? 'Could not open camera or mic.' : 'Could not open microphone.',
+        tone: 'error',
+      });
+    }
+  }
+
+  async function handleAcceptCall() {
+    const incoming = incomingOfferRef.current;
+    const ws = wsRef.current;
+    if (!incoming || !ws || ws.readyState !== WebSocket.OPEN) {
+      cleanupCall();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      ws.send(JSON.stringify({ type: 'call:reject', reason: 'Unsupported' }));
+      cleanupCall();
+      setNotice({ text: 'Calling is not supported in this browser.', tone: 'error' });
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: incoming.callKind === 'video',
+      });
+      localStreamRef.current = stream;
+      const pc = createPeerConnection(incoming.callKind);
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      await pc.setRemoteDescription(new RTCSessionDescription(incoming.sdp));
+      await flushPendingIce(pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      ws.send(
+        JSON.stringify({
+          type: 'call:answer',
+          sdp: answer,
+        })
+      );
+      incomingOfferRef.current = null;
+      setCallPhase('active');
+    } catch {
+      ws.send(JSON.stringify({ type: 'call:reject', reason: 'Mic unavailable' }));
+      cleanupCall();
+      setNotice({
+        text: incoming.callKind === 'video' ? 'Could not open camera or mic.' : 'Could not open microphone.',
+        tone: 'error',
+      });
+    }
+  }
+
+  function handleDeclineCall() {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'call:reject', reason: 'Declined' }));
+    }
+    cleanupCall();
+  }
+
+  function handleEndCall() {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'call:end' }));
+    }
+    cleanupCall();
+  }
+
+  function handleToggleMic() {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !micMuted;
+    stream.getAudioTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+    setMicMuted(next);
+  }
+
+  function handleToggleCam() {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const next = !camOff;
+    stream.getVideoTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+    setCamOff(next);
+  }
+
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
     if (!config.settings.imageUploadsEnabled) {
-      setNotice({ text: 'Image uploads are currently disabled by the admin.', tone: 'warning' });
-      return;
-    }
-    if (!activePlan.allowImages) {
-      if (config.settings.showUpgradePrompts) {
-        onRequestUpgrade('pro', `Photo sharing requires Pro or Business (current plan: ${activePlan.name}).`);
-      } else {
-        setNotice({ text: 'Photo sharing is not included in your current plan.', tone: 'warning' });
-      }
+      setNotice({ text: 'Photo sharing is paused right now.', tone: 'warning' });
       return;
     }
 
@@ -491,9 +851,15 @@ export function MessengerClient({
     try {
       const compressed = await compressImageFile(file, config.rateLimits.maxImageKB);
       sendPayload('image', '', compressed);
+      // Unsubscribed users can send photos, which appear blurred, and get prompted to upgrade
+      if (shouldBlurContent && config.settings.showUpgradePrompts) {
+        setTimeout(() => {
+          onRequestUpgrade('pro', 'Upgrade to send and view clear photos.');
+        }, 350);
+      }
     } catch (err) {
       setNotice({
-        text: err instanceof Error ? err.message : 'Could not prepare that image.',
+        text: err instanceof Error ? err.message : 'Could not prepare that photo.',
         tone: 'error',
       });
     } finally {
@@ -508,23 +874,10 @@ export function MessengerClient({
     setActiveReactionMsgId(null);
   }
 
-  function handleThemeSelect(themeId: ThemeId) {
-    if (themeId !== 'messenger' && !activePlan.allowCustomThemes) {
-      if (config.settings.showUpgradePrompts) {
-        onRequestUpgrade('pro', 'Custom Messenger themes are unlocked on Pro and Business.');
-      } else {
-        setNotice({ text: 'Custom themes require Pro or Business.', tone: 'warning' });
-      }
-      return;
-    }
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'theme:update', theme: themeId }));
-    }
-  }
-
   function handleCopyInvite() {
-    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
+    const url = peerNumber
+      ? `${window.location.origin}${window.location.pathname}?number=${encodeURIComponent(peerNumber)}`
+      : `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomId)}`;
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
@@ -533,12 +886,9 @@ export function MessengerClient({
   const activeBroadcast =
     localBroadcast && localBroadcast.id !== dismissedBroadcastId ? localBroadcast : null;
 
-  const headerTitle =
-    peers.length === 1
-      ? primaryPeer.name
-      : peers.length > 1
-      ? `${primaryPeer.name} + ${peers.length - 1}`
-      : `Room ${roomId}`;
+  const displayPeerName = primaryPeer?.name || peerName || roomId;
+  const displayPeerColor = primaryPeer?.avatarColor || peerColor || activeTheme.primary;
+  const headerTitle = displayPeerName;
 
   const headerSubtitle =
     connState === 'reconnecting'
@@ -548,17 +898,20 @@ export function MessengerClient({
       : connState === 'closed'
       ? 'Disconnected'
       : roomState?.locked
-      ? 'Room locked (read-only)'
+      ? 'Paused'
       : typingPeers.length > 0
       ? 'Typing...'
-      : peers.length === 0
-      ? 'Waiting for someone to join'
       : anyPeerOnline
-      ? 'Active now'
+      ? 'Online'
+      : peerNumber
+      ? formatSafeNumber(peerNumber)
       : 'Offline';
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-white dark:bg-[#0B0D10]">
+      {/* Hidden audio element for voice calls */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
       {/* Main Messenger Conversation Pane */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Compact Sticky Messenger Header (56px) */}
@@ -568,14 +921,14 @@ export function MessengerClient({
               type="button"
               onClick={onLeave}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:text-[#F0F2F5] dark:hover:bg-[#23272F]"
-              aria-label="Back to room entry"
-              title="Leave room"
+              aria-label="Leave chat"
+              title="Leave chat"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
             <Avatar
-              name={primaryPeer ? primaryPeer.name : roomId}
-              color={primaryPeer ? primaryPeer.avatarColor : activeTheme.primary}
+              name={displayPeerName}
+              color={displayPeerColor}
               size="md"
               online={anyPeerOnline}
               showPresence={peers.length > 0}
@@ -600,7 +953,27 @@ export function MessengerClient({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            <button
+              type="button"
+              onClick={() => handleStartCall('voice')}
+              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+              style={{ color: activePlan.allowVoiceCalls ? activeTheme.primary : '#94A3B8' }}
+              title={activePlan.allowVoiceCalls ? 'Voice call' : 'Voice calls (Standard or Plus)'}
+              aria-label="Start voice call"
+            >
+              <Phone className="h-4.5 w-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartCall('video')}
+              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+              style={{ color: activePlan.allowVideoCalls ? activeTheme.primary : '#94A3B8' }}
+              title={activePlan.allowVideoCalls ? 'Video call' : 'Video calls (Plus)'}
+              aria-label="Start video call"
+            >
+              <Video className="h-5 w-5" />
+            </button>
             {onToggleDark && (
               <button
                 type="button"
@@ -612,26 +985,6 @@ export function MessengerClient({
                 {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleCopyInvite}
-              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
-              style={{ color: copiedLink ? '#16A34A' : activeTheme.primary }}
-              title="Copy invite link"
-              aria-label="Copy invite link"
-            >
-              {copiedLink ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowInfo((s) => !s)}
-              className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
-              style={{ color: showInfo ? activeTheme.primary : undefined }}
-              title="Room info"
-              aria-label="Toggle room info"
-            >
-              <Info className="h-5 w-5" />
-            </button>
           </div>
         </div>
 
@@ -661,27 +1014,7 @@ export function MessengerClient({
           </div>
         )}
 
-        {/* Partial Blur Unlock Notice Bar for Unsubscribed Users */}
-        {shouldBlurContent && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#0084FF]/25 bg-[#0084FF]/8 px-3.5 py-2 text-xs dark:border-[#0084FF]/30 dark:bg-[#0084FF]/15">
-            <div className="flex min-w-0 items-center gap-2 text-[#1C1E21] dark:text-[#F0F2F5]">
-              <Lock className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
-              <span className="truncate font-medium">
-                Room messages are partially blurred until you subscribe.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onRequestUpgrade('pro', 'Subscribe to view room messages clearly and unlock all features.')}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0084FF] px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#0073E0]"
-            >
-              <Crown className="h-3 w-3" />
-              <span>Subscribe to unlock</span>
-            </button>
-          </div>
-        )}
-
-        {/* Messages Stream */}
+        {/* Messages Stream (free text is always clear and unblurred) */}
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
@@ -690,28 +1023,28 @@ export function MessengerClient({
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <Avatar
-                name={primaryPeer ? primaryPeer.name : roomId}
-                color={primaryPeer ? primaryPeer.avatarColor : activeTheme.primary}
+                name={displayPeerName}
+                color={displayPeerColor}
                 size="lg"
               />
               <h3 className="mt-3 font-display text-base font-bold text-[#1C1E21] dark:text-white">
-                {primaryPeer ? primaryPeer.name : `Room ${roomId}`}
+                {displayPeerName}
               </h3>
-              <p className="mt-1 max-w-xs text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                {peers.length === 0
-                  ? 'Share the invite link to start texting in real time.'
-                  : 'Say hi or tap the thumbs-up button below to start the conversation.'}
-              </p>
-              <div className="mt-4 flex items-center gap-2">
+              {peerNumber && (
+                <p className="mt-1 font-mono text-xs tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
+                  {formatSafeNumber(peerNumber)}
+                </p>
+              )}
+              {!primaryPeer && (
                 <button
                   type="button"
                   onClick={handleCopyInvite}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#E4E6EB] bg-white px-3.5 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white dark:hover:bg-[#23272F]"
+                  className="mt-3 inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#F0F2F5] px-4 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1F232B] dark:text-white dark:hover:bg-[#2A2F3A]"
                 >
                   {copiedLink ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span className="font-mono">{roomId}</span>
+                  <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
                 </button>
-              </div>
+              )}
             </div>
           ) : (
             <div className="space-y-1">
@@ -762,13 +1095,6 @@ export function MessengerClient({
                       <div className="my-3 text-center text-[11px] font-medium text-[#65676B] dark:text-[#8E95A0]">
                         {formatDateDivider(msg.createdAt)}
                       </div>
-                    )}
-
-                    {/* Sender name for group incoming chats */}
-                    {!isOwn && !sameAsPrev && peers.length > 1 && (
-                      <p className="mb-0.5 ml-10 text-[11px] font-medium text-[#65676B] dark:text-[#A0A6AE]">
-                        {msg.senderName}
-                      </p>
                     )}
 
                     <div
@@ -824,47 +1150,63 @@ export function MessengerClient({
                           </div>
                         )}
 
-                        {/* Bubble content */}
+                        {/* Bubble content: text and likes are always clear; photos blur for unsubscribed users */}
                         {msg.kind === 'like' ? (
                           <button
                             type="button"
-                            disabled={shouldBlurContent}
-                            onClick={() =>
-                              !shouldBlurContent && setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))
-                            }
-                            className={`select-none px-1 py-0.5 text-4xl leading-none transition-transform ${
-                              shouldBlurContent ? 'blur-[6px] opacity-80' : 'hover:scale-110'
-                            }`}
-                            title={shouldBlurContent ? 'Subscribe to view clearly' : formatTime(msg.createdAt)}
+                            onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
+                            className="select-none px-1 py-0.5 text-4xl leading-none transition-transform hover:scale-110"
+                            title={formatTime(msg.createdAt)}
                           >
                             👍
                           </button>
                         ) : msg.kind === 'image' && msg.imageData ? (
-                          <button
-                            type="button"
-                            disabled={shouldBlurContent}
-                            onClick={() => !shouldBlurContent && setLightboxImage(msg.imageData ?? null)}
-                            className={`overflow-hidden border border-[#E4E6EB] dark:border-[#2A2E35] ${bubbleRadius}`}
-                            title={shouldBlurContent ? 'Subscribe to view clearly' : formatTime(msg.createdAt)}
-                          >
-                            <img
-                              src={msg.imageData}
-                              alt={msg.text || `Photo from ${msg.senderName}`}
-                              referrerPolicy="no-referrer"
-                              className={`max-h-64 w-auto max-w-[260px] object-cover transition-all ${
-                                shouldBlurContent ? 'scale-105 blur-[10px] opacity-85 select-none' : ''
-                              }`}
-                            />
-                          </button>
+                          <div className="flex flex-col items-start gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                shouldBlurContent
+                                  ? onRequestUpgrade('pro', 'Upgrade to view photos clearly.')
+                                  : setLightboxImage(msg.imageData ?? null)
+                              }
+                              className={`relative overflow-hidden border border-[#E4E6EB] dark:border-[#2A2E35] ${bubbleRadius}`}
+                              title={shouldBlurContent ? 'Upgrade to view media' : formatTime(msg.createdAt)}
+                            >
+                              <img
+                                src={msg.imageData}
+                                alt={msg.text || `Photo from ${msg.senderName}`}
+                                referrerPolicy="no-referrer"
+                                className={`max-h-64 w-auto max-w-[260px] object-cover transition-all ${
+                                  shouldBlurContent ? 'scale-105 blur-[14px] opacity-90 select-none' : ''
+                                }`}
+                              />
+                              {shouldBlurContent && (
+                                <span className="absolute inset-0 flex items-center justify-center bg-black/25 p-3">
+                                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#0F172A] shadow-sm">
+                                    <Lock className="h-3 w-3 text-[#0084FF]" />
+                                    <span>Upgrade to view</span>
+                                  </span>
+                                </span>
+                              )}
+                            </button>
+                            {shouldBlurContent && (
+                              <button
+                                type="button"
+                                onClick={() => onRequestUpgrade('pro', 'Upgrade to send and view clear photos.')}
+                                className={`inline-flex items-center gap-1 px-1 text-[11px] font-semibold text-[#0084FF] hover:underline ${
+                                  isOwn ? 'self-end' : 'self-start'
+                                }`}
+                              >
+                                <Crown className="h-3 w-3" />
+                                <span>Upgrade to view media</span>
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <div
-                            onClick={() =>
-                              !shouldBlurContent && setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))
-                            }
-                            title={shouldBlurContent ? 'Subscribe to view clearly' : formatTime(msg.createdAt)}
-                            className={`whitespace-pre-wrap break-words px-3.5 py-2 text-[14.5px] leading-[1.42] transition-all ${bubbleRadius} ${
-                              shouldBlurContent ? 'cursor-default select-none' : 'cursor-pointer'
-                            } ${
+                            onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
+                            title={formatTime(msg.createdAt)}
+                            className={`cursor-pointer whitespace-pre-wrap break-words px-3.5 py-2 text-[14.5px] leading-[1.42] transition-all ${bubbleRadius} ${
                               isOwn
                                 ? 'text-white'
                                 : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
@@ -877,7 +1219,7 @@ export function MessengerClient({
                                 : undefined
                             }
                           >
-                            <span className={shouldBlurContent ? 'blur-[5px] opacity-85' : ''}>
+                            <span>
                               {msg.text}
                               {msg.moderated && (
                                 <span className="ml-1.5 text-[10px] opacity-75">(filtered)</span>
@@ -1055,12 +1397,12 @@ export function MessengerClient({
                   {notice?.text
                     ? notice.text
                     : roomState?.locked
-                    ? 'This room is locked (read-only) by the administrator.'
+                    ? 'Messaging is paused for this chat.'
                     : isRestricted
-                    ? 'You are restricted from sending messages by the administrator.'
+                    ? 'You cannot send messages right now.'
                     : isMuted
-                    ? 'You are temporarily muted by moderation.'
-                    : `Rate limit cooldown: wait ${cooldownSecs}s before sending.`}
+                    ? 'Please wait a moment before sending again.'
+                    : `Please wait ${cooldownSecs}s before sending.`}
                 </span>
               </div>
               {notice && connState !== 'closed' && (
@@ -1132,7 +1474,7 @@ export function MessengerClient({
             onClick={() => fileInputRef.current?.click()}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 dark:hover:bg-[#23272F]"
             style={{ color: activeTheme.primary }}
-            title={activePlan.allowImages ? 'Send photo' : 'Photo sharing (Pro)'}
+            title="Send photo"
             aria-label="Attach photo"
           >
             <ImageIcon className="h-5 w-5" />
@@ -1160,12 +1502,12 @@ export function MessengerClient({
               connState === 'closed'
                 ? 'Disconnected'
                 : roomState?.locked
-                ? 'Room locked'
+                ? 'Chat paused'
                 : isRestricted
-                ? 'Messaging restricted by admin'
+                ? 'Messaging paused'
                 : cooldownSecs > 0
                 ? `Wait ${cooldownSecs}s...`
-                : 'Aa'
+                : 'Message'
             }
             className="min-h-[40px] min-w-0 flex-1 rounded-full bg-[#F0F2F5] px-4 text-sm text-[#1C1E21] outline-none transition-colors placeholder:text-[#65676B] focus:ring-2 focus:ring-[#0084FF]/30 disabled:opacity-60 dark:bg-[#1F232B] dark:text-white dark:placeholder:text-[#8E95A0]"
           />
@@ -1185,194 +1527,6 @@ export function MessengerClient({
           </button>
         </form>
       </div>
-
-      {/* Desktop Right Info Panel / Mobile Slide-Over */}
-      {showInfo && (
-        <aside className="safechat-scroll absolute inset-y-0 right-0 z-30 flex w-72 shrink-0 flex-col border-l border-[#E4E6EB] bg-white p-5 shadow-lg lg:static lg:shadow-none dark:border-[#2A2E35] dark:bg-[#111318]">
-          <div className="flex items-center justify-between lg:justify-center">
-            <span className="font-display text-xs font-semibold text-[#65676B] lg:hidden dark:text-[#A0A6AE]">
-              Room Info
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowInfo(false)}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] lg:hidden dark:hover:bg-[#23272F]"
-              aria-label="Close room info"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="flex flex-col items-center text-center">
-            <Avatar
-              name={primaryPeer ? primaryPeer.name : roomId}
-              color={primaryPeer ? primaryPeer.avatarColor : activeTheme.primary}
-              size="lg"
-              online={anyPeerOnline}
-              showPresence={peers.length > 0}
-            />
-            <h3 className="mt-3 font-display text-base font-bold text-[#1C1E21] dark:text-white">
-              {headerTitle}
-            </h3>
-            <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-              Code <span className="font-mono font-semibold text-[#1C1E21] dark:text-white">{roomId}</span>
-            </p>
-            <button
-              type="button"
-              onClick={handleCopyInvite}
-              className="mt-3 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#F0F2F5] px-3.5 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1F232B] dark:text-white dark:hover:bg-[#2A2F3A]"
-            >
-              {copiedLink ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copiedLink ? 'Invite copied' : 'Copy invite link'}</span>
-            </button>
-          </div>
-
-          {/* Plan & Quota section */}
-          <div className="mt-6 border-t border-[#E4E6EB] pt-4 dark:border-[#2A2E35]">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#1C1E21] dark:text-white">Plan</span>
-              <span className="font-medium text-[#0084FF]">{activePlan.name}</span>
-            </div>
-            {roomState?.paidReplyUnlocked && (
-              <p className="mt-1.5 text-[11px] leading-snug text-[#16A34A]">
-                {roomState.sponsorUserId === userId
-                  ? 'Your paid plan unlocks free replies for the other person in this room.'
-                  : `Replies unlocked by ${roomState.sponsorUserName ?? 'paid member'}'s plan.`}
-              </p>
-            )}
-            <div className="mt-2">
-              <div className="flex items-center justify-between text-[11px] text-[#65676B] tabular-nums dark:text-[#A0A6AE]">
-                <span>Daily messages</span>
-                <span>
-                  {selfMember?.messagesSentToday ?? 0} /{' '}
-                  {activePlan.dailyMessageLimit === 0 ? '∞' : activePlan.dailyMessageLimit}
-                </span>
-              </div>
-              {activePlan.dailyMessageLimit > 0 && (
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#F0F2F5] dark:bg-[#23272F]">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round(((selfMember?.messagesSentToday ?? 0) / activePlan.dailyMessageLimit) * 100)
-                      )}%`,
-                      backgroundColor: activeTheme.primary,
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-            {effectivePlanId !== 'business' && (
-              <button
-                type="button"
-                onClick={() => onRequestUpgrade(effectivePlanId === 'free' ? 'pro' : 'business')}
-                className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#0084FF]/30 bg-[#0084FF]/10 px-3 text-xs font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/15"
-              >
-                <Crown className="h-3.5 w-3.5" />
-                <span>Upgrade Plan</span>
-              </button>
-            )}
-          </div>
-
-          {/* Chat Theme Swatches */}
-          <div className="mt-5 border-t border-[#E4E6EB] pt-4 dark:border-[#2A2E35]">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#1C1E21] dark:text-white">Chat Theme</span>
-              {!activePlan.allowCustomThemes && (
-                <span className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">Pro</span>
-              )}
-            </div>
-            <div className="mt-2.5 flex items-center gap-2">
-              {THEME_PRESETS.map((preset) => {
-                const selected = preset.id === activeTheme.id;
-                const locked = preset.id !== 'messenger' && !activePlan.allowCustomThemes;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleThemeSelect(preset.id)}
-                    title={locked ? `${preset.name} (Upgrade to unlock)` : preset.name}
-                    className={`relative h-8 w-8 rounded-full transition-transform ${
-                      selected ? 'scale-110 ring-2 ring-[#1C1E21] ring-offset-2 dark:ring-white dark:ring-offset-[#111318]' : 'hover:scale-105'
-                    } ${locked ? 'opacity-55' : ''}`}
-                    style={{ backgroundImage: `linear-gradient(135deg, ${preset.gradientFrom}, ${preset.gradientTo})` }}
-                    aria-label={`Select theme ${preset.name}`}
-                  >
-                    {locked && (
-                      <Lock className="absolute inset-0 m-auto h-3 w-3 text-white drop-shadow-xs" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Participants */}
-          <div className="mt-5 border-t border-[#E4E6EB] pt-4 dark:border-[#2A2E35]">
-            <span className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-              People ({members.length})
-            </span>
-            <ul className="mt-2.5 space-y-2">
-              {members.map((m) => (
-                <li key={m.id} className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Avatar name={m.name} color={m.avatarColor} size="sm" online={m.online} showPresence />
-                    <span className="truncate font-medium text-[#1C1E21] dark:text-white">
-                      {m.name} {m.id === userId ? '(You)' : ''}
-                    </span>
-                  </div>
-                  <span className="shrink-0 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                    {m.online ? 'Active' : 'Offline'}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {/* Shared Photos */}
-          <div className="mt-5 border-t border-[#E4E6EB] pt-4 dark:border-[#2A2E35]">
-            <span className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-              Shared Photos ({sharedPhotos.length})
-            </span>
-            {sharedPhotos.length === 0 ? (
-              <p className="mt-1.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">No photos shared yet.</p>
-            ) : (
-              <div className="mt-2 grid grid-cols-3 gap-1.5">
-                {sharedPhotos.slice(-6).map((photo) => (
-                  <button
-                    key={photo.id}
-                    type="button"
-                    disabled={shouldBlurContent}
-                    onClick={() => !shouldBlurContent && setLightboxImage(photo.imageData ?? null)}
-                    className="aspect-square overflow-hidden rounded-lg border border-[#E4E6EB] dark:border-[#2A2E35]"
-                  >
-                    <img
-                      src={photo.imageData}
-                      alt="Shared photo"
-                      referrerPolicy="no-referrer"
-                      className={`h-full w-full object-cover ${
-                        shouldBlurContent ? 'scale-105 blur-[8px] opacity-85 select-none' : ''
-                      }`}
-                    />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="mt-auto pt-6">
-            <button
-              type="button"
-              onClick={onLeave}
-              className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#E4E6EB] px-3 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/10 dark:border-[#2A2E35]"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Leave Room</span>
-            </button>
-          </div>
-        </aside>
-      )}
 
       {/* Photo Lightbox */}
       {lightboxImage && (
@@ -1394,6 +1548,125 @@ export function MessengerClient({
             referrerPolicy="no-referrer"
             className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain"
           />
+        </div>
+      )}
+
+      {/* Live Voice and Video Call Overlay */}
+      {callPhase !== 'idle' && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#0B0E14]/95 p-6 text-white backdrop-blur-md">
+          <div className="text-center">
+            <p className="text-xs font-medium uppercase tracking-wider text-white/65">
+              {callKind === 'video' ? 'Video call' : 'Voice call'}
+            </p>
+            <h2 className="mt-1 font-display text-xl font-bold">
+              {callPeer?.name || primaryPeer?.name || 'Partner'}
+            </h2>
+            <p className="mt-1 font-mono text-sm tabular-nums text-white/75">
+              {callPhase === 'incoming'
+                ? 'Incoming call...'
+                : callPhase === 'outgoing'
+                ? 'Calling...'
+                : formatCallTimer(callSeconds)}
+            </p>
+          </div>
+
+          <div className="relative my-6 flex w-full max-w-2xl flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[#141A24]">
+            {callKind === 'video' && callPhase === 'active' ? (
+              <>
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  className="h-full w-full object-cover"
+                />
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className={`absolute bottom-4 right-4 h-36 w-28 rounded-xl border border-white/25 bg-black object-cover shadow-lg sm:h-40 sm:w-32 ${
+                    camOff ? 'opacity-30' : ''
+                  }`}
+                />
+              </>
+            ) : (
+              <div className="flex flex-col items-center justify-center gap-4 p-8">
+                <Avatar
+                  name={callPeer?.name || primaryPeer?.name || 'Partner'}
+                  color={callPeer?.color || primaryPeer?.avatarColor || activeTheme.primary}
+                  size="lg"
+                />
+                {callKind === 'video' && callPhase === 'outgoing' && (
+                  <video
+                    ref={localVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className="h-32 w-24 rounded-xl border border-white/20 object-cover opacity-80"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {callPhase === 'incoming' ? (
+            <div className="flex items-center gap-6">
+              <button
+                type="button"
+                onClick={handleDeclineCall}
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#DC2626] text-white transition-transform hover:scale-105"
+                aria-label="Decline call"
+                title="Decline"
+              >
+                <PhoneOff className="h-6 w-6" />
+              </button>
+              <button
+                type="button"
+                onClick={handleAcceptCall}
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#16A34A] text-white transition-transform hover:scale-105"
+                aria-label="Accept call"
+                title="Accept"
+              >
+                {callKind === 'video' ? <Video className="h-6 w-6" /> : <Phone className="h-6 w-6" />}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={handleToggleMic}
+                className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                  micMuted ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+                aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                title={micMuted ? 'Unmute' : 'Mute'}
+              >
+                {micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+              </button>
+              {callKind === 'video' && (
+                <button
+                  type="button"
+                  onClick={handleToggleCam}
+                  className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                    camOff ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                  aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
+                  title={camOff ? 'Camera on' : 'Camera off'}
+                >
+                  {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleEndCall}
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#DC2626] text-white transition-transform hover:scale-105"
+                aria-label="End call"
+                title="End call"
+              >
+                <PhoneOff className="h-6 w-6" />
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
