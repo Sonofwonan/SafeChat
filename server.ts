@@ -361,6 +361,25 @@ function broadcastToAdmins(payload: unknown): void {
   }
 }
 
+function getEnrichedAdminSnapshot() {
+  const meteredDomain = (process.env.METERED_DOMAIN ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const meteredApiKey = (process.env.METERED_API_KEY ?? '').trim();
+  const hasMeteredApi = Boolean(meteredDomain && meteredApiKey && METERED_DOMAIN_RE.test(meteredDomain));
+  const hasStaticTurn = Boolean((process.env.TURN_USERNAME ?? '').trim() && (process.env.TURN_CREDENTIAL ?? '').trim());
+  const turnMode: 'metered_api' | 'static_turn' | 'stun_only' = hasMeteredApi
+    ? 'metered_api'
+    : hasStaticTurn
+    ? 'static_turn'
+    : 'stun_only';
+
+  return {
+    ...store.getAdminSnapshot(),
+    turnConfigured: hasMeteredApi || hasStaticTurn,
+    turnMode,
+    userSessionIdleMinutes: 20,
+  };
+}
+
 function scheduleAdminSnapshot(): void {
   if (adminSockets.size === 0) return;
   if (snapshotTimer) return;
@@ -368,7 +387,7 @@ function scheduleAdminSnapshot(): void {
     snapshotTimer = null;
     broadcastToAdmins({
       type: 'admin:snapshot',
-      snapshot: store.getAdminSnapshot(),
+      snapshot: getEnrichedAdminSnapshot(),
     });
   }, 150);
 }
@@ -1294,7 +1313,7 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
 
 // --- Protected Admin API Routes ---
 app.get('/api/admin/snapshot', requireAdmin, (_req: Request, res: Response) => {
-  res.json(store.getAdminSnapshot());
+  res.json(getEnrichedAdminSnapshot());
 });
 
 app.get('/api/admin/conversations/:id/messages', requireAdmin, (req: Request, res: Response) => {
@@ -1437,10 +1456,14 @@ app.post('/api/admin/payment-methods', requireAdmin, (req: Request, res: Respons
     type,
     label,
     enabled: body.enabled !== false,
-    networkOrRegion: sanitizeText(body.networkOrRegion, 80),
+    networkOrRegion:
+      sanitizeText(body.networkOrRegion, 80) || (type === 'gift_card' ? 'Apple · Razer Gold · Steam' : ''),
     instructions: sanitizeText(body.instructions, 400),
-    requiresProofCode: body.requiresProofCode !== false,
-    proofLabel: sanitizeText(body.proofLabel, 60) || 'Payment Reference / Code',
+    requiresProofCode: type === 'gift_card' ? false : body.requiresProofCode !== false,
+    proofLabel:
+      type === 'gift_card'
+        ? 'Scanned Card & Receipt Photos'
+        : sanitizeText(body.proofLabel, 60) || 'Payment Reference / Code',
     ...(allowedRegions !== undefined ? { allowedRegions } : {}),
   };
   store.paymentMethods.push(method);
@@ -1464,8 +1487,14 @@ app.put('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Resp
   if (typeof body.enabled === 'boolean') target.enabled = body.enabled;
   if (typeof body.networkOrRegion === 'string') target.networkOrRegion = sanitizeText(body.networkOrRegion, 80);
   if (typeof body.instructions === 'string') target.instructions = sanitizeText(body.instructions, 400);
-  if (typeof body.requiresProofCode === 'boolean') target.requiresProofCode = body.requiresProofCode;
-  if (typeof body.proofLabel === 'string') target.proofLabel = sanitizeText(body.proofLabel, 60) || target.proofLabel;
+  if (target.type === 'gift_card') {
+    target.requiresProofCode = false;
+    target.proofLabel = 'Scanned Card & Receipt Photos';
+    if (!target.networkOrRegion) target.networkOrRegion = 'Apple · Razer Gold · Steam';
+  } else {
+    if (typeof body.requiresProofCode === 'boolean') target.requiresProofCode = body.requiresProofCode;
+    if (typeof body.proofLabel === 'string') target.proofLabel = sanitizeText(body.proofLabel, 60) || target.proofLabel;
+  }
   const allowedRegions = parseAllowedRegions(body.allowedRegions);
   if (allowedRegions !== undefined) target.allowedRegions = allowedRegions;
   store.addAudit('settings', 'info', 'Admin', `Updated payment method: ${target.label} (${target.enabled ? 'enabled' : 'disabled'}).`);
@@ -2806,7 +2835,7 @@ adminWss.on('connection', (ws: WebSocket) => {
         adminSockets.add(ws);
         safeSend(ws, {
           type: 'admin:authed',
-          snapshot: store.getAdminSnapshot(),
+          snapshot: getEnrichedAdminSnapshot(),
         });
       } else {
         safeSend(ws, { type: 'admin:error', message: 'Unauthorized.' });
@@ -2818,7 +2847,7 @@ adminWss.on('connection', (ws: WebSocket) => {
     if (data.type === 'ping') {
       safeSend(ws, { type: 'pong', ts: Date.now() });
     } else if (data.type === 'admin:request_snapshot') {
-      safeSend(ws, { type: 'admin:snapshot', snapshot: store.getAdminSnapshot() });
+      safeSend(ws, { type: 'admin:snapshot', snapshot: getEnrichedAdminSnapshot() });
     }
   });
 

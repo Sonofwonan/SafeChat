@@ -765,6 +765,9 @@ export interface AdminSnapshot {
   auditLog: AuditEntry[];
   authMode: 'env' | 'claimed' | 'unclaimed';
   activeAdminSessions: number;
+  turnConfigured?: boolean;
+  turnMode?: 'metered_api' | 'static_turn' | 'stun_only';
+  userSessionIdleMinutes?: number;
 }
 
 export interface PublicAppConfig {

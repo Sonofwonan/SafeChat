@@ -409,9 +409,17 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     e.preventDefault();
     if (!newMethod.label.trim()) return;
     try {
+      const isGiftCard = newMethod.type === 'gift_card';
       const data = await adminFetch('/api/admin/payment-methods', {
         method: 'POST',
-        body: JSON.stringify({ ...newMethod, enabled: true, requiresProofCode: true }),
+        body: JSON.stringify({
+          ...newMethod,
+          networkOrRegion:
+            newMethod.networkOrRegion.trim() || (isGiftCard ? 'Apple · Razer Gold · Steam' : ''),
+          proofLabel: isGiftCard ? 'Scanned Card & Receipt Photos' : newMethod.proofLabel,
+          enabled: true,
+          requiresProofCode: !isGiftCard,
+        }),
       });
       setMethodsDraft((prev) => [...(prev ?? []), data.paymentMethod as PaymentMethodConfig]);
       setNewMethod({
@@ -1324,8 +1332,12 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="truncate font-mono text-xs font-bold text-[#1C1E21] dark:text-white">
-                                {isGroup ? r.title || r.id : r.id}
+                              <span className="truncate text-xs font-bold text-[#1C1E21] dark:text-white">
+                                {isGroup
+                                  ? r.title || r.id
+                                  : r.members.length > 0
+                                  ? r.members.map((m) => m.name).join(' & ')
+                                  : r.id}
                               </span>
                               <span
                                 className={`text-[10px] font-semibold uppercase ${
@@ -1337,7 +1349,8 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                               {r.locked && <Lock className="h-3 w-3 text-[#DC2626]" />}
                             </div>
                             <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                              {r.onlineCount} online · {r.messageCount} msgs · {r.planId.toUpperCase()}
+                              {r.onlineCount} online · {r.messageCount} msgs ·{' '}
+                              {r.planId === 'business' ? 'PLUS' : r.planId === 'pro' ? 'STANDARD' : 'FREE'}
                             </p>
                           </div>
                           <span
@@ -1371,9 +1384,11 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E6EB] px-4 py-3 dark:border-[#2A2E35]">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-sm font-bold text-[#1C1E21] dark:text-white">
+                          <span className="text-sm font-bold text-[#1C1E21] dark:text-white">
                             {inspectedRoom.kind === 'group'
                               ? inspectedRoom.title || inspectedRoom.id
+                              : inspectedRoom.members.length > 0
+                              ? inspectedRoom.members.map((m) => m.name).join(' & ')
                               : inspectedRoom.id}
                           </span>
                           <span className="text-[11px] font-semibold text-[#0084FF]">
@@ -1381,6 +1396,9 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                           </span>
                           <span className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
                             {inspectedRoom.members.length} member(s) · {inspectedRoom.messages.length} msgs
+                          </span>
+                          <span className="font-mono text-[10px] text-[#65676B]/80 dark:text-[#8E95A0]">
+                            {inspectedRoom.id}
                           </span>
                         </div>
                       </div>
@@ -1762,19 +1780,19 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                     {
                       key: 'allowFreeReplyToPaid' as const,
                       title: 'Allow free user to reply to paid user',
-                      desc: 'Once a paid member sends a message in a conversation, the other user can reply freely without hitting the Free daily cap.',
+                      desc: 'Once a paid member sends a message in a conversation, the other user can reply and answer calls freely without hitting the Free daily cap.',
                       value: snapshot.settings.allowFreeReplyToPaid,
                     },
                     {
                       key: 'sponsorSharesFeatures' as const,
                       title: 'Share paid conversation features',
-                      desc: 'Both people in the conversation benefit from the paid member’s higher rate limits, photos, and themes.',
+                      desc: 'Both people in the conversation share the paid member’s higher rate limits, photos, custom themes, and call access.',
                       value: snapshot.settings.sponsorSharesFeatures,
                     },
                     {
                       key: 'blurUnpaidContent' as const,
-                      title: 'Blur conversation content for unpaid users',
-                      desc: 'Messages remain visible but partially blurred until the user subscribes or a paid member unlocks replies in that conversation.',
+                      title: 'Blur photos for unpaid users',
+                      desc: 'Text messages and likes always stay clear. Only photos blur until the user subscribes or a paid member unlocks replies in that conversation.',
                       value: snapshot.settings.blurUnpaidContent,
                     },
                   ].map((item) => (
@@ -1827,7 +1845,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                 </div>
                 {snapshot.upgradeRequests.length === 0 ? (
                   <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                    No payment requests yet. Gift card, crypto, and transfer submissions appear here privately for verification.
+                    No payment requests yet. Card, gift card, crypto, and transfer submissions appear here privately for verification.
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -1838,7 +1856,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                           <th className="px-4 py-2.5 font-medium">Conversation</th>
                           <th className="px-4 py-2.5 font-medium">Plan</th>
                           <th className="px-4 py-2.5 font-medium">Method</th>
-                          <th className="px-4 py-2.5 font-medium">Proof / Code</th>
+                          <th className="px-4 py-2.5 font-medium">Proof / Scans</th>
                           <th className="px-4 py-2.5 font-medium">Status</th>
                           <th className="px-4 py-2.5 text-right font-medium">Action</th>
                         </tr>
@@ -1991,11 +2009,17 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                   Accepted payment methods
                 </h2>
                 <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                  Add wallet addresses, accepted gift card brands, bank details, or custom methods. Only enabled methods show to users.
+                  Only enabled methods appear to users. Live regional routing applies automatically:{' '}
+                  <span className="font-semibold text-[#1C1E21] dark:text-[#E5E7EB]">
+                    USA shows Gift Cards only · Asia &amp; Russia show Card only · Other regions show enabled non-card methods.
+                  </span>
                 </p>
 
                 <div className="mt-4 space-y-3">
-                  {(methodsDraft ?? []).map((method, idx) => (
+                  {(methodsDraft ?? []).map((method, idx) => {
+                    const isGiftCard = method.type === 'gift_card';
+                    const isCard = method.type === 'card';
+                    return (
                     <div
                       key={method.id}
                       className="rounded-xl border border-[#E4E6EB] p-4 dark:border-[#2A2E35]"
@@ -2015,15 +2039,26 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                           <select
                             aria-label="Payment method type"
                             value={method.type}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextType = e.target.value as PaymentMethodType;
                               setMethodsDraft((prev) =>
                                 prev
                                   ? prev.map((m, i) =>
-                                      i === idx ? { ...m, type: e.target.value as PaymentMethodType } : m
+                                      i === idx
+                                        ? {
+                                            ...m,
+                                            type: nextType,
+                                            requiresProofCode: nextType !== 'gift_card',
+                                            proofLabel:
+                                              nextType === 'gift_card'
+                                                ? 'Scanned Card & Receipt Photos'
+                                                : m.proofLabel,
+                                          }
+                                        : m
                                     )
                                   : prev
-                              )
-                            }
+                              );
+                            }}
                             className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                           >
                             <option value="crypto">Crypto</option>
@@ -2063,6 +2098,14 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         </div>
                       </div>
 
+                      {isGiftCard && (
+                        <p className="mt-2.5 rounded-lg border border-[#0084FF]/25 bg-[#0084FF]/5 px-3 py-2 text-[11px] leading-relaxed text-[#1C1E21] dark:text-[#D5D9DF]">
+                          Client UI uses the built-in <strong>Apple Gift Card, Razer Gold &amp; Steam</strong> scanner
+                          (card front, scratched back &amp; purchase receipt ≤ 12 hours). Manual code entry and the
+                          instructions box below are not shown to users.
+                        </p>
+                      )}
+
                       <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
                         <input
                           type="text"
@@ -2074,12 +2117,17 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                 : prev
                             )
                           }
-                          placeholder="Network / accepted brands (e.g., TRC20 or Apple/Amazon)"
+                          placeholder={
+                            isGiftCard
+                              ? 'Shown subtitle (e.g., Apple · Razer Gold · Steam)'
+                              : 'Network / region (e.g., TRC20 or Visa · Mastercard)'
+                          }
                           className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                         />
                         <input
                           type="text"
-                          value={method.proofLabel}
+                          disabled={isGiftCard}
+                          value={isGiftCard ? 'Scanned Card & Receipt Photos' : method.proofLabel}
                           onChange={(e) =>
                             setMethodsDraft((prev) =>
                               prev
@@ -2087,8 +2135,8 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                                 : prev
                             )
                           }
-                          placeholder="Proof input label (e.g., Gift Card Code)"
-                          className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                          placeholder="Proof input label (e.g., Transaction Hash / Reference)"
+                          className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs disabled:opacity-60 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                         />
                       </div>
                       <textarea
@@ -2101,39 +2149,59 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                               : prev
                           )
                         }
-                        placeholder="Wallet address, accepted gift card brands, or transfer instructions..."
+                        placeholder={
+                          isGiftCard
+                            ? 'Internal notes (client displays built-in Apple / Razer Gold / Steam rules & scanner)'
+                            : 'Wallet address, bank details, or payment instructions shown to users...'
+                        }
                         className="mt-2.5 w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] p-2.5 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                       />
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                          <span className="font-semibold text-[#65676B] dark:text-[#A0A6AE]">Regions:</span>
-                          {REGION_OPTIONS.map((reg) => {
-                            const currentRegions =
-                              method.allowedRegions ?? ['us', 'asia', 'russia', 'europe', 'africa', 'other'];
-                            const checked = currentRegions.includes(reg.id);
-                            return (
-                              <label key={reg.id} className="inline-flex cursor-pointer items-center gap-1">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) => {
-                                    const nextRegions = e.target.checked
-                                      ? Array.from(new Set([...currentRegions, reg.id]))
-                                      : currentRegions.filter((r) => r !== reg.id);
-                                    setMethodsDraft((prev) =>
-                                      prev
-                                        ? prev.map((m, i) =>
-                                            i === idx ? { ...m, allowedRegions: nextRegions } : m
-                                          )
-                                        : prev
-                                    );
-                                  }}
-                                  className="h-3.5 w-3.5 accent-[#0084FF]"
-                                />
-                                <span className="text-[#1C1E21] dark:text-[#E5E7EB]">{reg.label}</span>
-                              </label>
-                            );
-                          })}
+                          {isGiftCard ? (
+                            <span className="font-medium text-[#0084FF]">
+                              USA always shows Gift Cards only · Also selectable in Europe, Africa &amp; Other
+                            </span>
+                          ) : isCard ? (
+                            <span className="font-medium text-[#0084FF]">
+                              Routing override: shown only in Asia &amp; Russia (hidden in other regions)
+                            </span>
+                          ) : (
+                            <>
+                              <span className="font-semibold text-[#65676B] dark:text-[#A0A6AE]">
+                                Regions:
+                              </span>
+                              {REGION_OPTIONS.filter(
+                                (reg) => reg.id === 'europe' || reg.id === 'africa' || reg.id === 'other'
+                              ).map((reg) => {
+                                const currentRegions =
+                                  method.allowedRegions ?? ['us', 'asia', 'russia', 'europe', 'africa', 'other'];
+                                const checked = currentRegions.includes(reg.id);
+                                return (
+                                  <label key={reg.id} className="inline-flex cursor-pointer items-center gap-1">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        const nextRegions = e.target.checked
+                                          ? Array.from(new Set([...currentRegions, reg.id]))
+                                          : currentRegions.filter((r) => r !== reg.id);
+                                        setMethodsDraft((prev) =>
+                                          prev
+                                            ? prev.map((m, i) =>
+                                                i === idx ? { ...m, allowedRegions: nextRegions } : m
+                                              )
+                                            : prev
+                                        );
+                                      }}
+                                      className="h-3.5 w-3.5 accent-[#0084FF]"
+                                    />
+                                    <span className="text-[#1C1E21] dark:text-[#E5E7EB]">{reg.label}</span>
+                                  </label>
+                                );
+                              })}
+                            </>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -2144,7 +2212,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                         </button>
                       </div>
                     </div>
-                  ))}
+                  );})}
                 </div>
 
                 {/* Add New Payment Method Form */}
@@ -2158,7 +2226,11 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       type="text"
                       value={newMethod.label}
                       onChange={(e) => setNewMethod({ ...newMethod, label: e.target.value })}
-                      placeholder="Name (Ethereum, Steam Card, Mobile Wallet)"
+                      placeholder={
+                        newMethod.type === 'gift_card'
+                          ? 'Name (e.g., Gift Cards)'
+                          : 'Name (e.g., Ethereum, Bank Wire, Mobile Wallet)'
+                      }
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
                     <select
@@ -2170,17 +2242,21 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     >
                       <option value="crypto">Crypto</option>
-                      <option value="gift_card">Gift Card</option>
+                      <option value="gift_card">Gift Card (Scanner)</option>
                       <option value="bank_transfer">Bank Transfer</option>
                       <option value="mobile_money">Mobile Money</option>
-                      <option value="card">Card / Link</option>
+                      <option value="card">Card / Link (Asia &amp; Russia)</option>
                       <option value="custom">Custom</option>
                     </select>
                     <input
                       type="text"
                       value={newMethod.networkOrRegion}
                       onChange={(e) => setNewMethod({ ...newMethod, networkOrRegion: e.target.value })}
-                      placeholder="Network / Region"
+                      placeholder={
+                        newMethod.type === 'gift_card'
+                          ? 'Apple · Razer Gold · Steam'
+                          : 'Network / Region'
+                      }
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
                   </div>
@@ -2189,7 +2265,11 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       type="text"
                       value={newMethod.instructions}
                       onChange={(e) => setNewMethod({ ...newMethod, instructions: e.target.value })}
-                      placeholder="Wallet address or payment instructions"
+                      placeholder={
+                        newMethod.type === 'gift_card'
+                          ? 'Optional internal note (uses built-in scanner UI)'
+                          : 'Wallet address or payment instructions'
+                      }
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs md:col-span-2 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
                     <button
@@ -2321,7 +2401,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                             { key: 'allowVoiceCalls' as const, label: 'Allow voice calls' },
                             { key: 'allowVideoCalls' as const, label: 'Allow video calls' },
                             { key: 'allowCustomThemes' as const, label: 'Allow custom themes' },
-                            { key: 'allowReactions' as const, label: 'Allow emoji reactions' },
+                            { key: 'allowReactions' as const, label: 'Allow emoji reactions (enforced live)' },
                           ].map((feat) => (
                             <label key={feat.key} className="flex cursor-pointer items-center justify-between">
                               <span className="text-[#1C1E21] dark:text-[#E5E7EB]">{feat.label}</span>
@@ -2859,7 +2939,9 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                 </h2>
                 <div className="mt-4 space-y-4 text-xs">
                   <label className="block">
-                    <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">Welcome message</span>
+                    <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">
+                      Welcome message (saved only — not currently displayed in the client UI)
+                    </span>
                     <input
                       type="text"
                       value={settingsDraft.welcomeNotice}
@@ -2916,8 +2998,36 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       </h2>
                       <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
                         Active admin sessions: {snapshot.activeAdminSessions ?? 1} · Auth mode:{' '}
-                        {snapshot.authMode ?? 'claimed'}
+                        {snapshot.authMode ?? 'claimed'} (in-memory)
                       </p>
+                      <div className="mt-2.5 grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-3">
+                        <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                          <p className="text-[#65676B] dark:text-[#A0A6AE]">User sessions</p>
+                          <p className="mt-0.5 font-semibold text-[#1C1E21] dark:text-white">
+                            HttpOnly cookie · {snapshot.userSessionIdleMinutes ?? 20}m idle logout
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                          <p className="text-[#65676B] dark:text-[#A0A6AE]">Voice / Video TURN relay</p>
+                          <p
+                            className={`mt-0.5 font-semibold ${
+                              snapshot.turnConfigured ? 'text-[#16A34A]' : 'text-[#D97706]'
+                            }`}
+                          >
+                            {snapshot.turnMode === 'metered_api'
+                              ? 'Metered TURN API configured'
+                              : snapshot.turnMode === 'static_turn'
+                              ? 'Static TURN configured'
+                              : 'STUN fallback only'}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                          <p className="text-[#65676B] dark:text-[#A0A6AE]">Client privacy</p>
+                          <p className="mt-0.5 font-semibold text-[#1C1E21] dark:text-white">
+                            Numbers inside Contact Info · Live typing
+                          </p>
+                        </div>
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
