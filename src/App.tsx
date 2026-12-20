@@ -120,6 +120,7 @@ function AdminPortal({
   onConfigChanged: () => void;
 }) {
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   async function handleSignOut() {
     if (adminToken) {
@@ -128,6 +129,7 @@ function AdminPortal({
         headers: { Authorization: `Bearer ${adminToken}` },
       }).catch(() => {});
     }
+    setConfirmSignOut(false);
     setAdminToken(null);
   }
 
@@ -158,7 +160,7 @@ function AdminPortal({
         {adminToken ? (
           <AdminConsole
             token={adminToken}
-            onSignOut={handleSignOut}
+            onSignOut={() => setConfirmSignOut(true)}
             onBackToChat={onExit}
             onConfigChanged={onConfigChanged}
           />
@@ -166,6 +168,50 @@ function AdminPortal({
           <AdminAuth onAuthenticated={setAdminToken} onBack={onExit} />
         )}
       </div>
+
+      {confirmSignOut && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-logout-confirm-title"
+          onClick={() => setConfirmSignOut(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#E2E6EC] bg-white p-5 shadow-xl dark:border-[#242C3A] dark:bg-[#111620]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[#FEE2E2] text-[#DC2626] dark:bg-[#2B171A] dark:text-[#F87171]">
+              <LogOut className="h-5 w-5" />
+            </div>
+            <h2
+              id="admin-logout-confirm-title"
+              className="font-display text-base font-bold text-[#0F172A] dark:text-white"
+            >
+              Sign out of Admin Control?
+            </h2>
+            <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
+              You will need your admin password to sign back in.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSignOut(false)}
+                className="min-h-[40px] rounded-xl border border-[#D8DEE8] bg-white px-4 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2430]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="min-h-[40px] rounded-xl bg-[#DC2626] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#B91C1C]"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -546,7 +592,6 @@ export default function App() {
           onToggleDark={() => setDark((d) => !d)}
           onConfigUpdate={setConfig}
           onOpenAccount={() => setAccountOpen(true)}
-          onSignOut={requestSignOut}
           onOpenChat={handleOpenChat}
           onCloseChat={handleCloseChat}
           onPlanChange={setCurrentPlanId}

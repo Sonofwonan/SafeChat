@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Lock,
-  LogOut,
   MessageSquarePlus,
   Moon,
   Search,
@@ -49,7 +48,6 @@ interface WhatsAppShellProps {
   onToggleDark: () => void;
   onConfigUpdate: (config: PublicAppConfig) => void;
   onOpenAccount: () => void;
-  onSignOut: () => void;
   onOpenChat: (params: {
     roomId: string;
     peerName: string;
@@ -81,14 +79,13 @@ export function WhatsAppShell({
   onToggleDark,
   onConfigUpdate,
   onOpenAccount,
-  onSignOut,
   onOpenChat,
   onCloseChat,
   onPlanChange,
   onRequestUpgrade,
 }: WhatsAppShellProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [listFilter, setListFilter] = useState<'all' | 'direct' | 'group'>('all');
+  const [listFilter, setListFilter] = useState<'all' | 'group'>('all');
   const [drawerMode, setDrawerMode] = useState<'none' | 'direct' | 'group'>(
     initialTargetNumber ? 'direct' : 'none'
   );
@@ -343,8 +340,8 @@ export function WhatsAppShell({
                 setDrawerMode((m) => (m === 'direct' ? 'none' : 'direct'));
                 setError(null);
               }}
-              aria-label="New 1-on-1 chat"
-              title="New 1-on-1 chat"
+              aria-label="New chat"
+              title="New chat"
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
                 drawerMode === 'direct'
                   ? 'bg-[#0084FF]/15 text-[#0084FF]'
@@ -377,15 +374,6 @@ export function WhatsAppShell({
               className="flex h-10 w-10 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
             >
               {dark ? <Sun className="h-4.5 w-4.5" /> : <Moon className="h-4.5 w-4.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={onSignOut}
-              aria-label="Sign out"
-              title="Sign out"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#FEE2E2] hover:text-[#DC2626] dark:text-[#94A3B8] dark:hover:bg-[#2B171A] dark:hover:text-[#F87171]"
-            >
-              <LogOut className="h-4.5 w-4.5" />
             </button>
           </div>
         </header>
@@ -424,7 +412,6 @@ export function WhatsAppShell({
           <div className="flex items-center gap-1.5">
             {([
               { id: 'all', label: 'All' },
-              { id: 'direct', label: '1-on-1' },
               { id: 'group', label: 'Groups' },
             ] as const).map((tab) => (
               <button
@@ -480,22 +467,6 @@ export function WhatsAppShell({
         {/* Toggleable Create Group drawer */}
         {drawerMode === 'group' && (
           <div className="shrink-0 border-b border-[#E2E6EC] bg-[#F8FAFC] px-3.5 py-3 dark:border-[#1E2430] dark:bg-[#111620]">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
-                Create invite-link group
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerMode('none');
-                  setError(null);
-                }}
-                aria-label="Close create group"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
             <form onSubmit={handleCreateGroup} className="space-y-2">
               <input
                 type="text"
@@ -544,9 +515,6 @@ export function WhatsAppShell({
                 <>
                   <p className="font-display text-sm font-semibold text-[#0F172A] dark:text-white">
                     No conversations yet
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                    Start a 1-on-1 chat using a SafeChat number or create an invite-link group.
                   </p>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button

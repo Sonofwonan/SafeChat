@@ -481,6 +481,8 @@ app.get('/api/geo', async (req: Request, res: Response) => {
 
 // Middleware to authenticate a signed-in SafeChat user via Bearer header or HttpOnly session cookie
 function requireUser(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Cookie, Origin');
   const { token, viaCookie } = getSessionTokenFromReq(req);
   if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
     if (!isTrustedCookieMutation(req)) {
@@ -539,6 +541,7 @@ app.post('/api/account/register', (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
+  res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token);
   res.status(201).json({
     profile: result.profile,
@@ -561,6 +564,7 @@ app.post('/api/account/login', (req: Request, res: Response) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token);
   res.json({
     profile: result.profile,
@@ -573,6 +577,7 @@ app.post('/api/account/login', (req: Request, res: Response) => {
 
 // Sign out and revoke session token + clear HttpOnly cookie
 app.post('/api/account/logout', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const { token, viaCookie } = getSessionTokenFromReq(req);
   if (viaCookie && !isTrustedCookieMutation(req)) {
     res.status(403).json({ error: 'Cross-site request blocked.' });
