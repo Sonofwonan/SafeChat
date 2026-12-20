@@ -66,8 +66,8 @@ type AdminTab =
   | 'audit';
 
 interface AdminConsoleProps {
-  token: string;
   onSignOut: () => void;
+  onSessionExpired: () => void;
   onBackToChat: () => void;
   onConfigChanged?: () => void;
 }
@@ -91,11 +91,13 @@ const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboa
   { id: 'audit', label: 'Audit & System', icon: ScrollText },
 ];
 
-export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }: AdminConsoleProps) {
+export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConfigChanged }: AdminConsoleProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [snapshot, setSnapshot] = useState<AdminSnapshot | null>(null);
   const [wsLive, setWsLive] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+  const adminWsRef = useRef<WebSocket | null>(null);
 
   // Live Monitor state
   const [roomSearch, setRoomSearch] = useState('');
@@ -161,6 +163,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
 
   const selectedRoomRef = useRef<string | null>(null);
   selectedRoomRef.current = selectedRoomId;
+  const refreshSnapshotRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
 
   function showToast(text: string, tone: 'success' | 'error' = 'success') {
     setToast({ text, tone });
@@ -170,14 +173,15 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
   async function adminFetch(path: string, init?: RequestInit) {
     const res = await fetch(path, {
       ...init,
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        'X-Requested-With': 'SafeChat',
         ...(init?.headers ?? {}),
       },
     });
     if (res.status === 401) {
-      onSignOut();
+      onSessionExpired();
       throw new Error('Admin session expired.');
     }
     const data = await res.json().catch(() => ({}));
@@ -185,19 +189,29 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     return data;
   }
 
-  function hydrateDrafts(next: AdminSnapshot) {
-    setRateDraft((prev) => prev ?? { ...next.rateLimits, blockedWords: [...next.rateLimits.blockedWords] });
-    setBlockedWordsInput((prev) => prev || next.rateLimits.blockedWords.join(', '));
-    setSettingsDraft((prev) => prev ?? { ...next.settings });
-    setPlansDraft((prev) => prev ?? {
-      free: { ...next.plans.free, termPrices: { ...next.plans.free.termPrices } },
-      pro: { ...next.plans.pro, termPrices: { ...next.plans.pro.termPrices } },
-      business: { ...next.plans.business, termPrices: { ...next.plans.business.termPrices } },
-    });
-    setMethodsDraft((prev) => prev ?? next.paymentMethods.map((pm) => ({ ...pm })));
+  function hydrateDrafts(next: AdminSnapshot, force = false) {
+    setRateDraft((prev) =>
+      force || !prev ? { ...next.rateLimits, blockedWords: [...next.rateLimits.blockedWords] } : prev
+    );
+    setBlockedWordsInput((prev) =>
+      force || !prev ? next.rateLimits.blockedWords.join(', ') : prev
+    );
+    setSettingsDraft((prev) => (force || !prev ? { ...next.settings } : prev));
+    setPlansDraft((prev) =>
+      force || !prev
+        ? {
+            free: { ...next.plans.free, termPrices: { ...next.plans.free.termPrices } },
+            pro: { ...next.plans.pro, termPrices: { ...next.plans.pro.termPrices } },
+            business: { ...next.plans.business, termPrices: { ...next.plans.business.termPrices } },
+          }
+        : prev
+    );
+    setMethodsDraft((prev) =>
+      force || !prev ? next.paymentMethods.map((pm) => ({ ...pm })) : prev
+    );
   }
 
-  // Initial fetch + live Admin WebSocket stream (authenticates via first message, never URL query)
+  // Initial fetch + live Admin WebSocket stream (authenticates via HttpOnly cookie automatically)
   useEffect(() => {
     let closed = false;
     let ws: WebSocket | null = null;
@@ -217,9 +231,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     function connectWs() {
       if (closed) return;
       ws = new WebSocket(getWsUrl('/ws-admin'));
-      ws.onopen = () => {
-        ws?.send(JSON.stringify({ type: 'admin:auth', token }));
-      };
+      adminWsRef.current = ws;
       ws.onmessage = (event) => {
         let data: Record<string, unknown>;
         try {
@@ -232,6 +244,18 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
           const snap = data.snapshot as AdminSnapshot;
           setSnapshot(snap);
           hydrateDrafts(snap);
+          if (data.type === 'admin:authed' && selectedRoomRef.current) {
+            const roomIdToLoad = selectedRoomRef.current;
+            adminFetch(`/api/admin/conversations/${encodeURIComponent(roomIdToLoad)}/messages`)
+              .then((d) => {
+                if (closed || selectedRoomRef.current !== roomIdToLoad) return;
+                const convo = (d.conversation ?? d.room) as RoomPublicState;
+                setInspectedRoom(convo);
+                setGroupTitleDraft(convo.title || '');
+                setGroupDescDraft(convo.description || '');
+              })
+              .catch(() => {});
+          }
         } else if (data.type === 'admin:room_message' && data.message) {
           const msg = data.message as ChatMessage;
           if (selectedRoomRef.current === msg.roomId) {
@@ -250,6 +274,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
       };
       ws.onclose = () => {
         setWsLive(false);
+        if (adminWsRef.current === ws) adminWsRef.current = null;
         if (!closed) {
           timer = setTimeout(connectWs, 2500);
         }
@@ -262,8 +287,9 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
       closed = true;
       if (timer) clearTimeout(timer);
       ws?.close();
+      adminWsRef.current = null;
     };
-  }, [token]);
+  }, []);
 
   // Load selected conversation transcript whenever selection changes
   useEffect(() => {
@@ -289,25 +315,59 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
     };
   }, [selectedRoomId, snapshot?.rooms.length]);
 
-  async function refreshSnapshot() {
+  async function refreshSnapshot(manual = false) {
+    if (manual) setRefreshing(true);
     try {
       const snap: AdminSnapshot = await adminFetch('/api/admin/snapshot');
       setSnapshot(snap);
+      hydrateDrafts(snap, manual);
       onConfigChanged?.();
-      if (selectedRoomId) {
-        adminFetch(`/api/admin/conversations/${encodeURIComponent(selectedRoomId)}/messages`)
-          .then((d) => {
-            const convo = (d.conversation ?? d.room) as RoomPublicState;
-            setInspectedRoom(convo);
-            setGroupTitleDraft(convo.title || '');
-            setGroupDescDraft(convo.description || '');
-          })
-          .catch(() => setInspectedRoom(null));
+      if (adminWsRef.current && adminWsRef.current.readyState === WebSocket.OPEN) {
+        adminWsRef.current.send(JSON.stringify({ type: 'admin:request_snapshot' }));
       }
-    } catch {
-      // handled
+      const roomIdToLoad = selectedRoomRef.current;
+      if (roomIdToLoad) {
+        const d = await adminFetch(`/api/admin/conversations/${encodeURIComponent(roomIdToLoad)}/messages`).catch(
+          () => null
+        );
+        if (d) {
+          const convo = (d.conversation ?? d.room) as RoomPublicState;
+          setInspectedRoom(convo);
+          setGroupTitleDraft(convo.title || '');
+          setGroupDescDraft(convo.description || '');
+        } else {
+          setInspectedRoom(null);
+        }
+      } else if (snap.rooms.length > 0) {
+        setSelectedRoomId(snap.rooms[0].id);
+      }
+      if (manual) showToast('Dashboard refreshed.');
+    } catch (err) {
+      if (manual) {
+        showToast(err instanceof Error ? err.message : 'Failed to refresh dashboard.', 'error');
+      }
+    } finally {
+      if (manual) setRefreshing(false);
     }
   }
+  refreshSnapshotRef.current = refreshSnapshot;
+
+  // Keep admin dashboard automatically fresh like the client panel (without resetting unsaved drafts)
+  useEffect(() => {
+    const silentRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSnapshotRef.current(false);
+      }
+    };
+    const intervalId = window.setInterval(silentRefresh, 10_000);
+    window.addEventListener('focus', silentRefresh);
+    document.addEventListener('visibilitychange', silentRefresh);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', silentRefresh);
+      document.removeEventListener('visibilitychange', silentRefresh);
+    };
+  }, []);
 
   // --- Action Handlers ---
   async function updateSettingsPatch(patch: Partial<GlobalSettings>, label: string) {
@@ -993,11 +1053,12 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={refreshSnapshot}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-3 text-xs font-medium text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white dark:hover:bg-[#23272F]"
+              disabled={refreshing}
+              onClick={() => void refreshSnapshot(true)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-3 text-xs font-medium text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] disabled:opacity-60 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white dark:hover:bg-[#23272F]"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Refresh</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
             </button>
             <button
               type="button"
@@ -2998,7 +3059,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                       </h2>
                       <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
                         Active admin sessions: {snapshot.activeAdminSessions ?? 1} · Auth mode:{' '}
-                        {snapshot.authMode ?? 'claimed'} (in-memory)
+                        {snapshot.authMode ?? 'claimed'} (HttpOnly cookie · 12h sliding)
                       </p>
                       <div className="mt-2.5 grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-3">
                         <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">

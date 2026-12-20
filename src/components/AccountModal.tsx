@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Copy, Eye, EyeOff, KeyRound, LogOut, Save, Trash2, X } from 'lucide-react';
+import { Bell, Camera, Check, Copy, Eye, EyeOff, KeyRound, LogOut, Save, Trash2, X } from 'lucide-react';
 import type { UserProfile } from '../../shared/types';
 import { COUNTRY_OPTIONS, formatSafeNumber } from '../../shared/types';
 import { compressAvatarFile } from '../lib/ws';
+import {
+  disableBackgroundCallAlerts,
+  enableBackgroundCallAlerts,
+  getNotificationPermission,
+  hasActivePushSubscription,
+} from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
 
 interface AccountModalProps {
@@ -42,6 +48,11 @@ export function AccountModal({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [alertPerm, setAlertPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission()
+  );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [alertBusy, setAlertBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -58,6 +69,8 @@ export function AccountModal({
       setError(null);
       setSuccess(null);
       setTab('profile');
+      setAlertPerm(getNotificationPermission());
+      void hasActivePushSubscription().then(setPushSubscribed);
     }
   }, [open, profile]);
 
@@ -396,6 +409,53 @@ export function AccountModal({
                   placeholder="Hey there! I am using SafeChat."
                   className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#0B0E14]">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Bell className="h-4 w-4 shrink-0 text-[#0084FF]" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                      Background call alerts
+                    </p>
+                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      {alertPerm === 'unsupported'
+                        ? 'Not supported in this browser.'
+                        : alertPerm === 'denied'
+                        ? 'Blocked in your browser settings.'
+                        : alertPerm === 'granted' && pushSubscribed
+                        ? 'On — calls reach you on other tabs or when closed.'
+                        : alertPerm === 'granted'
+                        ? 'Browser alerts on — tap to sync background push.'
+                        : 'Off — turn on to get calls from other tabs.'}
+                    </p>
+                  </div>
+                </div>
+                {alertPerm !== 'unsupported' && alertPerm !== 'denied' && (
+                  <button
+                    type="button"
+                    disabled={alertBusy}
+                    onClick={async () => {
+                      setAlertBusy(true);
+                      if (alertPerm === 'granted' && pushSubscribed) {
+                        await disableBackgroundCallAlerts(sessionToken);
+                        setPushSubscribed(false);
+                      } else {
+                        const res = await enableBackgroundCallAlerts(sessionToken);
+                        setAlertPerm(res === 'granted' || res === 'denied' ? res : getNotificationPermission());
+                        setPushSubscribed(await hasActivePushSubscription());
+                      }
+                      setAlertBusy(false);
+                    }}
+                    className={`min-h-[34px] shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                      alertPerm === 'granted' && pushSubscribed
+                        ? 'border border-[#D8DEE8] bg-white text-[#475569] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-[#CBD5E1]'
+                        : 'bg-[#0084FF] text-white hover:bg-[#0073E0]'
+                    }`}
+                  >
+                    {alertBusy ? '...' : alertPerm === 'granted' && pushSubscribed ? 'Turn off' : 'Turn on'}
+                  </button>
+                )}
               </div>
 
               {error && (

@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { generateVAPIDKeys, sendNotification, setVapidDetails } from 'web-push';
 import type { Request, Response, NextFunction } from 'express';
 import type {
   BillingDurationMonths,
@@ -67,6 +68,8 @@ function parseAllowedRegions(raw: unknown): GeoRegionGroup[] | undefined {
 
 const SESSION_COOKIE_NAME = 'safechat_session';
 const SESSION_MAX_AGE_SECONDS = 20 * 60; // 20 minutes inactivity timeout
+const ADMIN_COOKIE_NAME = 'safechat_admin_session';
+const ADMIN_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60; // 12 hours sliding session
 
 function getBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
@@ -107,6 +110,20 @@ function clearSessionCookie(res: Response): void {
   );
 }
 
+function setAdminSessionCookie(res: Response, token: string): void {
+  res.append(
+    'Set-Cookie',
+    `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${ADMIN_SESSION_MAX_AGE_SECONDS}`
+  );
+}
+
+function clearAdminSessionCookie(res: Response): void {
+  res.append(
+    'Set-Cookie',
+    `${ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+  );
+}
+
 function getExpectedHost(headers: http.IncomingHttpHeaders): string {
   const raw = String(headers['x-forwarded-host'] ?? headers.host ?? '').split(',')[0].trim().toLowerCase();
   return raw;
@@ -144,6 +161,14 @@ function getSessionTokenFromReq(req: Request): { token: string | null; viaCookie
   const bearer = getBearerToken(req);
   if (bearer) return { token: bearer, viaCookie: false };
   const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) return { token: cookieToken, viaCookie: true };
+  return { token: null, viaCookie: false };
+}
+
+function getAdminTokenFromReq(req: Request): { token: string | null; viaCookie: boolean } {
+  const bearer = getBearerToken(req);
+  if (bearer) return { token: bearer, viaCookie: false };
+  const cookieToken = parseCookieValue(req.headers.cookie, ADMIN_COOKIE_NAME);
   if (cookieToken) return { token: cookieToken, viaCookie: true };
   return { token: null, viaCookie: false };
 }
@@ -206,12 +231,29 @@ let cachedMeteredIce: { servers: Array<{ urls: string | string[]; username?: str
 
 function getDirectPeerUserId(roomId: string, senderUserId: string): string | null {
   const pair = getDirectNumbersFromId(roomId);
-  if (!pair) return null;
-  const uidA = store.userIdBySafeNumber.get(pair[0]) ?? null;
-  const uidB = store.userIdBySafeNumber.get(pair[1]) ?? null;
-  if (uidA && uidA !== senderUserId) return uidA;
-  if (uidB && uidB !== senderUserId) return uidB;
+  if (pair) {
+    const uidA = store.userIdBySafeNumber.get(pair[0]) ?? null;
+    const uidB = store.userIdBySafeNumber.get(pair[1]) ?? null;
+    if (uidA && uidA !== senderUserId) return uidA;
+    if (uidB && uidB !== senderUserId) return uidB;
+  }
+  const room = store.rooms.get(roomId);
+  if (room && room.kind !== 'group') {
+    for (const memberId of room.members.keys()) {
+      if (memberId !== senderUserId) return memberId;
+    }
+  }
   return null;
+}
+
+function getOpenInboxCount(userId: string): number {
+  const sockets = inboxSockets.get(userId);
+  if (!sockets || sockets.size === 0) return 0;
+  let open = 0;
+  for (const sock of sockets) {
+    if (sock.readyState === WebSocket.OPEN) open += 1;
+  }
+  return open;
 }
 
 function sendInboxEvent(userId: string, payload: Record<string, unknown>): number {
@@ -228,6 +270,86 @@ function sendInboxEvent(userId: string, payload: Record<string, unknown>): numbe
   return sent;
 }
 
+let activeVapidPublicKey = '';
+
+function initWebPush(): void {
+  const envPub = (process.env.VAPID_PUBLIC_KEY ?? '').trim();
+  const envPriv = (process.env.VAPID_PRIVATE_KEY ?? '').trim();
+  const subjectRaw = (process.env.VAPID_SUBJECT ?? '').trim();
+  const subject = subjectRaw && (subjectRaw.startsWith('mailto:') || subjectRaw.startsWith('https://'))
+    ? subjectRaw
+    : 'mailto:alerts@safechat.app';
+
+  let keys: { publicKey: string; privateKey: string } | null = null;
+  if (envPub && envPriv) {
+    keys = { publicKey: envPub, privateKey: envPriv };
+  } else {
+    const stored = store.getStoredVapidKeys();
+    if (stored) {
+      keys = stored;
+    } else {
+      const generated = generateVAPIDKeys();
+      store.setStoredVapidKeys(generated);
+      keys = generated;
+    }
+  }
+
+  try {
+    setVapidDetails(subject, keys.publicKey, keys.privateKey);
+    activeVapidPublicKey = keys.publicKey;
+  } catch (err) {
+    console.warn('[SafeChat] Failed to initialize Web Push VAPID keys:', err instanceof Error ? err.message : 'invalid keys');
+    activeVapidPublicKey = '';
+  }
+}
+
+function isSafePushEndpoint(raw: string): boolean {
+  if (!raw || raw.length > 2048) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (net.isIP(host) !== 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendPushToUser(userId: string, payload: Record<string, unknown>): void {
+  if (!activeVapidPublicKey) return;
+  const subs = store.getPushSubscriptions(userId);
+  if (subs.length === 0) return;
+  const encoded = JSON.stringify(payload);
+  for (const sub of subs) {
+    if (!isSafePushEndpoint(sub.endpoint)) {
+      store.removePushSubscription(userId, sub.endpoint);
+      continue;
+    }
+    sendNotification(
+      {
+        endpoint: sub.endpoint,
+        keys: sub.keys,
+      },
+      encoded,
+      {
+        TTL: 60,
+        urgency: payload.type === 'incoming_call' ? 'high' : 'normal',
+      }
+    )
+      .catch((err: unknown) => {
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          store.removePushSubscription(userId, sub.endpoint);
+        }
+      });
+  }
+}
+
 function clearPendingCall(roomId: string, notifyPeer = true): PendingCallOffer | null {
   const existing = pendingCalls.get(roomId);
   if (!existing) return null;
@@ -240,6 +362,10 @@ function clearPendingCall(roomId: string, notifyPeer = true): PendingCallOffer |
         type: 'call:incoming_clear',
         roomId,
         fromUserId: existing.fromUserId,
+      });
+      sendPushToUser(peerUserId, {
+        type: 'call_clear',
+        roomId,
       });
     }
   }
@@ -912,6 +1038,103 @@ app.get('/api/calls/ice-servers', requireUser, async (req: Request, res: Respons
   res.json({ iceServers: DEFAULT_STUN_SERVERS, turnConfigured: false });
 });
 
+// Serve Service Worker with no-cache so browsers pick up call alert updates promptly
+app.get('/sw.js', (_req: Request, res: Response) => {
+  const distPath = path.resolve(__dirname, 'dist', 'sw.js');
+  const publicPath = path.resolve(__dirname, 'public', 'sw.js');
+  const filePath = IS_PROD && fs.existsSync(distPath) ? distPath : publicPath;
+  if (!fs.existsSync(filePath)) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(filePath);
+});
+
+// Public VAPID key for registering Web Push call alerts (private key never leaves server)
+app.get('/api/push/public-key', requireUser, (_req: Request, res: Response) => {
+  if (!activeVapidPublicKey) {
+    res.status(503).json({ error: 'Background push alerts are not configured.' });
+    return;
+  }
+  res.json({ publicKey: activeVapidPublicKey });
+});
+
+// Register or refresh a browser Web Push subscription for the signed-in user
+app.post('/api/push/subscribe', requireUser, (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 40)) {
+    res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+    return;
+  }
+  const user = res.locals.user as { userId: string };
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  const p256dh = typeof req.body?.keys?.p256dh === 'string' ? req.body.keys.p256dh.trim() : '';
+  const auth = typeof req.body?.keys?.auth === 'string' ? req.body.keys.auth.trim() : '';
+  const base64UrlRe = /^[A-Za-z0-9_-]+={0,2}$/;
+
+  if (
+    !isSafePushEndpoint(endpoint) ||
+    !base64UrlRe.test(p256dh) ||
+    p256dh.length < 16 ||
+    p256dh.length > 200 ||
+    !base64UrlRe.test(auth) ||
+    auth.length < 8 ||
+    auth.length > 100
+  ) {
+    res.status(400).json({ error: 'Invalid push subscription.' });
+    return;
+  }
+
+  store.savePushSubscription(user.userId, { endpoint, keys: { p256dh, auth } });
+  res.json({ ok: true });
+});
+
+// Remove a browser Web Push subscription for the signed-in user
+app.post('/api/push/unsubscribe', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  if (endpoint) {
+    store.removePushSubscription(user.userId, endpoint);
+  }
+  res.json({ ok: true });
+});
+
+// Allow declining an incoming call directly from an OS / Service Worker notification action
+app.post('/api/calls/decline', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const roomId = normalizeConversationId(req.body?.roomId);
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid call room.' });
+    return;
+  }
+  const pending = pendingCalls.get(roomId);
+  if (!pending) {
+    res.json({ ok: true });
+    return;
+  }
+  const peerUserId = getDirectPeerUserId(roomId, pending.fromUserId);
+  if (peerUserId !== user.userId) {
+    res.status(403).json({ error: 'Not authorized to decline this call.' });
+    return;
+  }
+  clearPendingCall(roomId, true);
+  const rSet = roomSockets.get(roomId);
+  if (rSet) {
+    for (const sock of rSet) {
+      if (sock.userId === pending.fromUserId && sock.ws.readyState === WebSocket.OPEN) {
+        safeSend(sock.ws, {
+          type: 'call:reject',
+          fromUserId: user.userId,
+          reason: 'Declined',
+        });
+      }
+    }
+  }
+  res.json({ ok: true });
+});
+
 // Start or reopen a deterministic 1 on 1 chat between two SafeChat numbers (authenticated)
 app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
   if (!checkIpLimit(req, 40)) {
@@ -1268,6 +1491,17 @@ app.get('/api/admin/auth/status', (_req: Request, res: Response) => {
   res.json(store.getAuthStatus());
 });
 
+app.get('/api/admin/auth/me', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { token, viaCookie } = getAdminTokenFromReq(req);
+  if (!token || !store.isValidAdminToken(token, false)) {
+    if (viaCookie) clearAdminSessionCookie(res);
+    res.json({ authenticated: false, mode: store.getAuthStatus().mode });
+    return;
+  }
+  res.json({ authenticated: true, mode: store.getAuthStatus().mode });
+});
+
 app.post('/api/admin/auth/claim', (req: Request, res: Response) => {
   if (!checkIpLimit(req, 10)) {
     res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
@@ -1279,7 +1513,8 @@ app.post('/api/admin/auth/claim', (req: Request, res: Response) => {
     res.status(400).json({ error: result.error });
     return;
   }
-  res.json({ token: result.token });
+  setAdminSessionCookie(res, result.token);
+  res.json({ ok: true, mode: store.getAuthStatus().mode });
 });
 
 app.post('/api/admin/auth/login', (req: Request, res: Response) => {
@@ -1293,20 +1528,34 @@ app.post('/api/admin/auth/login', (req: Request, res: Response) => {
     res.status(401).json({ error: result.error });
     return;
   }
-  res.json({ token: result.token });
+  setAdminSessionCookie(res, result.token);
+  res.json({ ok: true, mode: store.getAuthStatus().mode });
 });
 
 app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
-  const token = getBearerToken(req);
+  const { token, viaCookie } = getAdminTokenFromReq(req);
+  if (viaCookie && !isTrustedCookieMutation(req)) {
+    res.status(403).json({ error: 'Blocked cross-origin request.' });
+    return;
+  }
   if (token) store.revokeAdminToken(token);
+  clearAdminSessionCookie(res);
   res.json({ ok: true });
 });
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  const token = getBearerToken(req);
-  if (!store.isValidAdminToken(token)) {
+  const { token, viaCookie } = getAdminTokenFromReq(req);
+  if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && !isTrustedCookieMutation(req)) {
+    res.status(403).json({ error: 'Blocked cross-origin request.' });
+    return;
+  }
+  if (!token || !store.isValidAdminToken(token, true)) {
+    if (viaCookie) clearAdminSessionCookie(res);
     res.status(401).json({ error: 'Unauthorized admin session.' });
     return;
+  }
+  if (viaCookie) {
+    setAdminSessionCookie(res, token);
   }
   next();
 }
@@ -1954,7 +2203,7 @@ app.post('/api/admin/system/clear-audit', requireAdmin, (_req: Request, res: Res
 });
 
 app.post('/api/admin/system/revoke-other-admins', requireAdmin, (req: Request, res: Response) => {
-  const token = getBearerToken(req) ?? '';
+  const token = getAdminTokenFromReq(req).token ?? '';
   const revoked = store.adminRevokeOtherAdminSessions(token);
   scheduleAdminSnapshot();
   res.json({ ok: true, revoked });
@@ -2227,8 +2476,11 @@ server.on('upgrade', (request, socket, head) => {
       userWss.emit('connection', ws, trustedCookieToken);
     });
   } else if (pathname === '/ws-admin') {
+    const adminCookieToken = parseCookieValue(request.headers.cookie, ADMIN_COOKIE_NAME);
+    const trustedAdminCookie =
+      adminCookieToken && (!request.headers.origin || isSameOriginHeaders(request.headers)) ? adminCookieToken : null;
     adminWss.handleUpgrade(request, socket, head, (ws) => {
-      adminWss.emit('connection', ws);
+      adminWss.emit('connection', ws, trustedAdminCookie);
     });
   } else {
     socket.destroy();
@@ -2280,6 +2532,24 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         type: 'conversations:updated',
         conversations: store.getUserConversations(inboxUserId),
       });
+      // Replay any active incoming call waiting for this user so reconnects never miss a ring
+      const now = Date.now();
+      for (const pending of pendingCalls.values()) {
+        if (now - pending.createdAt >= 60_000) continue;
+        if (pending.fromUserId === inboxUserId) continue;
+        const targetPeerId = getDirectPeerUserId(pending.roomId, pending.fromUserId);
+        if (targetPeerId === inboxUserId) {
+          safeSend(ws, {
+            type: 'call:incoming_inbox',
+            roomId: pending.roomId,
+            callKind: pending.callKind,
+            fromUserId: pending.fromUserId,
+            fromName: pending.fromName,
+            fromColor: pending.fromColor,
+            fromAvatarUrl: pending.fromAvatarUrl || '',
+          });
+        }
+      }
       return;
     }
 
@@ -2702,8 +2972,9 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           return;
         }
         const peerUserId = getDirectPeerUserId(room.id, member.id);
-        const peerInboxCount = peerUserId ? (inboxSockets.get(peerUserId)?.size ?? 0) : 0;
-        if (otherSockets.length === 0 && peerInboxCount === 0) {
+        const peerInboxCount = peerUserId ? getOpenInboxCount(peerUserId) : 0;
+        const peerPushCount = peerUserId ? store.getPushSubscriptions(peerUserId).length : 0;
+        if (otherSockets.length === 0 && peerInboxCount === 0 && peerPushCount === 0) {
           safeSend(ws, {
             type: 'call:unavailable',
             message: 'The other person is not online right now.',
@@ -2764,6 +3035,18 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
             fromColor: member.avatarColor,
             fromAvatarUrl: member.avatarUrl || '',
           });
+          // Send background Web Push so calls reach the user on another website tab or when offline/closed
+          const safeAvatarUrl =
+            member.avatarUrl && /^https?:\/\//i.test(member.avatarUrl) ? member.avatarUrl : '';
+          sendPushToUser(peerUserId, {
+            type: 'incoming_call',
+            roomId: room.id,
+            callKind,
+            fromUserId: member.id,
+            fromName: member.name,
+            fromColor: member.avatarColor,
+            fromAvatarUrl: safeAvatarUrl,
+          });
         }
         return;
       }
@@ -2812,13 +3095,24 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
 });
 
 // --- Admin Live Monitoring WebSocket Handler ---
-adminWss.on('connection', (ws: WebSocket) => {
+adminWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
   let authed = false;
-  const authTimer = setTimeout(() => {
-    if (!authed) {
-      ws.close(1008, 'Authentication timeout');
-    }
-  }, 5000);
+  let authTimer: ReturnType<typeof setTimeout> | null = null;
+
+  if (cookieToken && store.isValidAdminToken(cookieToken, true)) {
+    authed = true;
+    adminSockets.add(ws);
+    safeSend(ws, {
+      type: 'admin:authed',
+      snapshot: getEnrichedAdminSnapshot(),
+    });
+  } else {
+    authTimer = setTimeout(() => {
+      if (!authed) {
+        ws.close(1008, 'Authentication timeout');
+      }
+    }, 5000);
+  }
 
   ws.on('message', (raw) => {
     let data: Record<string, unknown>;
@@ -2829,9 +3123,12 @@ adminWss.on('connection', (ws: WebSocket) => {
     }
 
     if (!authed) {
-      if (data.type === 'admin:auth' && typeof data.token === 'string' && store.isValidAdminToken(data.token)) {
+      if (data.type === 'admin:auth' && typeof data.token === 'string' && store.isValidAdminToken(data.token, true)) {
         authed = true;
-        clearTimeout(authTimer);
+        if (authTimer) {
+          clearTimeout(authTimer);
+          authTimer = null;
+        }
         adminSockets.add(ws);
         safeSend(ws, {
           type: 'admin:authed',
@@ -2852,7 +3149,7 @@ adminWss.on('connection', (ws: WebSocket) => {
   });
 
   ws.on('close', () => {
-    clearTimeout(authTimer);
+    if (authTimer) clearTimeout(authTimer);
     adminSockets.delete(ws);
   });
 });
@@ -2860,6 +3157,7 @@ adminWss.on('connection', (ws: WebSocket) => {
 // --- Frontend Serving (Vite Dev Middleware or Static Production dist/) ---
 async function start() {
   await store.hydrateFromPersistence();
+  initWebPush();
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

@@ -9,6 +9,7 @@ import { UpgradeModal } from './components/UpgradeModal';
 import { AccountModal } from './components/AccountModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
+import { disableBackgroundCallAlerts } from './lib/pushAlerts';
 
 const FALLBACK_CONFIG: PublicAppConfig = {
   plans: [
@@ -119,18 +120,48 @@ function AdminPortal({
   onExit: () => void;
   onConfigChanged: () => void;
 }) {
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
+  const [checkingAdminSession, setCheckingAdminSession] = useState(true);
+  const [adminAuthNotice, setAdminAuthNotice] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/auth/me', {
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'SafeChat' },
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setAdminAuthenticated(Boolean(data?.authenticated));
+      })
+      .catch(() => {
+        if (active) setAdminAuthenticated(false);
+      })
+      .finally(() => {
+        if (active) setCheckingAdminSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   async function handleSignOut() {
-    if (adminToken) {
-      fetch('/api/admin/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      }).catch(() => {});
-    }
+    fetch('/api/admin/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'SafeChat' },
+    }).catch(() => {});
     setConfirmSignOut(false);
-    setAdminToken(null);
+    setAdminAuthenticated(false);
+    setAdminAuthNotice(null);
+  }
+
+  function handleSessionExpired() {
+    setConfirmSignOut(false);
+    setAdminAuthenticated(false);
+    setAdminAuthNotice('Your admin session expired. Please sign in again.');
   }
 
   return (
@@ -157,15 +188,26 @@ function AdminPortal({
         </button>
       </header>
       <div className="flex-1">
-        {adminToken ? (
+        {checkingAdminSession ? (
+          <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center text-sm text-[#65676B] dark:text-[#A0A6AE]">
+            Checking admin session...
+          </div>
+        ) : adminAuthenticated ? (
           <AdminConsole
-            token={adminToken}
             onSignOut={() => setConfirmSignOut(true)}
+            onSessionExpired={handleSessionExpired}
             onBackToChat={onExit}
             onConfigChanged={onConfigChanged}
           />
         ) : (
-          <AdminAuth onAuthenticated={setAdminToken} onBack={onExit} />
+          <AdminAuth
+            notice={adminAuthNotice}
+            onAuthenticated={() => {
+              setAdminAuthNotice(null);
+              setAdminAuthenticated(true);
+            }}
+            onBack={onExit}
+          />
         )}
       </div>
 
@@ -264,6 +306,21 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return (params.get('invite') ?? '').trim().slice(0, 64);
   });
+  const [pendingCallLink, setPendingCallLink] = useState<{
+    roomId: string;
+    caller: string;
+    autoAccept: boolean;
+  } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const callRoom = (params.get('callRoom') ?? '').trim().slice(0, 80);
+    if (!callRoom) return null;
+    return {
+      roomId: callRoom,
+      caller: (params.get('caller') ?? '').trim().slice(0, 40) || 'Contact',
+      autoAccept: params.get('autoAccept') === '1',
+    };
+  });
+  const [initialAutoAcceptRoomId, setInitialAutoAcceptRoomId] = useState<string>('');
   const [roomId, setRoomId] = useState<string>('');
   const [currentPlanId, setCurrentPlanId] = useState<PlanId>('free');
 
@@ -311,6 +368,9 @@ export default function App() {
 
   const performSignOut = useCallback(
     (reason?: string) => {
+      if (!reason) {
+        void disableBackgroundCallAlerts(sessionToken ?? undefined);
+      }
       fetch('/api/account/logout', {
         method: 'POST',
         credentials: 'same-origin',
@@ -397,6 +457,23 @@ export default function App() {
       window.removeEventListener('hashchange', onHash);
     };
   }, []);
+
+  // Automatically open incoming call room when launched from a background push notification
+  useEffect(() => {
+    if (!profile || showReveal || !pendingCallLink) return;
+    const { roomId: targetRoomId, caller, autoAccept } = pendingCallLink;
+    const match = conversations.find((c) => c.roomId === targetRoomId);
+    setPendingCallLink(null);
+    if (autoAccept) setInitialAutoAcceptRoomId(targetRoomId);
+    handleOpenChat({
+      roomId: targetRoomId,
+      peerName: match?.peerName || caller,
+      peerNumber: match?.peerNumber || '',
+      peerColor: match?.peerColor || '#0084FF',
+      peerAvatarUrl: match?.peerAvatarUrl || '',
+      kind: 'direct',
+    });
+  }, [profile, showReveal, pendingCallLink, conversations]);
 
   // Track user activity and auto-logout after 20 minutes of inactivity
   useEffect(() => {
@@ -596,6 +673,8 @@ export default function App() {
           onOpenChat={handleOpenChat}
           onCloseChat={handleCloseChat}
           onPlanChange={setCurrentPlanId}
+          initialAutoAcceptRoomId={initialAutoAcceptRoomId}
+          onClearInitialAutoAccept={() => setInitialAutoAcceptRoomId('')}
           onRequestUpgrade={(suggestedPlan, reason) => {
             setUpgradeMeta({ suggestedPlan, reason });
             setUpgradeOpen(true);

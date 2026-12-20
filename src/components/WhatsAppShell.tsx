@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   Lock,
   MessageSquarePlus,
   Moon,
@@ -22,6 +23,16 @@ import type {
 } from '../../shared/types';
 import { AVATAR_COLORS, formatSafeNumber, normalizeSafeNumber } from '../../shared/types';
 import { formatTime, getWsUrl } from '../lib/ws';
+import { startIncomingRingtone, unlockCallAudio } from '../lib/callTone';
+import {
+  enableBackgroundCallAlerts,
+  getNotificationPermission,
+  isPageInBackground,
+  registerCallServiceWorker,
+  showBackgroundCallNotification,
+  startCallTitleFlash,
+  syncPushSubscription,
+} from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
 import { MessengerClient } from './MessengerClient';
 
@@ -66,6 +77,8 @@ interface WhatsAppShellProps {
   onCloseChat: () => void;
   onPlanChange: (planId: PlanId) => void;
   onRequestUpgrade: (suggestedPlan: PlanId, reason?: string) => void;
+  initialAutoAcceptRoomId?: string;
+  onClearInitialAutoAccept?: () => void;
 }
 
 export function WhatsAppShell({
@@ -88,6 +101,8 @@ export function WhatsAppShell({
   onCloseChat,
   onPlanChange,
   onRequestUpgrade,
+  initialAutoAcceptRoomId = '',
+  onClearInitialAutoAccept,
 }: WhatsAppShellProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [listFilter, setListFilter] = useState<'all' | 'group'>('all');
@@ -120,15 +135,119 @@ export function WhatsAppShell({
     fromAvatarUrl?: string;
   } | null>(null);
   const [autoAcceptRoomId, setAutoAcceptRoomId] = useState<string>('');
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('safechat_call_alerts_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission()
+  );
+  const [enablingAlerts, setEnablingAlerts] = useState(false);
   const inboxWsRef = useRef<WebSocket | null>(null);
   const activeRoomIdRef = useRef(activeRoomId);
   activeRoomIdRef.current = activeRoomId;
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+  const onOpenChatRef = useRef(onOpenChat);
+  onOpenChatRef.current = onOpenChat;
+
+  useEffect(() => {
+    if (initialAutoAcceptRoomId) {
+      setAutoAcceptRoomId(initialAutoAcceptRoomId);
+      onClearInitialAutoAccept?.();
+    }
+  }, [initialAutoAcceptRoomId, onClearInitialAutoAccept]);
+
+  // Register Service Worker for background Web Push alerts and sync subscription if already granted
+  useEffect(() => {
+    void registerCallServiceWorker();
+    if (getNotificationPermission() === 'granted') {
+      void syncPushSubscription(sessionToken);
+    }
+    const onFocusCheck = () => setNotifPermission(getNotificationPermission());
+    window.addEventListener('focus', onFocusCheck);
+    return () => window.removeEventListener('focus', onFocusCheck);
+  }, [sessionToken]);
+
+  // Handle Answer clicks from Service Worker / OS notifications when user returns from another tab
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data as {
+        type?: string;
+        roomId?: string;
+        callKind?: 'voice' | 'video';
+        fromName?: string;
+        fromColor?: string;
+        fromAvatarUrl?: string;
+        autoAccept?: boolean;
+      };
+      if (msg?.type === 'OPEN_CALL' && typeof msg.roomId === 'string' && msg.roomId) {
+        const roomId = msg.roomId;
+        const match = conversationsRef.current.find((c) => c.roomId === roomId);
+        unlockCallAudio();
+        if (msg.autoAccept !== false) {
+          setAutoAcceptRoomId(roomId);
+        }
+        setIncomingCall(null);
+        onOpenChatRef.current({
+          roomId,
+          peerName: match?.peerName || msg.fromName || 'Contact',
+          peerNumber: match?.peerNumber || '',
+          peerColor: match?.peerColor || msg.fromColor || '#0084FF',
+          peerAvatarUrl: match?.peerAvatarUrl || msg.fromAvatarUrl || '',
+          kind: 'direct',
+        });
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
 
   useEffect(() => {
     if (incomingCall && activeRoomId === incomingCall.roomId) {
       setIncomingCall(null);
     }
   }, [activeRoomId, incomingCall]);
+
+  // Play telephone ringtone, flash tab title, and show OS notification if user is on another website tab
+  useEffect(() => {
+    if (!incomingCall || incomingCall.roomId === activeRoomId) return;
+    const stopRing = startIncomingRingtone();
+    const stopFlash = startCallTitleFlash(incomingCall.fromName, incomingCall.callKind);
+    let closeNotif = () => {};
+    if (isPageInBackground()) {
+      closeNotif = showBackgroundCallNotification({
+        roomId: incomingCall.roomId,
+        callKind: incomingCall.callKind,
+        fromName: incomingCall.fromName,
+        fromColor: incomingCall.fromColor,
+        fromAvatarUrl: incomingCall.fromAvatarUrl,
+        onAccept: () => {
+          unlockCallAudio();
+          const match = conversationsRef.current.find((c) => c.roomId === incomingCall.roomId);
+          setAutoAcceptRoomId(incomingCall.roomId);
+          setIncomingCall(null);
+          onOpenChatRef.current({
+            roomId: incomingCall.roomId,
+            peerName: match?.peerName || incomingCall.fromName,
+            peerNumber: match?.peerNumber || '',
+            peerColor: match?.peerColor || incomingCall.fromColor,
+            peerAvatarUrl: match?.peerAvatarUrl || incomingCall.fromAvatarUrl,
+            kind: 'direct',
+          });
+        },
+      });
+    }
+    return () => {
+      stopRing();
+      stopFlash();
+      closeNotif();
+    };
+  }, [incomingCall, activeRoomId]);
 
   const hasActiveChat = Boolean(activeRoomId && activePeer);
 
@@ -551,6 +670,49 @@ export function WhatsAppShell({
           </div>
         )}
 
+        {/* Opt-in banner for call alerts across other website tabs and when closed */}
+        {notifPermission === 'default' && !notifBannerDismissed && (
+          <div className="flex items-center justify-between gap-2 border-b border-[#0084FF]/20 bg-[#EFF6FF] px-3 py-2 text-xs text-[#0F172A] dark:border-[#0084FF]/30 dark:bg-[#132033] dark:text-[#E2E8F0]">
+            <div className="flex min-w-0 items-center gap-2">
+              <Bell className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+              <span className="truncate font-medium">Get calls even on other tabs</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={enablingAlerts}
+                onClick={async () => {
+                  setEnablingAlerts(true);
+                  unlockCallAudio();
+                  const result = await enableBackgroundCallAlerts(sessionToken);
+                  setEnablingAlerts(false);
+                  if (result === 'granted' || result === 'denied') {
+                    setNotifPermission(result);
+                  }
+                }}
+                className="rounded-lg bg-[#0084FF] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-60"
+              >
+                {enablingAlerts ? '...' : 'Turn on'}
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss call alerts prompt"
+                onClick={() => {
+                  setNotifBannerDismissed(true);
+                  try {
+                    localStorage.setItem('safechat_call_alerts_dismissed', '1');
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[#64748B] hover:bg-black/5 dark:text-[#94A3B8] dark:hover:bg-white/10"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Search bar & filter tabs */}
         <div className="shrink-0 space-y-2 border-b border-[#F1F5F9] px-3 py-2.5 dark:border-[#1A202C]">
           <div className="relative flex items-center">
@@ -838,29 +1000,34 @@ export function WhatsAppShell({
       {/* Global Incoming Call Popup (visible from any chat or list) */}
       {incomingCall && incomingCall.roomId !== activeRoomId && (
         <div
-          className="fixed right-4 top-4 z-[65] w-[calc(100vw-2rem)] max-w-xs overflow-hidden rounded-2xl border border-[#E2E6EC] bg-white p-4 shadow-2xl dark:border-[#2A3342] dark:bg-[#111620]"
+          className="fixed right-4 top-4 z-[75] w-[calc(100vw-2rem)] max-w-xs overflow-hidden rounded-2xl border border-[#16A34A]/35 bg-white p-4 shadow-2xl dark:border-[#22C55E]/35 dark:bg-[#111620]"
           role="alertdialog"
           aria-live="assertive"
           aria-label={`Incoming ${incomingCall.callKind} call from ${incomingCall.fromName}`}
         >
           <div className="flex items-center gap-3">
-            <Avatar
-              name={incomingCall.fromName}
-              color={incomingCall.fromColor}
-              imageUrl={incomingCall.fromAvatarUrl}
-              size="md"
-              online
-              showPresence
-            />
+            <div className="relative shrink-0">
+              <span className="absolute -inset-1 animate-ping rounded-full bg-[#16A34A]/25" aria-hidden="true" />
+              <div className="relative">
+                <Avatar
+                  name={incomingCall.fromName}
+                  color={incomingCall.fromColor}
+                  imageUrl={incomingCall.fromAvatarUrl}
+                  size="md"
+                  online
+                  showPresence
+                />
+              </div>
+            </div>
             <div className="min-w-0 flex-1">
               <p className="truncate font-display text-sm font-bold text-[#0F172A] dark:text-white">
                 {incomingCall.fromName}
               </p>
               <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-[#16A34A]">
                 {incomingCall.callKind === 'video' ? (
-                  <Video className="h-3.5 w-3.5" />
+                  <Video className="h-3.5 w-3.5 animate-pulse" />
                 ) : (
-                  <Phone className="h-3.5 w-3.5" />
+                  <Phone className="h-3.5 w-3.5 animate-pulse" />
                 )}
                 <span>Incoming {incomingCall.callKind} call...</span>
               </p>
@@ -870,6 +1037,7 @@ export function WhatsAppShell({
             <button
               type="button"
               onClick={() => {
+                unlockCallAudio();
                 if (inboxWsRef.current?.readyState === WebSocket.OPEN) {
                   inboxWsRef.current.send(
                     JSON.stringify({
@@ -888,6 +1056,7 @@ export function WhatsAppShell({
             <button
               type="button"
               onClick={() => {
+                unlockCallAudio();
                 const match = conversations.find((c) => c.roomId === incomingCall.roomId);
                 setAutoAcceptRoomId(incomingCall.roomId);
                 setIncomingCall(null);

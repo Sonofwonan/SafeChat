@@ -514,7 +514,15 @@ export const persistence = {
     );
   },
 
-  saveSetting(key: 'settings' | 'rateLimits' | 'plans' | 'paymentMethods', value: GlobalSettings | RateLimitConfig | Record<PlanId, SubscriptionPlan> | PaymentMethodConfig[]): void {
+  saveSetting(
+    key: 'settings' | 'rateLimits' | 'plans' | 'paymentMethods' | 'pushSubscriptions' | 'vapidKeys',
+    value:
+      | GlobalSettings
+      | RateLimitConfig
+      | Record<PlanId, SubscriptionPlan>
+      | PaymentMethodConfig[]
+      | Record<string, unknown>
+  ): void {
     if (!getSupabaseConfig()) return;
     void sbUpsert(
       'safechat_settings',

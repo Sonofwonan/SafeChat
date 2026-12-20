@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "SafeChat – Private Messaging & Calls",
+  "short_name": "SafeChat",
+  "description": "Private messaging and voice or video calls with your dedicated SafeChat number.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0084FF",
+  "background_color": "#FFFFFF",
+  "icons": [
+    {
+      "src": "/safechat-logo.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

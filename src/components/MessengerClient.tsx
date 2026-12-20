@@ -43,6 +43,12 @@ import type {
 } from '../../shared/types';
 import { THEME_PRESETS, formatSafeNumber } from '../../shared/types';
 import { compressImageFile, formatDateDivider, formatTime, getWsUrl, makeClientId } from '../lib/ws';
+import { startIncomingRingtone, startRingbackTone, unlockCallAudio } from '../lib/callTone';
+import {
+  isPageInBackground,
+  showBackgroundCallNotification,
+  startCallTitleFlash,
+} from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '👍'];
@@ -161,6 +167,7 @@ export function MessengerClient({
   const iceFetchedRef = useRef(false);
   const autoAcceptRef = useRef(false);
   const onAutoAcceptHandledRef = useRef(onAutoAcceptHandled);
+  const handleAcceptCallRef = useRef<() => Promise<void>>(async () => {});
   autoAcceptRef.current = autoAcceptCall;
   onAutoAcceptHandledRef.current = onAutoAcceptHandled;
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -238,9 +245,11 @@ export function MessengerClient({
     }
     if (remoteVideoRef.current && remoteStreamRef.current) {
       remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      remoteVideoRef.current.play().catch(() => {});
     }
     if (remoteAudioRef.current && remoteStreamRef.current) {
       remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      remoteAudioRef.current.play().catch(() => {});
     }
   }
 
@@ -313,6 +322,60 @@ export function MessengerClient({
     const id = setInterval(() => setCallSeconds((s) => s + 1), 1000);
     return () => clearInterval(id);
   }, [callPhase]);
+
+  // Play classic telephone ringback (caller) or incoming ringtone (receiver) until answered/ended
+  useEffect(() => {
+    if (callPhase === 'outgoing') {
+      const stopTone = startRingbackTone();
+      const timeoutId = setTimeout(() => {
+        if (callPhaseRef.current === 'outgoing') {
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'call:end' }));
+          }
+          cleanupCall();
+          setNotice({ text: 'No answer.', tone: 'warning' });
+        }
+      }, 60_000);
+      return () => {
+        stopTone();
+        clearTimeout(timeoutId);
+      };
+    }
+    if (callPhase === 'incoming') {
+      const stopTone = startIncomingRingtone();
+      const callerLabel = callPeer?.name || peerName || 'Contact';
+      const stopFlash = startCallTitleFlash(callerLabel, callKind);
+      let closeNotif = () => {};
+      if (isPageInBackground()) {
+        closeNotif = showBackgroundCallNotification({
+          roomId,
+          callKind,
+          fromName: callerLabel,
+          fromColor: callPeer?.color || peerColor,
+          fromAvatarUrl: peerAvatarUrl,
+          onAccept: () => {
+            unlockCallAudio();
+            void handleAcceptCallRef.current();
+          },
+        });
+      }
+      return () => {
+        stopTone();
+        stopFlash();
+        closeNotif();
+      };
+    }
+    return undefined;
+  }, [callPhase, callKind, callPeer?.name, callPeer?.color, peerName, peerColor, peerAvatarUrl, roomId]);
+
+  // Fallback: if autoAcceptCall flips true right after call:offer landed, accept immediately
+  useEffect(() => {
+    if (autoAcceptCall && callPhase === 'incoming' && incomingOfferRef.current) {
+      autoAcceptRef.current = false;
+      onAutoAcceptHandledRef.current?.();
+      void handleAcceptCallRef.current();
+    }
+  }, [autoAcceptCall, callPhase]);
 
   useEffect(() => {
     return () => {
@@ -398,6 +461,14 @@ export function MessengerClient({
           const nextRoom = data.room as RoomPublicState;
           setRoomState(nextRoom);
           setLocalBroadcast(nextRoom.broadcast);
+          if (type === 'room:joined' && autoAcceptRef.current) {
+            setTimeout(() => {
+              if (autoAcceptRef.current && callPhaseRef.current === 'idle') {
+                autoAcceptRef.current = false;
+                onAutoAcceptHandledRef.current?.();
+              }
+            }, 3000);
+          }
           return;
         }
 
@@ -567,7 +638,7 @@ export function MessengerClient({
             autoAcceptRef.current = false;
             onAutoAcceptHandledRef.current?.();
             setTimeout(() => {
-              void handleAcceptCall();
+              void handleAcceptCallRef.current();
             }, 0);
           }
           return;
@@ -919,6 +990,9 @@ export function MessengerClient({
       return;
     }
 
+    // Unlock Web Audio synchronously during the click so outgoing ringback tone plays immediately
+    unlockCallAudio();
+
     try {
       const [iceServers, stream] = await Promise.all([
         ensureIceServers(),
@@ -958,6 +1032,7 @@ export function MessengerClient({
   }
 
   async function handleAcceptCall() {
+    unlockCallAudio();
     const incoming = incomingOfferRef.current;
     const ws = wsRef.current;
     if (!incoming || !ws || ws.readyState !== WebSocket.OPEN) {
@@ -1005,6 +1080,7 @@ export function MessengerClient({
       });
     }
   }
+  handleAcceptCallRef.current = handleAcceptCall;
 
   function handleDeclineCall() {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -2108,12 +2184,24 @@ export function MessengerClient({
               </>
             ) : (
               <div className="flex flex-col items-center justify-center gap-4 p-8">
-                <Avatar
-                  name={callPeer?.name || primaryPeer?.name || 'Partner'}
-                  color={callPeer?.color || primaryPeer?.avatarColor || activeTheme.primary}
-                  imageUrl={primaryPeer?.avatarUrl || displayPeerAvatarUrl}
-                  size="lg"
-                />
+                <div className="relative">
+                  {(callPhase === 'outgoing' || callPhase === 'incoming') && (
+                    <span
+                      className={`absolute -inset-3 animate-ping rounded-full ${
+                        callPhase === 'incoming' ? 'bg-[#16A34A]/30' : 'bg-[#0084FF]/30'
+                      }`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div className="relative">
+                    <Avatar
+                      name={callPeer?.name || primaryPeer?.name || 'Partner'}
+                      color={callPeer?.color || primaryPeer?.avatarColor || activeTheme.primary}
+                      imageUrl={primaryPeer?.avatarUrl || displayPeerAvatarUrl}
+                      size="lg"
+                    />
+                  </div>
+                </div>
                 {callKind === 'video' && callPhase === 'outgoing' && (
                   <video
                     ref={localVideoRef}

@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { Lock, ShieldCheck, ArrowLeft } from 'lucide-react';
 
 interface AdminAuthProps {
-  onAuthenticated: (token: string) => void;
+  notice?: string | null;
+  onAuthenticated: () => void;
   onBack: () => void;
 }
 
-export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
+export function AdminAuth({ notice, onAuthenticated, onBack }: AdminAuthProps) {
   const [mode, setMode] = useState<'loading' | 'unclaimed' | 'claimed' | 'env'>('loading');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -15,7 +16,7 @@ export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/auth/status')
+    fetch('/api/admin/auth/status', { credentials: 'same-origin' })
       .then((r) => r.json())
       .then((data) => {
         if (!active) return;
@@ -49,7 +50,11 @@ export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
       const endpoint = mode === 'unclaimed' ? '/api/admin/auth/claim' : '/api/admin/auth/login';
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+        },
         body: JSON.stringify({ password }),
       });
       const data = await res.json();
@@ -57,7 +62,7 @@ export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
         setError(data.error || 'Authentication failed.');
         return;
       }
-      onAuthenticated(data.token);
+      onAuthenticated();
     } catch {
       setError('Unable to reach server.');
     } finally {
@@ -94,6 +99,15 @@ export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
             </p>
           </div>
         </div>
+
+        {notice && (
+          <p
+            className="mt-4 rounded-xl border border-[#D97706]/30 bg-[#D97706]/10 px-3.5 py-2.5 text-xs font-medium text-[#92400E] dark:text-[#FBBF24]"
+            role="status"
+          >
+            {notice}
+          </p>
+        )}
 
         {mode === 'loading' ? (
           <div className="mt-6 h-28 animate-pulse rounded-xl bg-[#F0F2F5] dark:bg-[#1C1F26]" />
@@ -152,7 +166,7 @@ export function AdminAuth({ onAuthenticated, onBack }: AdminAuthProps) {
             <p className="text-xs leading-relaxed text-[#65676B] dark:text-[#8E95A0]">
               {mode === 'unclaimed'
                 ? 'For production or Render deployments, you can also set the ADMIN_PASSCODE environment variable, which always overrides this password.'
-                : 'Your session stays securely in browser memory and clears when you close the tab or sign out.'}
+                : 'Your session stays signed in across refreshes using a secure HttpOnly cookie (12-hour sliding timeout).'}
             </p>
           </form>
         )}

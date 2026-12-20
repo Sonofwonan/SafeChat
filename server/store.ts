@@ -380,6 +380,11 @@ export class SafeChatStore {
   private userSessions = new Map<string, { userId: string; expiresAt: number; createdAt: number; lastPersistedAt?: number }>(); // tokenHash -> session
   private conversationsByUserId = new Map<string, Map<string, ConversationItem>>(); // userId -> (roomId -> item)
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>(); // safeNumber -> failure state
+  private pushSubscriptionsByUser = new Map<
+    string,
+    Array<{ endpoint: string; keys: { p256dh: string; auth: string }; updatedAt: number }>
+  >();
+  private vapidKeys: { publicKey: string; privateKey: string } | null = null;
   public persistenceReady = false;
 
   public async hydrateFromPersistence(): Promise<void> {
@@ -491,6 +496,39 @@ export class SafeChatStore {
     }
     if (Array.isArray(data.settingsMap.paymentMethods)) {
       this.paymentMethods = data.settingsMap.paymentMethods as PaymentMethodConfig[];
+    }
+    if (data.settingsMap.vapidKeys && typeof data.settingsMap.vapidKeys === 'object') {
+      const vk = data.settingsMap.vapidKeys as { publicKey?: unknown; privateKey?: unknown };
+      if (typeof vk.publicKey === 'string' && vk.publicKey && typeof vk.privateKey === 'string' && vk.privateKey) {
+        this.vapidKeys = { publicKey: vk.publicKey, privateKey: vk.privateKey };
+      }
+    }
+    this.pushSubscriptionsByUser.clear();
+    if (data.settingsMap.pushSubscriptions && typeof data.settingsMap.pushSubscriptions === 'object') {
+      const rawMap = data.settingsMap.pushSubscriptions as Record<string, unknown>;
+      for (const [uid, list] of Object.entries(rawMap)) {
+        if (!Array.isArray(list) || !this.accountsByUserId.has(uid)) continue;
+        const cleaned = list
+          .filter((item): item is { endpoint: string; keys: { p256dh: string; auth: string }; updatedAt?: number } => {
+            if (!item || typeof item !== 'object') return false;
+            const obj = item as Record<string, unknown>;
+            const keys = obj.keys as Record<string, unknown> | undefined;
+            return (
+              typeof obj.endpoint === 'string' &&
+              obj.endpoint.startsWith('https://') &&
+              Boolean(keys) &&
+              typeof keys?.p256dh === 'string' &&
+              typeof keys?.auth === 'string'
+            );
+          })
+          .map((item) => ({
+            endpoint: item.endpoint,
+            keys: { p256dh: item.keys.p256dh, auth: item.keys.auth },
+            updatedAt: Number(item.updatedAt) || Date.now(),
+          }))
+          .slice(0, 10);
+        if (cleaned.length > 0) this.pushSubscriptionsByUser.set(uid, cleaned);
+      }
     }
 
     this.persistenceReady = true;
@@ -1081,13 +1119,17 @@ export class SafeChatStore {
     return token;
   }
 
-  public isValidAdminToken(token: string | null | undefined): boolean {
+  public isValidAdminToken(token: string | null | undefined, touch = true): boolean {
     if (!token) return false;
     const expiresAt = this.adminSessions.get(token);
     if (!expiresAt) return false;
-    if (Date.now() > expiresAt) {
+    const now = Date.now();
+    if (now > expiresAt) {
       this.adminSessions.delete(token);
       return false;
+    }
+    if (touch) {
+      this.adminSessions.set(token, now + SESSION_TTL_MS);
     }
     return true;
   }
@@ -1711,6 +1753,9 @@ export class SafeChatStore {
     this.restrictedUsers.delete(userId);
     this.bans.delete(userId);
     this.conversationsByUserId.delete(userId);
+    if (this.pushSubscriptionsByUser.delete(userId)) {
+      this.persistPushSubscriptions();
+    }
     for (const room of this.rooms.values()) {
       if (room.kind === 'group' && room.memberIds.has(userId)) {
         room.memberIds.delete(userId);
@@ -1728,6 +1773,49 @@ export class SafeChatStore {
     persistence.deleteAccount(userId);
     this.addAudit('account', 'critical', 'Admin', `Permanently deleted account ${account.username} (${account.safeNumber}).`);
     return { ok: true, username: account.username };
+  }
+
+  // --- Server-Only Web Push Subscriptions & VAPID Keys ---
+  public getStoredVapidKeys(): { publicKey: string; privateKey: string } | null {
+    return this.vapidKeys;
+  }
+
+  public setStoredVapidKeys(keys: { publicKey: string; privateKey: string }): void {
+    this.vapidKeys = keys;
+    persistence.saveSetting('vapidKeys', keys);
+  }
+
+  private persistPushSubscriptions(): void {
+    const out: Record<string, Array<{ endpoint: string; keys: { p256dh: string; auth: string }; updatedAt: number }>> = {};
+    for (const [uid, list] of this.pushSubscriptionsByUser.entries()) {
+      if (list.length > 0) out[uid] = list;
+    }
+    persistence.saveSetting('pushSubscriptions', out);
+  }
+
+  public getPushSubscriptions(
+    userId: string
+  ): Array<{ endpoint: string; keys: { p256dh: string; auth: string }; updatedAt: number }> {
+    return this.pushSubscriptionsByUser.get(userId) ?? [];
+  }
+
+  public savePushSubscription(
+    userId: string,
+    sub: { endpoint: string; keys: { p256dh: string; auth: string } }
+  ): void {
+    const existing = (this.pushSubscriptionsByUser.get(userId) ?? []).filter((s) => s.endpoint !== sub.endpoint);
+    existing.unshift({ endpoint: sub.endpoint, keys: sub.keys, updatedAt: Date.now() });
+    this.pushSubscriptionsByUser.set(userId, existing.slice(0, 10));
+    this.persistPushSubscriptions();
+  }
+
+  public removePushSubscription(userId: string, endpoint: string): void {
+    const list = this.pushSubscriptionsByUser.get(userId);
+    if (!list) return;
+    const next = list.filter((s) => s.endpoint !== endpoint);
+    if (next.length === 0) this.pushSubscriptionsByUser.delete(userId);
+    else this.pushSubscriptionsByUser.set(userId, next);
+    this.persistPushSubscriptions();
   }
 
   public removeConversationFromAllUsers(roomId: string): void {
