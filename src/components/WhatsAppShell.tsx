@@ -3,10 +3,13 @@ import {
   Lock,
   MessageSquarePlus,
   Moon,
+  Phone,
+  PhoneOff,
   Search,
   Sun,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import type {
@@ -107,6 +110,26 @@ export function WhatsAppShell({
   const [typingByRoom, setTypingByRoom] = useState<Record<string, { userId: string; userName: string }>>({});
   const typingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
+  // Global incoming call alert when the recipient is viewing another chat or the list
+  const [incomingCall, setIncomingCall] = useState<{
+    roomId: string;
+    callKind: 'voice' | 'video';
+    fromUserId: string;
+    fromName: string;
+    fromColor: string;
+    fromAvatarUrl?: string;
+  } | null>(null);
+  const [autoAcceptRoomId, setAutoAcceptRoomId] = useState<string>('');
+  const inboxWsRef = useRef<WebSocket | null>(null);
+  const activeRoomIdRef = useRef(activeRoomId);
+  activeRoomIdRef.current = activeRoomId;
+
+  useEffect(() => {
+    if (incomingCall && activeRoomId === incomingCall.roomId) {
+      setIncomingCall(null);
+    }
+  }, [activeRoomId, incomingCall]);
+
   const hasActiveChat = Boolean(activeRoomId && activePeer);
 
   // Live inbox WebSocket so new conversations and incoming message previews appear instantly
@@ -120,6 +143,7 @@ export function WhatsAppShell({
     function connectInbox() {
       if (closed) return;
       ws = new WebSocket(getWsUrl('/ws'));
+      inboxWsRef.current = ws;
 
       ws.onopen = () => {
         attempt = 0;
@@ -146,9 +170,36 @@ export function WhatsAppShell({
             userId?: string;
             userName?: string;
             isTyping?: boolean;
+            callKind?: 'voice' | 'video';
+            fromUserId?: string;
+            fromName?: string;
+            fromColor?: string;
+            fromAvatarUrl?: string;
           };
           if (data.type === 'conversations:updated' && Array.isArray(data.conversations)) {
             onConversationsSync?.(data.conversations);
+            return;
+          }
+          if (
+            data.type === 'call:incoming_inbox' &&
+            typeof data.roomId === 'string' &&
+            typeof data.fromUserId === 'string' &&
+            data.fromUserId !== profile.userId
+          ) {
+            if (activeRoomIdRef.current !== data.roomId) {
+              setIncomingCall({
+                roomId: data.roomId,
+                callKind: data.callKind === 'video' ? 'video' : 'voice',
+                fromUserId: data.fromUserId,
+                fromName: typeof data.fromName === 'string' ? data.fromName : 'Contact',
+                fromColor: typeof data.fromColor === 'string' ? data.fromColor : '#0084FF',
+                fromAvatarUrl: typeof data.fromAvatarUrl === 'string' ? data.fromAvatarUrl : '',
+              });
+            }
+            return;
+          }
+          if (data.type === 'call:incoming_clear' && typeof data.roomId === 'string') {
+            setIncomingCall((prev) => (prev && prev.roomId === data.roomId ? null : prev));
             return;
           }
           if (
@@ -206,6 +257,7 @@ export function WhatsAppShell({
 
     return () => {
       closed = true;
+      inboxWsRef.current = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       for (const timer of Object.values(typingTimersRef.current)) {
@@ -777,9 +829,89 @@ export function WhatsAppShell({
             onGroupUpdated={onRefreshConversations}
             onPlanChange={onPlanChange}
             onRequestUpgrade={onRequestUpgrade}
+            autoAcceptCall={autoAcceptRoomId === activeRoomId}
+            onAutoAcceptHandled={() => setAutoAcceptRoomId('')}
           />
         ) : null}
       </section>
+
+      {/* Global Incoming Call Popup (visible from any chat or list) */}
+      {incomingCall && incomingCall.roomId !== activeRoomId && (
+        <div
+          className="fixed right-4 top-4 z-[65] w-[calc(100vw-2rem)] max-w-xs overflow-hidden rounded-2xl border border-[#E2E6EC] bg-white p-4 shadow-2xl dark:border-[#2A3342] dark:bg-[#111620]"
+          role="alertdialog"
+          aria-live="assertive"
+          aria-label={`Incoming ${incomingCall.callKind} call from ${incomingCall.fromName}`}
+        >
+          <div className="flex items-center gap-3">
+            <Avatar
+              name={incomingCall.fromName}
+              color={incomingCall.fromColor}
+              imageUrl={incomingCall.fromAvatarUrl}
+              size="md"
+              online
+              showPresence
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                {incomingCall.fromName}
+              </p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-[#16A34A]">
+                {incomingCall.callKind === 'video' ? (
+                  <Video className="h-3.5 w-3.5" />
+                ) : (
+                  <Phone className="h-3.5 w-3.5" />
+                )}
+                <span>Incoming {incomingCall.callKind} call...</span>
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (inboxWsRef.current?.readyState === WebSocket.OPEN) {
+                  inboxWsRef.current.send(
+                    JSON.stringify({
+                      type: 'call:decline_inbox',
+                      roomId: incomingCall.roomId,
+                    })
+                  );
+                }
+                setIncomingCall(null);
+              }}
+              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#FEE2E2] px-3 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#FECACA] dark:bg-[#2B171A] dark:text-[#F87171]"
+            >
+              <PhoneOff className="h-3.5 w-3.5" />
+              <span>Decline</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const match = conversations.find((c) => c.roomId === incomingCall.roomId);
+                setAutoAcceptRoomId(incomingCall.roomId);
+                setIncomingCall(null);
+                onOpenChat({
+                  roomId: incomingCall.roomId,
+                  peerName: match?.peerName || incomingCall.fromName,
+                  peerNumber: match?.peerNumber || '',
+                  peerColor: match?.peerColor || incomingCall.fromColor,
+                  peerAvatarUrl: match?.peerAvatarUrl || incomingCall.fromAvatarUrl,
+                  kind: 'direct',
+                });
+              }}
+              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#15803D]"
+            >
+              {incomingCall.callKind === 'video' ? (
+                <Video className="h-3.5 w-3.5" />
+              ) : (
+                <Phone className="h-3.5 w-3.5" />
+              )}
+              <span>Accept</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Join Group via Invite Link Modal */}
       {pendingInviteToken && (

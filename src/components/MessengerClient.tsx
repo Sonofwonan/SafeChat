@@ -67,6 +67,8 @@ interface MessengerClientProps {
   onGroupUpdated?: () => void;
   onRequestUpgrade: (suggestedPlan: PlanId, reason?: string) => void;
   onPlanChange?: (planId: PlanId) => void;
+  autoAcceptCall?: boolean;
+  onAutoAcceptHandled?: () => void;
 }
 
 export function MessengerClient({
@@ -88,6 +90,8 @@ export function MessengerClient({
   onGroupUpdated,
   onRequestUpgrade,
   onPlanChange,
+  autoAcceptCall = false,
+  onAutoAcceptHandled,
 }: MessengerClientProps) {
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'reconnecting' | 'closed'>('connecting');
   const [roomState, setRoomState] = useState<RoomPublicState | null>(null);
@@ -153,10 +157,42 @@ export function MessengerClient({
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const incomingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; callKind: 'voice' | 'video'; fromUserId: string; fromName: string; fromColor: string } | null>(null);
   const callPhaseRef = useRef<'idle' | 'outgoing' | 'incoming' | 'active'>('idle');
+  const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const iceFetchedRef = useRef(false);
+  const autoAcceptRef = useRef(false);
+  const onAutoAcceptHandledRef = useRef(onAutoAcceptHandled);
+  autoAcceptRef.current = autoAcceptCall;
+  onAutoAcceptHandledRef.current = onAutoAcceptHandled;
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   callPhaseRef.current = callPhase;
+
+  async function ensureIceServers(): Promise<RTCIceServer[]> {
+    if (iceFetchedRef.current) return iceServersRef.current;
+    try {
+      const headers: Record<string, string> = {};
+      if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
+      const res = await fetch('/api/calls/ice-servers', {
+        credentials: 'same-origin',
+        headers,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          iceServersRef.current = data.iceServers as RTCIceServer[];
+          iceFetchedRef.current = true;
+        }
+      }
+    } catch {
+      // fall back to default STUN server
+    }
+    return iceServersRef.current;
+  }
+
+  useEffect(() => {
+    void ensureIceServers();
+  }, [sessionToken]);
 
   function formatCallTimer(secs: number): string {
     const mins = Math.floor(secs / 60);
@@ -208,9 +244,9 @@ export function MessengerClient({
     }
   }
 
-  function createPeerConnection(kind: 'voice' | 'video'): RTCPeerConnection {
+  function createPeerConnection(kind: 'voice' | 'video', iceServers?: RTCIceServer[]): RTCPeerConnection {
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      iceServers: iceServers && iceServers.length > 0 ? iceServers : iceServersRef.current,
     });
     pcRef.current = pc;
     remoteStreamRef.current = new MediaStream();
@@ -527,6 +563,13 @@ export function MessengerClient({
           setCallKind(incomingKind);
           setCallPeer(caller);
           setCallPhase('incoming');
+          if (autoAcceptRef.current) {
+            autoAcceptRef.current = false;
+            onAutoAcceptHandledRef.current?.();
+            setTimeout(() => {
+              void handleAcceptCall();
+            }, 0);
+          }
           return;
         }
 
@@ -871,28 +914,31 @@ export function MessengerClient({
       setNotice({ text: 'Reconnecting, please wait a moment.', tone: 'warning' });
       return;
     }
-    if (!primaryPeer || !primaryPeer.online) {
-      setNotice({ text: 'Wait until the other person is online to call.', tone: 'warning' });
-      return;
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setNotice({ text: 'Calling is not supported in this browser.', tone: 'error' });
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: kind === 'video',
-      });
+      const [iceServers, stream] = await Promise.all([
+        ensureIceServers(),
+        navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: kind === 'video',
+        }),
+      ]);
       localStreamRef.current = stream;
-      const pc = createPeerConnection(kind);
+      const pc = createPeerConnection(kind, iceServers);
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
-      setCallPeer({ id: primaryPeer.id, name: primaryPeer.name, color: primaryPeer.avatarColor });
+      setCallPeer({
+        id: primaryPeer?.id || peerNumber || roomId,
+        name: primaryPeer?.name || peerName || 'Partner',
+        color: primaryPeer?.avatarColor || peerColor || '#0084FF',
+      });
       setCallKind(kind);
       setCallPhase('outgoing');
       ws.send(
@@ -926,12 +972,15 @@ export function MessengerClient({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: incoming.callKind === 'video',
-      });
+      const [iceServers, stream] = await Promise.all([
+        ensureIceServers(),
+        navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: incoming.callKind === 'video',
+        }),
+      ]);
       localStreamRef.current = stream;
-      const pc = createPeerConnection(incoming.callKind);
+      const pc = createPeerConnection(incoming.callKind, iceServers);
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
       await pc.setRemoteDescription(new RTCSessionDescription(incoming.sdp));

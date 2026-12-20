@@ -183,6 +183,69 @@ const inboxSockets = new Map<string, Set<WebSocket>>();
 const adminSockets = new Set<WebSocket>();
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
 
+interface PendingCallOffer {
+  roomId: string;
+  callKind: 'voice' | 'video';
+  fromUserId: string;
+  fromName: string;
+  fromColor: string;
+  fromAvatarUrl?: string;
+  sdp: unknown;
+  iceCandidates: unknown[];
+  createdAt: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingCalls = new Map<string, PendingCallOffer>();
+
+const DEFAULT_STUN_SERVERS: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+  { urls: 'stun:stun.l.google.com:19302' },
+];
+const METERED_DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.metered\.live$/i;
+let cachedMeteredIce: { servers: Array<{ urls: string | string[]; username?: string; credential?: string }>; expiresAt: number } | null = null;
+
+function getDirectPeerUserId(roomId: string, senderUserId: string): string | null {
+  const pair = getDirectNumbersFromId(roomId);
+  if (!pair) return null;
+  const uidA = store.userIdBySafeNumber.get(pair[0]) ?? null;
+  const uidB = store.userIdBySafeNumber.get(pair[1]) ?? null;
+  if (uidA && uidA !== senderUserId) return uidA;
+  if (uidB && uidB !== senderUserId) return uidB;
+  return null;
+}
+
+function sendInboxEvent(userId: string, payload: Record<string, unknown>): number {
+  const sockets = inboxSockets.get(userId);
+  if (!sockets || sockets.size === 0) return 0;
+  const encoded = JSON.stringify(payload);
+  let sent = 0;
+  for (const sock of sockets) {
+    if (sock.readyState === WebSocket.OPEN) {
+      sock.send(encoded);
+      sent += 1;
+    }
+  }
+  return sent;
+}
+
+function clearPendingCall(roomId: string, notifyPeer = true): PendingCallOffer | null {
+  const existing = pendingCalls.get(roomId);
+  if (!existing) return null;
+  clearTimeout(existing.timer);
+  pendingCalls.delete(roomId);
+  if (notifyPeer) {
+    const peerUserId = getDirectPeerUserId(roomId, existing.fromUserId);
+    if (peerUserId) {
+      sendInboxEvent(peerUserId, {
+        type: 'call:incoming_clear',
+        roomId,
+        fromUserId: existing.fromUserId,
+      });
+    }
+  }
+  return existing;
+}
+
 function pushConversationsToUsers(userIds: Iterable<string>): void {
   for (const uid of userIds) {
     const sockets = inboxSockets.get(uid);
@@ -395,6 +458,10 @@ function removeUserSocket(meta: UserSocketMeta): void {
       if (wasTyping) {
         broadcastToRoom(meta.roomId, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
         notifyRoomTypingInbox(meta.roomId, meta.userId, member.name, false);
+      }
+      const pending = pendingCalls.get(meta.roomId);
+      if (pending && pending.fromUserId === meta.userId) {
+        clearPendingCall(meta.roomId, true);
       }
       pushRoomState(meta.roomId);
     }
@@ -743,6 +810,87 @@ app.get('/api/profile/:number', (req: Request, res: Response) => {
     return;
   }
   res.json({ profile: target });
+});
+
+// Authenticated ICE/TURN server configuration for WebRTC voice & video calls
+app.get('/api/calls/ice-servers', requireUser, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!checkIpLimit(req, 60)) {
+    res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+    return;
+  }
+
+  const meteredDomain = (process.env.METERED_DOMAIN ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const meteredApiKey = (process.env.METERED_API_KEY ?? '').trim();
+
+  if (meteredDomain && meteredApiKey) {
+    if (!METERED_DOMAIN_RE.test(meteredDomain)) {
+      console.warn('[SafeChat] METERED_DOMAIN must end with .metered.live — ignoring invalid host.');
+    } else {
+      if (cachedMeteredIce && cachedMeteredIce.expiresAt > Date.now()) {
+        res.json({ iceServers: cachedMeteredIce.servers, turnConfigured: true });
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const url = `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`;
+        const upstream = await fetch(url, { signal: controller.signal });
+        if (upstream.ok) {
+          const parsed = await upstream.json();
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const cleaned = parsed
+              .filter((entry) => entry && typeof entry === 'object' && (typeof entry.urls === 'string' || Array.isArray(entry.urls)))
+              .map((entry) => {
+                const item: { urls: string | string[]; username?: string; credential?: string } = {
+                  urls: Array.isArray(entry.urls) ? entry.urls.map(String) : String(entry.urls),
+                };
+                if (typeof entry.username === 'string') item.username = entry.username;
+                if (typeof entry.credential === 'string') item.credential = entry.credential;
+                return item;
+              });
+            if (cleaned.length > 0) {
+              const servers = [...DEFAULT_STUN_SERVERS, ...cleaned];
+              cachedMeteredIce = { servers, expiresAt: Date.now() + 10 * 60_000 };
+              res.json({ iceServers: servers, turnConfigured: true });
+              return;
+            }
+          }
+        } else {
+          console.warn(`[SafeChat] Metered TURN credentials returned HTTP ${upstream.status}.`);
+        }
+      } catch (err) {
+        console.warn('[SafeChat] Could not reach Metered TURN API:', err instanceof Error ? err.message : 'network error');
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  const turnUsername = (process.env.TURN_USERNAME ?? '').trim();
+  const turnCredential = (process.env.TURN_CREDENTIAL ?? '').trim();
+  const rawTurnUrls = (process.env.TURN_URLS ?? '').trim();
+  if (turnUsername && turnCredential) {
+    const urls = rawTurnUrls
+      ? rawTurnUrls.split(',').map((u) => u.trim()).filter(Boolean)
+      : [
+          'turn:global.relay.metered.ca:80',
+          'turn:global.relay.metered.ca:80?transport=tcp',
+          'turn:global.relay.metered.ca:443',
+          'turns:global.relay.metered.ca:443?transport=tcp',
+        ];
+    res.json({
+      iceServers: [
+        ...DEFAULT_STUN_SERVERS,
+        { urls: 'stun:stun.relay.metered.ca:80' },
+        { urls, username: turnUsername, credential: turnCredential },
+      ],
+      turnConfigured: true,
+    });
+    return;
+  }
+
+  res.json({ iceServers: DEFAULT_STUN_SERVERS, turnConfigured: false });
 });
 
 // Start or reopen a deterministic 1 on 1 chat between two SafeChat numbers (authenticated)
@@ -2106,6 +2254,30 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
       return;
     }
 
+    if (type === 'call:decline_inbox') {
+      if (!inboxUserId) return;
+      const roomId = normalizeConversationId(data.roomId);
+      if (!roomId) return;
+      const pending = pendingCalls.get(roomId);
+      if (!pending) return;
+      const peerUserId = getDirectPeerUserId(roomId, pending.fromUserId);
+      if (peerUserId !== inboxUserId) return;
+      clearPendingCall(roomId, true);
+      const rSet = roomSockets.get(roomId);
+      if (rSet) {
+        for (const sock of rSet) {
+          if (sock.userId === pending.fromUserId && sock.ws.readyState === WebSocket.OPEN) {
+            safeSend(sock.ws, {
+              type: 'call:reject',
+              fromUserId: inboxUserId,
+              reason: 'Declined',
+            });
+          }
+        }
+      }
+      return;
+    }
+
     if (type === 'conversation:join' || type === 'room:join') {
       if (store.settings.maintenanceMode) {
         safeSend(ws, { type: 'user:error', code: 'MAINTENANCE', message: 'SafeChat is currently under maintenance. Please check back soon.' });
@@ -2222,6 +2394,25 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         roomId,
         room: store.getRoomPublicState(roomId),
       });
+      const pending = pendingCalls.get(roomId);
+      if (pending && pending.fromUserId !== userId && Date.now() - pending.createdAt < 60_000) {
+        safeSend(ws, {
+          type: 'call:offer',
+          callKind: pending.callKind,
+          fromUserId: pending.fromUserId,
+          fromName: pending.fromName,
+          fromColor: pending.fromColor,
+          fromAvatarUrl: pending.fromAvatarUrl,
+          sdp: pending.sdp,
+        });
+        for (const candidate of pending.iceCandidates) {
+          safeSend(ws, {
+            type: 'call:ice',
+            fromUserId: pending.fromUserId,
+            candidate,
+          });
+        }
+      }
       pushRoomState(roomId);
       return;
     }
@@ -2481,25 +2672,82 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           });
           return;
         }
-        if (otherSockets.length === 0) {
+        const peerUserId = getDirectPeerUserId(room.id, member.id);
+        const peerInboxCount = peerUserId ? (inboxSockets.get(peerUserId)?.size ?? 0) : 0;
+        if (otherSockets.length === 0 && peerInboxCount === 0) {
           safeSend(ws, {
             type: 'call:unavailable',
             message: 'The other person is not online right now.',
           });
           return;
         }
+
+        // Hold active call offer briefly so answering from another chat connects seamlessly
+        clearPendingCall(room.id, false);
+        const timer = setTimeout(() => {
+          const expired = clearPendingCall(room.id, true);
+          if (expired) {
+            const rSet = roomSockets.get(room.id);
+            if (rSet) {
+              for (const sock of rSet) {
+                if (sock.userId === expired.fromUserId && sock.ws.readyState === WebSocket.OPEN) {
+                  safeSend(sock.ws, {
+                    type: 'call:unavailable',
+                    message: 'No answer.',
+                  });
+                }
+              }
+            }
+          }
+        }, 60_000);
+        pendingCalls.set(room.id, {
+          roomId: room.id,
+          callKind,
+          fromUserId: member.id,
+          fromName: member.name,
+          fromColor: member.avatarColor,
+          fromAvatarUrl: member.avatarUrl || '',
+          sdp: data.sdp,
+          iceCandidates: [],
+          createdAt: Date.now(),
+          timer,
+        });
+
         const offerPayload = {
           type: 'call:offer',
           callKind,
           fromUserId: member.id,
           fromName: member.name,
           fromColor: member.avatarColor,
+          fromAvatarUrl: member.avatarUrl || '',
           sdp: data.sdp,
         };
         for (const other of otherSockets) {
           safeSend(other.ws, offerPayload);
         }
+        if (peerUserId) {
+          sendInboxEvent(peerUserId, {
+            type: 'call:incoming_inbox',
+            roomId: room.id,
+            callKind,
+            fromUserId: member.id,
+            fromName: member.name,
+            fromColor: member.avatarColor,
+            fromAvatarUrl: member.avatarUrl || '',
+          });
+        }
         return;
+      }
+
+      if (type === 'call:ice' && data.candidate) {
+        const pending = pendingCalls.get(room.id);
+        if (pending && pending.fromUserId === member.id && pending.iceCandidates.length < 30) {
+          pending.iceCandidates.push(data.candidate);
+        }
+      }
+
+      if (type === 'call:answer' || type === 'call:reject' || type === 'call:end') {
+        clearPendingCall(room.id, true);
       }
 
       const relayPayload: Record<string, unknown> = {
