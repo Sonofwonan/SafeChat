@@ -29,6 +29,7 @@ import {
   RefreshCw,
   Trash2,
   Users,
+  ZoomIn,
 } from 'lucide-react';
 import type {
   BroadcastBanner,
@@ -118,6 +119,23 @@ export function MessengerClient({
   const [callSeconds, setCallSeconds] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
+
+  // WhatsApp-style Contact Info drawer & full-size profile photo viewer
+  const [contactProfile, setContactProfile] = useState<{
+    name: string;
+    safeNumber: string;
+    color: string;
+    avatarUrl?: string;
+    about?: string;
+    online?: boolean;
+  } | null>(null);
+  const [contactLoading, setContactLoading] = useState(false);
+  const [copiedContactNumber, setCopiedContactNumber] = useState(false);
+  const [photoViewer, setPhotoViewer] = useState<{
+    name: string;
+    color: string;
+    imageUrl?: string;
+  } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -307,6 +325,7 @@ export function MessengerClient({
       const ws = new WebSocket(getWsUrl('/ws'));
       wsRef.current = ws;
 
+      let pingTimer: ReturnType<typeof setInterval> | null = null;
       ws.onopen = () => {
         attempt = 0;
         setConnState('connected');
@@ -317,6 +336,12 @@ export function MessengerClient({
             ...(sessionToken ? { sessionToken } : {}),
           })
         );
+        isTypingRef.current = false;
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
       };
 
       ws.onmessage = (event) => {
@@ -350,8 +375,12 @@ export function MessengerClient({
           });
           setRoomState((prev) => {
             if (!prev) return prev;
-            // Idempotent create guard
-            if (prev.messages.some((m) => m.id === msg.id)) return prev;
+            const existingIdx = prev.messages.findIndex((m) => m.id === msg.id);
+            if (existingIdx >= 0) {
+              const nextMessages = [...prev.messages];
+              nextMessages[existingIdx] = msg;
+              return { ...prev, messages: nextMessages };
+            }
             return {
               ...prev,
               messages: [...prev.messages, msg],
@@ -449,6 +478,18 @@ export function MessengerClient({
           const errMsg = String(data.message ?? 'Action not allowed.');
           const code = String(data.code ?? '');
           const retryAfterMs = typeof data.retryAfterMs === 'number' ? data.retryAfterMs : 0;
+          const failedTempId = typeof data.clientTempId === 'string' ? data.clientTempId : '';
+          if (failedTempId) {
+            setPendingTempIds((prev) => {
+              if (!prev.has(failedTempId)) return prev;
+              const next = new Set(prev);
+              next.delete(failedTempId);
+              return next;
+            });
+            setRoomState((prev) =>
+              prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== failedTempId) } : prev
+            );
+          }
           if (retryAfterMs > 0) {
             setCooldownEndAt(Date.now() + retryAfterMs);
           }
@@ -548,6 +589,10 @@ export function MessengerClient({
       };
 
       ws.onclose = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
         if (intentionallyClosedRef.current) {
           setConnState('closed');
           return;
@@ -565,6 +610,14 @@ export function MessengerClient({
       intentionallyClosedRef.current = true;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      if (isTypingRef.current && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify({ type: 'typing:set', isTyping: false }));
+        } catch {
+          // ignore close race
+        }
+      }
+      isTypingRef.current = false;
       wsRef.current?.close();
     };
   }, [roomId, userId, userName, avatarColor, sessionToken]);
@@ -608,6 +661,50 @@ export function MessengerClient({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     shouldAutoScrollRef.current = true;
     setShowScrollBottom(false);
+  }
+
+  async function openContactProfile(target: {
+    name: string;
+    safeNumber: string;
+    color: string;
+    avatarUrl?: string;
+    about?: string;
+    online?: boolean;
+  }) {
+    setCopiedContactNumber(false);
+    setContactProfile(target);
+    if (!target.safeNumber) return;
+    setContactLoading(true);
+    try {
+      const res = await fetch(`/api/profile/${encodeURIComponent(target.safeNumber)}`, {
+        credentials: 'same-origin',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.profile) {
+        setContactProfile((prev) => {
+          if (!prev || prev.safeNumber !== target.safeNumber) return prev;
+          return {
+            ...prev,
+            name: typeof data.profile.username === 'string' && data.profile.username ? data.profile.username : prev.name,
+            color: typeof data.profile.avatarColor === 'string' && data.profile.avatarColor ? data.profile.avatarColor : prev.color,
+            avatarUrl: typeof data.profile.avatarUrl === 'string' ? data.profile.avatarUrl : prev.avatarUrl,
+            about: typeof data.profile.about === 'string' ? data.profile.about : prev.about,
+          };
+        });
+      }
+    } catch {
+      // keep existing profile fields
+    } finally {
+      setContactLoading(false);
+    }
+  }
+
+  function handleCopyContactNumber(num: string) {
+    if (!num) return;
+    navigator.clipboard?.writeText(formatSafeNumber(num)).catch(() => {});
+    setCopiedContactNumber(true);
+    setTimeout(() => setCopiedContactNumber(false), 1800);
   }
 
   // Derived info
@@ -689,12 +786,32 @@ export function MessengerClient({
       return;
     }
     const id = makeClientId('msg');
+    const optimisticMsg: ChatMessage = {
+      id,
+      roomId,
+      senderId: userId,
+      senderName: userName,
+      senderColor: avatarColor,
+      senderPlan: effectivePlanId,
+      kind,
+      text,
+      imageData,
+      replyTo: replyTo ?? undefined,
+      reactions: {},
+      createdAt: Date.now(),
+    };
     setPendingTempIds((prev) => new Set(prev).add(id));
+    setRoomState((prev) =>
+      prev && !prev.messages.some((m) => m.id === id)
+        ? { ...prev, messages: [...prev.messages, optimisticMsg] }
+        : prev
+    );
     shouldAutoScrollRef.current = true;
 
     ws.send(
       JSON.stringify({
         id,
+        clientTempId: id,
         type: 'message:send',
         kind,
         text,
@@ -1107,8 +1224,6 @@ export function MessengerClient({
         }`
       : anyPeerOnline
       ? 'Online'
-      : peerNumber
-      ? formatSafeNumber(peerNumber)
       : 'Offline';
 
   return (
@@ -1132,9 +1247,21 @@ export function MessengerClient({
             </button>
             <button
               type="button"
-              onClick={() => isGroup && openGroupInfo()}
-              className={`flex min-w-0 items-center gap-2.5 text-left ${isGroup ? 'cursor-pointer' : 'cursor-default'}`}
-              disabled={!isGroup}
+              onClick={() => {
+                if (isGroup) {
+                  openGroupInfo();
+                } else {
+                  openContactProfile({
+                    name: displayPeerName,
+                    safeNumber: primaryPeer?.safeNumber || peerNumber || '',
+                    color: displayPeerColor,
+                    avatarUrl: displayPeerAvatarUrl,
+                    online: anyPeerOnline,
+                  });
+                }
+              }}
+              className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#1F232B]"
+              aria-label={isGroup ? 'View group info' : `View ${headerTitle} profile`}
             >
               <Avatar
                 name={displayPeerName}
@@ -1270,20 +1397,34 @@ export function MessengerClient({
         >
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
-              <Avatar
-                name={displayPeerName}
-                color={displayPeerColor}
-                imageUrl={displayPeerAvatarUrl}
-                size="lg"
-              />
-              <h3 className="mt-3 font-display text-base font-bold text-[#1C1E21] dark:text-white">
-                {displayPeerName}
-              </h3>
-              {peerNumber && (
-                <p className="mt-1 font-mono text-xs tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
-                  {formatSafeNumber(peerNumber)}
-                </p>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (isGroup) {
+                    openGroupInfo();
+                  } else {
+                    openContactProfile({
+                      name: displayPeerName,
+                      safeNumber: primaryPeer?.safeNumber || peerNumber || '',
+                      color: displayPeerColor,
+                      avatarUrl: displayPeerAvatarUrl,
+                      online: anyPeerOnline,
+                    });
+                  }
+                }}
+                className="flex flex-col items-center rounded-2xl p-2 transition-opacity hover:opacity-90"
+                aria-label={isGroup ? 'View group info' : `View ${displayPeerName} profile`}
+              >
+                <Avatar
+                  name={displayPeerName}
+                  color={displayPeerColor}
+                  imageUrl={displayPeerAvatarUrl}
+                  size="lg"
+                />
+                <h3 className="mt-3 font-display text-base font-bold text-[#1C1E21] dark:text-white">
+                  {displayPeerName}
+                </h3>
+              </button>
               {!primaryPeer && (
                 <button
                   type="button"
@@ -1666,17 +1807,22 @@ export function MessengerClient({
 
               {/* Typing indicator bubble */}
               {typingPeers.length > 0 && (
-                <div className="mt-2.5 flex items-end gap-2">
+                <div className="mt-2.5 flex items-end gap-2" role="status" aria-live="polite">
                   <Avatar
                     name={typingPeers[0].name}
                     color={typingPeers[0].avatarColor}
                     imageUrl={typingPeers[0].avatarUrl}
                     size="sm"
                   />
-                  <div className="flex items-center gap-1 rounded-2xl rounded-bl-sm bg-[#F0F2F5] px-4 py-3 dark:bg-[#1F232B]">
-                    <span className="safechat-dot h-2 w-2 rounded-full bg-[#65676B] dark:bg-[#A0A6AE]" />
-                    <span className="safechat-dot h-2 w-2 rounded-full bg-[#65676B] dark:bg-[#A0A6AE]" />
-                    <span className="safechat-dot h-2 w-2 rounded-full bg-[#65676B] dark:bg-[#A0A6AE]" />
+                  <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm bg-[#F0F2F5] px-3.5 py-2.5 dark:bg-[#1F232B]">
+                    <span className="text-xs font-medium text-[#0084FF]">
+                      {isGroup ? `${typingPeers[0].name} is typing` : 'typing'}
+                    </span>
+                    <span className="inline-flex items-center gap-1" aria-hidden="true">
+                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[#0084FF]" />
+                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[#0084FF]" />
+                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[#0084FF]" />
+                    </span>
                   </div>
                 </div>
               )}
@@ -1817,6 +1963,7 @@ export function MessengerClient({
             type="text"
             value={draft}
             onChange={(e) => handleDraftChange(e.target.value)}
+            onBlur={() => sendTyping(false)}
             maxLength={config.rateLimits.maxMessageLength}
             disabled={composerDisabled}
             placeholder={
@@ -2130,7 +2277,20 @@ export function MessengerClient({
                       key={m.id}
                       className="flex items-center justify-between gap-2 rounded-xl border border-[#F1F5F9] px-2.5 py-2 dark:border-[#1A202C]"
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openContactProfile({
+                            name: m.name,
+                            safeNumber: m.safeNumber || '',
+                            color: m.avatarColor,
+                            avatarUrl: m.avatarUrl,
+                            online: m.online,
+                          })
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#19202C]"
+                        aria-label={`View ${m.name} profile`}
+                      >
                         <Avatar
                           name={m.name}
                           color={m.avatarColor}
@@ -2143,12 +2303,12 @@ export function MessengerClient({
                           <p className="truncate text-xs font-semibold text-[#0F172A] dark:text-white">
                             {m.name} {m.id === userId ? '(You)' : ''}
                           </p>
-                          <p className="truncate font-mono text-[10.5px] text-[#64748B] dark:text-[#94A3B8]">
-                            {m.safeNumber ? formatSafeNumber(m.safeNumber) : m.online ? 'Online' : 'Offline'}
+                          <p className="truncate text-[10.5px] text-[#64748B] dark:text-[#94A3B8]">
+                            {m.online ? 'Online' : 'Offline'}
                             {m.isGroupAdmin ? ' · Admin' : ''}
                           </p>
                         </div>
-                      </div>
+                      </button>
                       {isGroupAdmin && m.id !== userId && m.id !== roomState?.creatorId && (
                         <button
                           type="button"
@@ -2176,6 +2336,179 @@ export function MessengerClient({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* WhatsApp-style Contact Info Modal */}
+      {contactProfile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${contactProfile.name} contact info`}
+          onClick={() => setContactProfile(null)}
+        >
+          <div
+            className="w-full max-w-sm overflow-hidden rounded-2xl border border-[#E2E6EC] bg-white shadow-2xl dark:border-[#242C3A] dark:bg-[#111620]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E2E6EC] px-4 py-3 dark:border-[#1E2430]">
+              <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                Contact info
+              </h3>
+              <button
+                type="button"
+                onClick={() => setContactProfile(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1A2230]"
+                aria-label="Close contact info"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center px-6 py-6 text-center">
+              <button
+                type="button"
+                onClick={() =>
+                  setPhotoViewer({
+                    name: contactProfile.name,
+                    color: contactProfile.color,
+                    imageUrl: contactProfile.avatarUrl,
+                  })
+                }
+                className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-[#0084FF]/50"
+                aria-label={`View ${contactProfile.name} profile photo full size`}
+              >
+                <Avatar
+                  name={contactProfile.name}
+                  color={contactProfile.color}
+                  imageUrl={contactProfile.avatarUrl}
+                  size="xl"
+                  online={contactProfile.online}
+                  showPresence={typeof contactProfile.online === 'boolean'}
+                />
+                <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/0 text-white opacity-0 transition-all group-hover:bg-black/35 group-hover:opacity-100">
+                  <ZoomIn className="h-6 w-6" />
+                </span>
+              </button>
+
+              <h4 className="mt-4 font-display text-xl font-bold text-[#0F172A] dark:text-white">
+                {contactProfile.name}
+              </h4>
+              {typeof contactProfile.online === 'boolean' && (
+                <p
+                  className={`mt-0.5 text-xs font-medium ${
+                    contactProfile.online ? 'text-[#16A34A]' : 'text-[#64748B] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  {contactProfile.online ? 'Online' : 'Offline'}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setPhotoViewer({
+                    name: contactProfile.name,
+                    color: contactProfile.color,
+                    imageUrl: contactProfile.avatarUrl,
+                  })
+                }
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#F1F5F9] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#E2E8F0] dark:bg-[#1A2230] dark:text-slate-100 dark:hover:bg-[#242C3A]"
+              >
+                <ZoomIn className="h-3.5 w-3.5 text-[#0084FF]" />
+                <span>View photo</span>
+              </button>
+            </div>
+
+            <div className="space-y-3 border-t border-[#E2E6EC] bg-[#F8FAFC] px-5 py-4 dark:border-[#1E2430] dark:bg-[#0B0E14]">
+              {contactProfile.safeNumber ? (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E6EC] bg-white px-3.5 py-3 dark:border-[#242C3A] dark:bg-[#111620]">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                      SafeChat number
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[#0F172A] dark:text-white">
+                      {formatSafeNumber(contactProfile.safeNumber)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyContactNumber(contactProfile.safeNumber)}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E6EC] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#E2E8F0] dark:border-[#242C3A] dark:bg-[#19202C] dark:text-white dark:hover:bg-[#242C3A]"
+                  >
+                    {copiedContactNumber ? (
+                      <Check className="h-3.5 w-3.5 text-[#16A34A]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedContactNumber ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {(contactProfile.about || contactLoading) && (
+                <div className="rounded-xl border border-[#E2E6EC] bg-white px-3.5 py-3 dark:border-[#242C3A] dark:bg-[#111620]">
+                  <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">About</p>
+                  <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed text-[#0F172A] dark:text-slate-200">
+                    {contactProfile.about || 'Loading...'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-size Profile Photo Viewer */}
+      {photoViewer && (
+        <div
+          className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-black/92 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${photoViewer.name} profile photo`}
+          onClick={() => setPhotoViewer(null)}
+        >
+          <div
+            className="absolute inset-x-0 top-0 flex items-center justify-between px-4 py-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="truncate font-display text-base font-semibold text-white">
+              {photoViewer.name}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPhotoViewer(null)}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+              aria-label="Close profile photo"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          {photoViewer.imageUrl ? (
+            <img
+              src={photoViewer.imageUrl}
+              alt={`${photoViewer.name} full size profile photo`}
+              referrerPolicy="no-referrer"
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[82vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+            />
+          ) : (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-72 w-72 sm:h-96 sm:w-96 items-center justify-center rounded-3xl font-display text-7xl sm:text-8xl font-bold text-white shadow-2xl"
+              style={{ backgroundColor: photoViewer.color }}
+            >
+              {photoViewer.name
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((p) => p[0])
+                .join('')
+                .toUpperCase() || '?'}
+            </div>
+          )}
         </div>
       )}
     </div>

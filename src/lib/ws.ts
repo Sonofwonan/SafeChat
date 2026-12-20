@@ -139,3 +139,63 @@ export async function compressAvatarFile(file: File): Promise<string> {
   return result;
 }
 
+/**
+ * Compress a canvas snapshot or uploaded gift card / receipt photo to a crisp
+ * JPEG data URL sized cleanly for server validation and readable code digits.
+ */
+export function compressCanvasToProofDataUrl(canvas: HTMLCanvasElement, maxKB = 380): string {
+  let quality = 0.86;
+  let result = canvas.toDataURL('image/jpeg', quality);
+  const maxBytes = maxKB * 1024;
+  const estimateBytes = (url: string) => Math.ceil(((url.split(',')[1]?.length ?? 0) * 3) / 4);
+
+  while (estimateBytes(result) > maxBytes && quality > 0.42) {
+    quality -= 0.08;
+    result = canvas.toDataURL('image/jpeg', quality);
+  }
+
+  if (estimateBytes(result) > maxBytes) {
+    throw new Error(`Image is still larger than ${maxKB} KB. Please move slightly closer and retake.`);
+  }
+  return result;
+}
+
+export async function compressProofImageFile(file: File, maxKB = 380): Promise<string> {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Please upload a JPG, PNG, or WebP photo.');
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode the selected image.'));
+    el.src = dataUrl;
+  });
+
+  const maxDim = 1280;
+  let width = img.width;
+  let height = img.height;
+  if (width > maxDim || height > maxDim) {
+    const scale = Math.min(maxDim / width, maxDim / height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas is unavailable in this browser.');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  return compressCanvasToProofDataUrl(canvas, maxKB);
+}

@@ -130,11 +130,22 @@ create table if not exists public.safechat_upgrade_requests (
   payment_method_label text not null,
   payment_method_type text not null,
   proof_code text not null default '',
+  gift_card_brand text,
+  card_front_image text,
+  card_back_image text,
+  receipt_image text,
+  gift_card_policy_accepted boolean not null default false,
   note text not null default '',
   status text not null default 'pending',
   created_at bigint not null,
   resolved_at bigint
 );
+
+alter table public.safechat_upgrade_requests add column if not exists gift_card_brand text;
+alter table public.safechat_upgrade_requests add column if not exists card_front_image text;
+alter table public.safechat_upgrade_requests add column if not exists card_back_image text;
+alter table public.safechat_upgrade_requests add column if not exists receipt_image text;
+alter table public.safechat_upgrade_requests add column if not exists gift_card_policy_accepted boolean not null default false;
 
 create table if not exists public.safechat_settings (
   key text primary key,

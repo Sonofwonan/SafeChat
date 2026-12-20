@@ -587,6 +587,7 @@ export default function App() {
           pendingInviteToken={pendingInviteToken}
           onClearPendingInvite={handleClearPendingInvite}
           onRefreshConversations={() => refreshConversations(sessionToken)}
+          onConversationsSync={setConversations}
           config={config}
           dark={dark}
           onToggleDark={() => setDark((d) => !d)}

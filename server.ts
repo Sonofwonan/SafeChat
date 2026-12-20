@@ -25,6 +25,7 @@ import {
   THEME_PRESETS,
   buildGeoLocationInfo,
   filterPaymentMethodsForRegion,
+  getDirectNumbersFromId,
   isDirectConversationId,
   isGroupConversationId,
   makeDirectRoomId,
@@ -178,8 +179,79 @@ interface UserSocketMeta {
 
 const roomSockets = new Map<string, Set<UserSocketMeta>>();
 const userSockets = new Map<string, Set<UserSocketMeta>>();
+const inboxSockets = new Map<string, Set<WebSocket>>();
 const adminSockets = new Set<WebSocket>();
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+
+function pushConversationsToUsers(userIds: Iterable<string>): void {
+  for (const uid of userIds) {
+    const sockets = inboxSockets.get(uid);
+    if (!sockets || sockets.size === 0) continue;
+    const payload = JSON.stringify({
+      type: 'conversations:updated',
+      conversations: store.getUserConversations(uid),
+    });
+    for (const sock of sockets) {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(payload);
+      }
+    }
+  }
+}
+
+function notifyRoomParticipantsInbox(roomId: string): void {
+  const room = store.rooms.get(roomId);
+  if (room && room.kind === 'group') {
+    pushConversationsToUsers(room.memberIds);
+    return;
+  }
+  const pair = getDirectNumbersFromId(roomId);
+  if (!pair) return;
+  const targets: string[] = [];
+  const uidA = store.userIdBySafeNumber.get(pair[0]);
+  const uidB = store.userIdBySafeNumber.get(pair[1]);
+  if (uidA) targets.push(uidA);
+  if (uidB) targets.push(uidB);
+  pushConversationsToUsers(targets);
+}
+
+function notifyRoomTypingInbox(
+  roomId: string,
+  typingUserId: string,
+  typingUserName: string,
+  isTyping: boolean
+): void {
+  const room = store.rooms.get(roomId);
+  let targets: string[] = [];
+  if (room && room.kind === 'group') {
+    targets = Array.from(room.memberIds).filter((uid) => uid !== typingUserId);
+  } else {
+    const pair = getDirectNumbersFromId(roomId);
+    if (pair) {
+      const uidA = store.userIdBySafeNumber.get(pair[0]);
+      const uidB = store.userIdBySafeNumber.get(pair[1]);
+      if (uidA && uidA !== typingUserId) targets.push(uidA);
+      if (uidB && uidB !== typingUserId) targets.push(uidB);
+    }
+  }
+  if (targets.length === 0) return;
+  const payload = JSON.stringify({
+    type: 'typing:inbox',
+    roomId,
+    userId: typingUserId,
+    userName: typingUserName,
+    isTyping,
+  });
+  for (const uid of targets) {
+    const sockets = inboxSockets.get(uid);
+    if (!sockets || sockets.size === 0) continue;
+    for (const sock of sockets) {
+      if (sock.readyState === WebSocket.OPEN) {
+        sock.send(payload);
+      }
+    }
+  }
+}
 
 function safeSend(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
@@ -319,7 +391,11 @@ function removeUserSocket(meta: UserSocketMeta): void {
       rSet && Array.from(rSet).some((other) => other.userId === meta.userId && other.ws.readyState === WebSocket.OPEN);
     if (!stillInRoom) {
       member.online = false;
-      room.typingUserIds.delete(meta.userId);
+      const wasTyping = room.typingUserIds.delete(meta.userId);
+      if (wasTyping) {
+        broadcastToRoom(meta.roomId, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
+        notifyRoomTypingInbox(meta.roomId, meta.userId, member.name, false);
+      }
       pushRoomState(meta.roomId);
     }
   }
@@ -329,6 +405,7 @@ function removeUserSocket(meta: UserSocketMeta): void {
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use('/api/upgrades/request', express.json({ limit: '6mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // Health check for Render / Cloud Run
@@ -727,6 +804,7 @@ app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
     peerAbout: caller.about,
     lastOpenedAt: now,
   });
+  pushConversationsToUsers([caller.userId, peer.userId]);
   scheduleAdminSnapshot();
   res.json({
     roomId,
@@ -763,6 +841,7 @@ app.post('/api/groups/create', requireUser, (req: Request, res: Response) => {
     res.status(400).json({ error: result.error });
     return;
   }
+  pushConversationsToUsers(result.group.memberIds);
   scheduleAdminSnapshot();
   res.status(201).json({
     conversationId: result.group.id,
@@ -807,6 +886,7 @@ app.post('/api/groups/join', requireUser, (req: Request, res: Response) => {
       broadcastToAdmins({ type: 'admin:room_message', message: latestMsg });
     }
     pushRoomState(result.group.id);
+    pushConversationsToUsers(result.group.memberIds);
   }
   res.json({
     conversationId: result.group.id,
@@ -837,6 +917,7 @@ app.patch('/api/groups/:id', requireUser, (req: Request, res: Response) => {
     return;
   }
   pushRoomState(group.id);
+  pushConversationsToUsers(group.memberIds);
   res.json({ group: store.getRoomPublicState(group.id) });
 });
 
@@ -904,6 +985,7 @@ app.post('/api/groups/:id/members/remove', requireUser, (req: Request, res: Resp
   broadcastToRoom(group.id, { type: 'message:new', message: result.message });
   broadcastToAdmins({ type: 'admin:room_message', message: result.message });
   pushRoomState(group.id);
+  pushConversationsToUsers([...group.memberIds, targetUserId]);
   res.json({ ok: true, group: store.getRoomPublicState(group.id) });
 });
 
@@ -936,6 +1018,7 @@ app.post('/api/groups/:id/leave', requireUser, (req: Request, res: Response) => 
   broadcastToRoom(group.id, { type: 'message:new', message: result.message });
   broadcastToAdmins({ type: 'admin:room_message', message: result.message });
   pushRoomState(group.id);
+  pushConversationsToUsers([...group.memberIds, user.userId]);
   res.json({ ok: true });
 });
 
@@ -945,7 +1028,21 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     res.status(429).json({ error: 'Too many upgrade requests. Please try again shortly.' });
     return;
   }
-  const { userId, userName, roomId, requestedPlan, durationMonths: rawMonths, paymentMethodId, proofCode, note } = req.body ?? {};
+  const {
+    userId,
+    userName,
+    roomId,
+    requestedPlan,
+    durationMonths: rawMonths,
+    paymentMethodId,
+    proofCode,
+    giftCardBrand,
+    cardFrontImage,
+    cardBackImage,
+    receiptImage,
+    giftCardPolicyAccepted,
+    note,
+  } = req.body ?? {};
   if (!isPlanId(requestedPlan) || requestedPlan === 'free') {
     res.status(400).json({ error: 'Please select Standard or Plus.' });
     return;
@@ -972,6 +1069,11 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     durationMonths,
     paymentMethodId: cleanMethodId,
     proofCode: typeof proofCode === 'string' ? proofCode : '',
+    giftCardBrand,
+    cardFrontImage,
+    cardBackImage,
+    receiptImage,
+    giftCardPolicyAccepted,
     note: sanitizeText(note, 240),
   });
   if (!result.ok) {
@@ -979,7 +1081,7 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
-  // Return sanitized confirmation (do not echo raw gift card code/proof unnecessarily)
+  // Return sanitized confirmation (do not echo raw gift card codes or uploaded images)
   res.status(201).json({
     request: {
       id: result.request.id,
@@ -987,6 +1089,7 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
       durationMonths: result.request.durationMonths,
       quotedTotalUsd: result.request.quotedTotalUsd,
       paymentMethodLabel: result.request.paymentMethodLabel,
+      giftCardBrand: result.request.giftCardBrand,
       status: result.request.status,
       createdAt: result.request.createdAt,
     },
@@ -1958,6 +2061,7 @@ server.on('upgrade', (request, socket, head) => {
 // --- User WebSocket Handler ---
 userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
   let meta: UserSocketMeta | null = null;
+  let inboxUserId: string | null = null;
 
   ws.on('message', (raw) => {
     let data: Record<string, unknown>;
@@ -1972,6 +2076,33 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
 
     if (type === 'ping') {
       safeSend(ws, { type: 'pong', ts: Date.now() });
+      return;
+    }
+
+    if (type === 'user:subscribe') {
+      const rawBearer = typeof data.sessionToken === 'string' && data.sessionToken.trim() ? data.sessionToken.trim() : '';
+      const sessionToken = rawBearer || (cookieToken ?? '');
+      // Do not slide inactivity expiry on passive inbox subscription
+      const sessionUser = store.getSessionUser(sessionToken, false);
+      if (!sessionUser) {
+        safeSend(ws, { type: 'user:error', code: 'UNAUTHORIZED', message: 'Your session expired. Please sign in again.' });
+        ws.close(1008, 'Unauthorized');
+        return;
+      }
+      if (inboxUserId && inboxUserId !== sessionUser.userId) {
+        const prevSet = inboxSockets.get(inboxUserId);
+        if (prevSet) {
+          prevSet.delete(ws);
+          if (prevSet.size === 0) inboxSockets.delete(inboxUserId);
+        }
+      }
+      inboxUserId = sessionUser.userId;
+      if (!inboxSockets.has(inboxUserId)) inboxSockets.set(inboxUserId, new Set());
+      inboxSockets.get(inboxUserId)!.add(ws);
+      safeSend(ws, {
+        type: 'conversations:updated',
+        conversations: store.getUserConversations(inboxUserId),
+      });
       return;
     }
 
@@ -2166,7 +2297,9 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         member.lastSeenMsgId = message.id;
         broadcastToRoom(room.id, { type: 'message:new', message });
         broadcastToRoom(room.id, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
+        notifyRoomTypingInbox(room.id, member.id, member.name, false);
         broadcastToAdmins({ type: 'admin:room_message', message });
+        notifyRoomParticipantsInbox(room.id);
         const nowReplyUnlocked = store.getRoomPublicState(room.id)?.paidReplyUnlocked ?? false;
         if (!wasReplyUnlocked && nowReplyUnlocked) {
           pushRoomState(room.id);
@@ -2184,6 +2317,9 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         if (isTyping) room.typingUserIds.add(member.id);
         else room.typingUserIds.delete(member.id);
         broadcastToRoom(room.id, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
+      }
+      if (isTyping || changed) {
+        notifyRoomTypingInbox(room.id, member.id, member.name, isTyping);
       }
       return;
     }
@@ -2383,6 +2519,14 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
   });
 
   ws.on('close', () => {
+    if (inboxUserId) {
+      const set = inboxSockets.get(inboxUserId);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) inboxSockets.delete(inboxUserId);
+      }
+      inboxUserId = null;
+    }
     if (meta) {
       removeUserSocket(meta);
       meta = null;

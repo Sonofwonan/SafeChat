@@ -157,6 +157,7 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
   const [auditSearch, setAuditSearch] = useState('');
   const [auditCat, setAuditCat] = useState<string>('all');
   const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [proofPreview, setProofPreview] = useState<{ src: string; label: string } | null>(null);
 
   const selectedRoomRef = useRef<string | null>(null);
   selectedRoomRef.current = selectedRoomId;
@@ -1853,10 +1854,66 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
                               {req.quotedTotalUsd ? ` · $${req.quotedTotalUsd}` : ''}
                             </td>
                             <td className="px-4 py-3 text-[#1C1E21] dark:text-[#E5E7EB]">
-                              {req.paymentMethodLabel || 'Manual'}
+                              <div className="space-y-0.5">
+                                <p>{req.paymentMethodLabel || 'Manual'}</p>
+                                {req.giftCardBrand && (
+                                  <p className="text-[11px] font-semibold text-[#0084FF]">
+                                    {req.giftCardBrand === 'razer_gold'
+                                      ? 'Razer Gold'
+                                      : req.giftCardBrand === 'apple'
+                                      ? 'Apple Gift Card'
+                                      : 'Steam Gift Card'}
+                                  </p>
+                                )}
+                                {req.giftCardPolicyAccepted && (
+                                  <p className="inline-flex items-center gap-1 text-[10px] font-medium text-[#16A34A]">
+                                    <ShieldCheck className="h-3 w-3" /> New &amp; ≤12h confirmed
+                                  </p>
+                                )}
+                              </div>
                             </td>
                             <td className="px-4 py-3">
-                              {req.proofCode ? (
+                              {req.cardFrontImage || req.cardBackImage || req.receiptImage ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {(
+                                    [
+                                      { label: 'Front', src: req.cardFrontImage },
+                                      { label: 'Back', src: req.cardBackImage },
+                                      { label: 'Receipt', src: req.receiptImage },
+                                    ] as const
+                                  )
+                                    .filter(
+                                      (item): item is { label: 'Front' | 'Back' | 'Receipt'; src: string } =>
+                                        typeof item.src === 'string' &&
+                                        /^data:image\/(jpeg|png|webp);base64,/i.test(item.src)
+                                    )
+                                    .map((item) => (
+                                      <button
+                                        key={item.label}
+                                        type="button"
+                                        onClick={() =>
+                                          setProofPreview({
+                                            src: item.src,
+                                            label: `${req.userName} · ${item.label}${
+                                              req.giftCardBrand ? ` (${req.giftCardBrand.replace('_', ' ')})` : ''
+                                            }`,
+                                          })
+                                        }
+                                        className="group overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F8FAFC] text-center transition-colors hover:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#0B0E14]"
+                                        title={`Inspect ${item.label}`}
+                                      >
+                                        <img
+                                          src={item.src}
+                                          alt={`${req.userName} ${item.label}`}
+                                          className="h-10 w-14 object-cover"
+                                        />
+                                        <span className="block px-1 py-0.5 text-[9px] font-semibold text-[#65676B] group-hover:text-[#0084FF] dark:text-[#A0A6AE]">
+                                          {item.label}
+                                        </span>
+                                      </button>
+                                    ))}
+                                </div>
+                              ) : req.proofCode ? (
                                 <div className="flex items-center gap-1.5">
                                   <span className="max-w-[180px] truncate font-mono text-[11px] text-[#1C1E21] dark:text-white" title={req.proofCode}>
                                     {req.proofCode}
@@ -2983,6 +3040,38 @@ export function AdminConsole({ token, onSignOut, onBackToChat, onConfigChanged }
           ) : null}
         </div>
       </main>
+
+      {proofPreview && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={proofPreview.label}
+          onClick={() => setProofPreview(null)}
+        >
+          <div
+            className="w-full max-w-3xl overflow-hidden rounded-2xl border border-white/15 bg-[#111620] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p className="truncate text-sm font-semibold text-white">{proofPreview.label}</p>
+              <button
+                type="button"
+                onClick={() => setProofPreview(null)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
+                aria-label="Close proof image"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <img
+              src={proofPreview.src}
+              alt={proofPreview.label}
+              className="max-h-[76vh] w-full rounded-xl bg-black/40 object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

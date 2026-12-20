@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   ConversationItem,
   ConversationKind,
+  GiftCardBrand,
   GlobalSettings,
   GroupInvitePreview,
   PaymentMethodConfig,
@@ -27,6 +28,7 @@ import type {
 } from '../shared/types.ts';
 import {
   AVATAR_COLORS,
+  GIFT_CARD_BRAND_IDS,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
   getDirectNumbersFromId,
@@ -156,10 +158,10 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     type: 'gift_card',
     label: 'Gift Cards',
     enabled: true,
-    networkOrRegion: 'Apple · Amazon · Steam · Google Play',
-    instructions: 'Accepted brands can be customized in Admin. Enter the card brand, value, and redemption code below.',
-    requiresProofCode: true,
-    proofLabel: 'Gift Card Brand & Redemption Code',
+    networkOrRegion: 'Apple · Razer Gold · Steam',
+    instructions: 'Select Apple, Razer Gold, or Steam below. Scan or upload the card front, scratched back, and purchase receipt (within 12 hours). Partially used cards are not accepted.',
+    requiresProofCode: false,
+    proofLabel: 'Scanned Card & Receipt Photos',
     allowedRegions: ['us', 'europe', 'africa', 'other'],
   },
   {
@@ -2198,14 +2200,66 @@ export class SafeChatStore {
     durationMonths: BillingDurationMonths;
     paymentMethodId: string;
     proofCode: string;
+    giftCardBrand?: unknown;
+    cardFrontImage?: unknown;
+    cardBackImage?: unknown;
+    receiptImage?: unknown;
+    giftCardPolicyAccepted?: unknown;
     note: string;
   }): { ok: true; request: UpgradeRequest } | { ok: false; error: string } {
     const method = this.paymentMethods.find((pm) => pm.id === params.paymentMethodId && pm.enabled);
     if (!method) {
       return { ok: false, error: 'Selected payment method is not currently available.' };
     }
-    const cleanProof = sanitizeText(params.proofCode, 200);
-    if (method.requiresProofCode && !cleanProof) {
+
+    const SAFE_PROOF_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+    const MAX_PROOF_IMAGE_CHARS = 1_400_000;
+    const validateProofImage = (raw: unknown): string | null => {
+      if (typeof raw !== 'string') return null;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > MAX_PROOF_IMAGE_CHARS) return null;
+      if (!SAFE_PROOF_IMAGE_RE.test(trimmed)) return null;
+      return trimmed;
+    };
+
+    let cleanProof = sanitizeText(params.proofCode, 200);
+    let giftCardBrand: GiftCardBrand | undefined;
+    let cardFrontImage: string | undefined;
+    let cardBackImage: string | undefined;
+    let receiptImage: string | undefined;
+    let giftCardPolicyAccepted = false;
+
+    if (method.type === 'gift_card') {
+      const candidateBrand = typeof params.giftCardBrand === 'string' ? params.giftCardBrand.trim() : '';
+      if (!GIFT_CARD_BRAND_IDS.has(candidateBrand as GiftCardBrand)) {
+        return { ok: false, error: 'Please select Apple, Razer Gold, or Steam Gift Card.' };
+      }
+      giftCardBrand = candidateBrand as GiftCardBrand;
+
+      const front = validateProofImage(params.cardFrontImage);
+      const back = validateProofImage(params.cardBackImage);
+      const receipt = validateProofImage(params.receiptImage);
+      if (!front) {
+        return { ok: false, error: 'Please scan or upload a clear photo of the card front.' };
+      }
+      if (!back) {
+        return { ok: false, error: 'Please scan or upload a clear photo of the card back showing the code.' };
+      }
+      if (!receipt) {
+        return { ok: false, error: 'Please scan or upload a clear photo of the purchase receipt (within 12 hours).' };
+      }
+      if (params.giftCardPolicyAccepted !== true) {
+        return {
+          ok: false,
+          error: 'Please confirm that the card is brand new, unused, and purchased within the last 12 hours.',
+        };
+      }
+      cardFrontImage = front;
+      cardBackImage = back;
+      receiptImage = receipt;
+      giftCardPolicyAccepted = true;
+      cleanProof = '';
+    } else if (method.requiresProofCode && !cleanProof) {
       return { ok: false, error: `Please enter your ${method.proofLabel}.` };
     }
 
@@ -2228,6 +2282,11 @@ export class SafeChatStore {
       paymentMethodLabel: method.label,
       paymentMethodType: method.type,
       proofCode: cleanProof,
+      giftCardBrand,
+      cardFrontImage,
+      cardBackImage,
+      receiptImage,
+      giftCardPolicyAccepted,
       note: sanitizeText(params.note, 240),
       status: 'pending',
       createdAt: Date.now(),
@@ -2235,12 +2294,15 @@ export class SafeChatStore {
     this.upgradeRequests.unshift(req);
     if (this.upgradeRequests.length > 100) this.upgradeRequests.length = 100;
     persistence.saveUpgradeRequest(req);
-    // Never write raw gift card codes or TX proofs into the general audit log
+    // Never write raw gift card codes, images, or TX proofs into the general audit log
+    const brandNote = giftCardBrand
+      ? ` (${giftCardBrand === 'razer_gold' ? 'Razer Gold' : giftCardBrand === 'apple' ? 'Apple' : 'Steam'} scan + receipt)`
+      : '';
     this.addAudit(
       'subscription',
       'info',
       req.userName,
-      `Submitted ${plan.name} (${durationMonths} mo, $${quotedTotalUsd}) payment via ${method.label}${req.roomId ? ` (chat ${req.roomId})` : ''}.`,
+      `Submitted ${plan.name} (${durationMonths} mo, $${quotedTotalUsd}) payment via ${method.label}${brandNote}${req.roomId ? ` (chat ${req.roomId})` : ''}.`,
       req.roomId || undefined
     );
     return { ok: true, request: req };

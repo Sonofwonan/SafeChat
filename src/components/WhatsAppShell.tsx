@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Lock,
   MessageSquarePlus,
@@ -18,7 +18,7 @@ import type {
   UserProfile,
 } from '../../shared/types';
 import { AVATAR_COLORS, formatSafeNumber, normalizeSafeNumber } from '../../shared/types';
-import { formatTime } from '../lib/ws';
+import { formatTime, getWsUrl } from '../lib/ws';
 import { Avatar } from './Avatar';
 import { MessengerClient } from './MessengerClient';
 
@@ -43,6 +43,7 @@ interface WhatsAppShellProps {
   pendingInviteToken?: string;
   onClearPendingInvite?: () => void;
   onRefreshConversations?: () => void;
+  onConversationsSync?: (conversations: ConversationItem[]) => void;
   config: PublicAppConfig;
   dark: boolean;
   onToggleDark: () => void;
@@ -74,6 +75,7 @@ export function WhatsAppShell({
   pendingInviteToken = '',
   onClearPendingInvite,
   onRefreshConversations,
+  onConversationsSync,
   config,
   dark,
   onToggleDark,
@@ -101,7 +103,118 @@ export function WhatsAppShell({
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [joiningInvite, setJoiningInvite] = useState(false);
 
+  // Live typing status per conversation room (received via inbox WebSocket)
+  const [typingByRoom, setTypingByRoom] = useState<Record<string, { userId: string; userName: string }>>({});
+  const typingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
   const hasActiveChat = Boolean(activeRoomId && activePeer);
+
+  // Live inbox WebSocket so new conversations and incoming message previews appear instantly
+  useEffect(() => {
+    let closed = false;
+    let attempt = 0;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+    function connectInbox() {
+      if (closed) return;
+      ws = new WebSocket(getWsUrl('/ws'));
+
+      ws.onopen = () => {
+        attempt = 0;
+        ws?.send(
+          JSON.stringify({
+            type: 'user:subscribe',
+            ...(sessionToken ? { sessionToken } : {}),
+          })
+        );
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data) as {
+            type?: string;
+            conversations?: ConversationItem[];
+            roomId?: string;
+            userId?: string;
+            userName?: string;
+            isTyping?: boolean;
+          };
+          if (data.type === 'conversations:updated' && Array.isArray(data.conversations)) {
+            onConversationsSync?.(data.conversations);
+            return;
+          }
+          if (
+            data.type === 'typing:inbox' &&
+            typeof data.roomId === 'string' &&
+            typeof data.userId === 'string' &&
+            data.userId !== profile.userId
+          ) {
+            const roomId = data.roomId;
+            const prevTimer = typingTimersRef.current[roomId];
+            if (prevTimer) {
+              clearTimeout(prevTimer);
+              delete typingTimersRef.current[roomId];
+            }
+            if (data.isTyping) {
+              const userId = data.userId;
+              const userName = typeof data.userName === 'string' ? data.userName : 'Someone';
+              setTypingByRoom((prev) => ({ ...prev, [roomId]: { userId, userName } }));
+              typingTimersRef.current[roomId] = setTimeout(() => {
+                setTypingByRoom((prev) => {
+                  if (!prev[roomId]) return prev;
+                  const next = { ...prev };
+                  delete next[roomId];
+                  return next;
+                });
+                delete typingTimersRef.current[roomId];
+              }, 6000);
+            } else {
+              setTypingByRoom((prev) => {
+                if (!prev[roomId]) return prev;
+                const next = { ...prev };
+                delete next[roomId];
+                return next;
+              });
+            }
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (closed) return;
+        attempt += 1;
+        const delay = Math.min(8000, 1000 * Math.pow(1.4, attempt));
+        reconnectTimer = setTimeout(connectInbox, delay);
+      };
+    }
+
+    connectInbox();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      for (const timer of Object.values(typingTimersRef.current)) {
+        clearTimeout(timer);
+      }
+      typingTimersRef.current = {};
+      ws?.close();
+    };
+  }, [profile.userId, sessionToken, onConversationsSync]);
 
   useEffect(() => {
     if (!pendingInviteToken) {
@@ -608,12 +721,25 @@ export function WhatsAppShell({
                             </span>
                           ) : null}
                         </div>
-                        <p className="mt-0.5 truncate text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-                          {item.lastMessagePreview ||
-                            (isGroup
-                              ? `${item.memberCount ?? 1} member${(item.memberCount ?? 1) === 1 ? '' : 's'}`
-                              : formatSafeNumber(item.peerNumber))}
-                        </p>
+                        {typingByRoom[item.roomId] ? (
+                          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[13px] font-medium text-[#0084FF]">
+                            <span className="truncate">
+                              {isGroup ? `${typingByRoom[item.roomId].userName} is typing` : 'typing'}
+                            </span>
+                            <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
+                              <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                              <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                              <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="mt-0.5 truncate text-[13px] text-[#64748B] dark:text-[#94A3B8]">
+                            {item.lastMessagePreview ||
+                              (isGroup
+                                ? `${item.memberCount ?? 1} member${(item.memberCount ?? 1) === 1 ? '' : 's'}`
+                                : 'Tap to chat')}
+                          </p>
+                        )}
                       </div>
                     </button>
                   </li>

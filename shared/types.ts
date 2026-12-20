@@ -600,6 +600,54 @@ export interface RoomPublicState {
   createdAt: number;
 }
 
+export type GiftCardBrand = 'apple' | 'razer_gold' | 'steam';
+
+export interface GiftCardBrandOption {
+  id: GiftCardBrand;
+  label: string;
+  shortLabel: string;
+  tagline: string;
+  codeHint: string;
+  frontHint: string;
+  backHint: string;
+  accentColor: string;
+}
+
+export const GIFT_CARD_BRAND_OPTIONS: GiftCardBrandOption[] = [
+  {
+    id: 'apple',
+    label: 'Apple Gift Card',
+    shortLabel: 'Apple',
+    tagline: 'White physical card with multicolor Apple logo',
+    codeHint: 'Peel or gently scratch the silver strip on the back to reveal the 16-digit code starting with X.',
+    frontHint: 'Show the entire front face clearly with the multicolor Apple logo and card border inside the frame.',
+    backHint: 'Gently peel or scratch off the silver panel so the full 16-character code and barcode are sharp and readable.',
+    accentColor: '#1C1E21',
+  },
+  {
+    id: 'razer_gold',
+    label: 'Razer Gold Gift Card',
+    shortLabel: 'Razer Gold',
+    tagline: 'Black & gold prepaid gaming card',
+    codeHint: 'Gently scratch off the silver box on the back to reveal the full PIN and keep the serial number visible.',
+    frontHint: 'Capture the full dark front face with the Razer Gold emblem and denomination clearly visible.',
+    backHint: 'Scratch the metallic PIN strip cleanly and capture the PIN, serial number, and barcode without glare.',
+    accentColor: '#059669',
+  },
+  {
+    id: 'steam',
+    label: 'Steam Gift Card',
+    shortLabel: 'Steam',
+    tagline: 'Blue-cyan gaming card with Steam logo',
+    codeHint: 'Gently scratch off the silver panel on the back to reveal the full 15-character wallet code.',
+    frontHint: 'Show the full front of the Steam card with the logo and dollar value clearly readable.',
+    backHint: 'Scratch the silver panel gently so the entire 15-character wallet code and barcode are sharp.',
+    accentColor: '#1D4ED8',
+  },
+];
+
+export const GIFT_CARD_BRAND_IDS: ReadonlySet<GiftCardBrand> = new Set(['apple', 'razer_gold', 'steam']);
+
 export interface UpgradeRequest {
   id: string;
   userId: string;
@@ -613,6 +661,11 @@ export interface UpgradeRequest {
   paymentMethodLabel: string;
   paymentMethodType: PaymentMethodType;
   proofCode: string;
+  giftCardBrand?: GiftCardBrand;
+  cardFrontImage?: string;
+  cardBackImage?: string;
+  receiptImage?: string;
+  giftCardPolicyAccepted?: boolean;
   note: string;
   status: 'pending' | 'approved' | 'declined';
   createdAt: number;
