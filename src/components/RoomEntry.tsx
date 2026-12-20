@@ -201,7 +201,11 @@ export function RoomEntry({
     try {
       const res = await fetch('/api/account/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+        },
         body: JSON.stringify({
           fullName: fullName.trim(),
           username: username.trim() || fullName.trim().split(/\s+/)[0],
@@ -258,7 +262,11 @@ export function RoomEntry({
     try {
       const res = await fetch('/api/account/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+        },
         body: JSON.stringify({
           safeNumber: clean,
           password: loginPassword,

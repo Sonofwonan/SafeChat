@@ -64,7 +64,8 @@ export interface InternalRoom {
 const MAX_ROOM_MESSAGES = 200;
 const MAX_AUDIT_ENTRIES = 300;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const USER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const USER_SESSION_IDLE_MS = 20 * 60 * 1000; // 20-minute inactivity timeout
+const SESSION_PERSIST_INTERVAL_MS = 30 * 1000;
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_LOCKOUT_MS = 2 * 60 * 1000;
 
@@ -374,7 +375,7 @@ export class SafeChatStore {
   private restrictedUsers = new Set<string>();
   public accountsByUserId = new Map<string, StoredAccountRecord>();
   public userIdBySafeNumber = new Map<string, string>();
-  private userSessions = new Map<string, { userId: string; expiresAt: number; createdAt: number }>(); // tokenHash -> session
+  private userSessions = new Map<string, { userId: string; expiresAt: number; createdAt: number; lastPersistedAt?: number }>(); // tokenHash -> session
   private conversationsByUserId = new Map<string, Map<string, ConversationItem>>(); // userId -> (roomId -> item)
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>(); // safeNumber -> failure state
   public persistenceReady = false;
@@ -404,6 +405,7 @@ export class SafeChatStore {
           userId: s.userId,
           expiresAt: s.expiresAt,
           createdAt: s.createdAt,
+          lastPersistedAt: now,
         });
       }
     }
@@ -512,13 +514,13 @@ export class SafeChatStore {
     const now = Date.now();
     const token = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(token);
-    const expiresAt = now + USER_SESSION_TTL_MS;
-    this.userSessions.set(tokenHash, { userId, expiresAt, createdAt: now });
+    const expiresAt = now + USER_SESSION_IDLE_MS;
+    this.userSessions.set(tokenHash, { userId, expiresAt, createdAt: now, lastPersistedAt: now });
     persistence.saveSession({ tokenHash, userId, expiresAt, createdAt: now });
     return token;
   }
 
-  public getSessionUser(token: string | null | undefined): UserProfile | null {
+  public getSessionExpiry(token: string | null | undefined): number | null {
     if (!token || token.length < 16) return null;
     const tokenHash = hashToken(token);
     const sess = this.userSessions.get(tokenHash);
@@ -528,8 +530,58 @@ export class SafeChatStore {
       persistence.deleteSession(tokenHash);
       return null;
     }
+    return sess.expiresAt;
+  }
+
+  public touchUserSession(token: string | null | undefined): number | null {
+    if (!token || token.length < 16) return null;
+    const tokenHash = hashToken(token);
+    const sess = this.userSessions.get(tokenHash);
+    if (!sess) return null;
+    const now = Date.now();
+    if (now > sess.expiresAt) {
+      this.userSessions.delete(tokenHash);
+      persistence.deleteSession(tokenHash);
+      return null;
+    }
+    sess.expiresAt = now + USER_SESSION_IDLE_MS;
+    if (!sess.lastPersistedAt || now - sess.lastPersistedAt >= SESSION_PERSIST_INTERVAL_MS) {
+      sess.lastPersistedAt = now;
+      persistence.saveSession({
+        tokenHash,
+        userId: sess.userId,
+        expiresAt: sess.expiresAt,
+        createdAt: sess.createdAt,
+      });
+    }
+    return sess.expiresAt;
+  }
+
+  public getSessionUser(token: string | null | undefined, touch = true): UserProfile | null {
+    if (!token || token.length < 16) return null;
+    const tokenHash = hashToken(token);
+    const sess = this.userSessions.get(tokenHash);
+    if (!sess) return null;
+    const now = Date.now();
+    if (now > sess.expiresAt) {
+      this.userSessions.delete(tokenHash);
+      persistence.deleteSession(tokenHash);
+      return null;
+    }
     const account = this.accountsByUserId.get(sess.userId);
     if (!account) return null;
+    if (touch) {
+      sess.expiresAt = now + USER_SESSION_IDLE_MS;
+      if (!sess.lastPersistedAt || now - sess.lastPersistedAt >= SESSION_PERSIST_INTERVAL_MS) {
+        sess.lastPersistedAt = now;
+        persistence.saveSession({
+          tokenHash,
+          userId: sess.userId,
+          expiresAt: sess.expiresAt,
+          createdAt: sess.createdAt,
+        });
+      }
+    }
     return toOwnerProfile(account);
   }
 

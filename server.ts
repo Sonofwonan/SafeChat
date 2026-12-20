@@ -64,11 +64,87 @@ function parseAllowedRegions(raw: unknown): GeoRegionGroup[] | undefined {
   return filtered;
 }
 
+const SESSION_COOKIE_NAME = 'safechat_session';
+const SESSION_MAX_AGE_SECONDS = 20 * 60; // 20 minutes inactivity timeout
+
 function getBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || typeof header !== 'string') return null;
   if (!header.startsWith('Bearer ')) return null;
   return header.slice(7).trim() || null;
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key !== name) continue;
+    const raw = part.slice(idx + 1).trim();
+    try {
+      return decodeURIComponent(raw) || null;
+    } catch {
+      return raw || null;
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  res.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SECONDS}`
+  );
+}
+
+function clearSessionCookie(res: Response): void {
+  res.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+  );
+}
+
+function getExpectedHost(headers: http.IncomingHttpHeaders): string {
+  const raw = String(headers['x-forwarded-host'] ?? headers.host ?? '').split(',')[0].trim().toLowerCase();
+  return raw;
+}
+
+function isSameOriginHeaders(headers: http.IncomingHttpHeaders): boolean {
+  const expectedHost = getExpectedHost(headers);
+  const originHeader = typeof headers.origin === 'string' ? headers.origin.trim() : '';
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      return Boolean(expectedHost) && originHost === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+  const refererHeader = typeof headers.referer === 'string' ? headers.referer.trim() : '';
+  if (refererHeader) {
+    try {
+      const refHost = new URL(refererHeader).host.toLowerCase();
+      return Boolean(expectedHost) && refHost === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isTrustedCookieMutation(req: Request): boolean {
+  if (req.headers['x-requested-with'] === 'SafeChat') return true;
+  return isSameOriginHeaders(req.headers);
+}
+
+function getSessionTokenFromReq(req: Request): { token: string | null; viaCookie: boolean } {
+  const bearer = getBearerToken(req);
+  if (bearer) return { token: bearer, viaCookie: false };
+  const cookieToken = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken) return { token: cookieToken, viaCookie: true };
+  return { token: null, viaCookie: false };
 }
 
 function clampNumber(val: unknown, min: number, max: number, fallback: number): number {
@@ -97,6 +173,7 @@ interface UserSocketMeta {
   ws: WebSocket;
   userId: string;
   roomId: string;
+  sessionToken: string;
 }
 
 const roomSockets = new Map<string, Set<UserSocketMeta>>();
@@ -402,18 +479,29 @@ app.get('/api/geo', async (req: Request, res: Response) => {
   res.json(geo);
 });
 
-// Middleware to authenticate a signed-in SafeChat user via Bearer session token
+// Middleware to authenticate a signed-in SafeChat user via Bearer header or HttpOnly session cookie
 function requireUser(req: Request, res: Response, next: NextFunction): void {
-  const token = getBearerToken(req);
-  const user = store.getSessionUser(token);
-  if (!user) {
+  const { token, viaCookie } = getSessionTokenFromReq(req);
+  if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    if (!isTrustedCookieMutation(req)) {
+      res.status(403).json({ error: 'Cross-site request blocked.' });
+      return;
+    }
+  }
+  const user = store.getSessionUser(token, true);
+  if (!user || !token) {
+    if (viaCookie) clearSessionCookie(res);
     res.status(401).json({ error: 'Please sign in with your SafeChat number and password.' });
     return;
   }
   const ban = store.isUserBanned(user.userId);
   if (ban) {
+    if (viaCookie) clearSessionCookie(res);
     res.status(403).json({ error: `This account is banned: ${ban.reason}` });
     return;
+  }
+  if (viaCookie) {
+    setSessionCookie(res, token);
   }
   res.locals.user = user;
   res.locals.token = token;
@@ -451,11 +539,13 @@ app.post('/api/account/register', (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
+  setSessionCookie(res, result.token);
   res.status(201).json({
     profile: result.profile,
     token: result.token,
     conversations: [],
     planId: store.getUserPlanId(result.profile.userId),
+    expiresAt: store.getSessionExpiry(result.token),
   });
 });
 
@@ -471,28 +561,46 @@ app.post('/api/account/login', (req: Request, res: Response) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  setSessionCookie(res, result.token);
   res.json({
     profile: result.profile,
     token: result.token,
     conversations: result.conversations,
     planId: store.getUserPlanId(result.profile.userId),
+    expiresAt: store.getSessionExpiry(result.token),
   });
 });
 
-// Sign out and revoke session token
+// Sign out and revoke session token + clear HttpOnly cookie
 app.post('/api/account/logout', (req: Request, res: Response) => {
-  const token = getBearerToken(req);
+  const { token, viaCookie } = getSessionTokenFromReq(req);
+  if (viaCookie && !isTrustedCookieMutation(req)) {
+    res.status(403).json({ error: 'Cross-site request blocked.' });
+    return;
+  }
   if (token) store.revokeUserSession(token);
+  clearSessionCookie(res);
   res.json({ ok: true });
 });
 
-// Fetch current authenticated user account + recent conversations
+// Extend active user session on real client activity (20-minute sliding inactivity timeout)
+app.post('/api/account/heartbeat', requireUser, (_req: Request, res: Response) => {
+  const token = String(res.locals.token ?? '');
+  res.json({
+    ok: true,
+    expiresAt: store.getSessionExpiry(token),
+  });
+});
+
+// Fetch current authenticated user account + recent conversations (never echoes raw cookie token)
 app.get('/api/account/me', requireUser, (_req: Request, res: Response) => {
   const user = res.locals.user as { userId: string };
+  const token = String(res.locals.token ?? '');
   res.json({
     profile: user,
     conversations: store.getUserConversations(user.userId),
     planId: store.getUserPlanId(user.userId),
+    expiresAt: store.getSessionExpiry(token),
   });
 });
 
@@ -663,7 +771,7 @@ app.get('/api/groups/invite/:token', (req: Request, res: Response) => {
     res.status(429).json({ error: 'Too many invite lookups. Please wait a moment.' });
     return;
   }
-  const viewer = store.getSessionUser(getBearerToken(req));
+  const viewer = store.getSessionUser(getSessionTokenFromReq(req).token, false);
   const preview = store.getGroupInvitePreview(String(req.params.token ?? ''), viewer?.userId);
   if (!preview) {
     res.status(404).json({ error: 'This group invite link is invalid or has expired.' });
@@ -1827,8 +1935,11 @@ server.on('upgrade', (request, socket, head) => {
   }
 
   if (pathname === '/ws') {
+    const cookieToken = parseCookieValue(request.headers.cookie, SESSION_COOKIE_NAME);
+    const trustedCookieToken =
+      cookieToken && (!request.headers.origin || isSameOriginHeaders(request.headers)) ? cookieToken : null;
     userWss.handleUpgrade(request, socket, head, (ws) => {
-      userWss.emit('connection', ws);
+      userWss.emit('connection', ws, trustedCookieToken);
     });
   } else if (pathname === '/ws-admin') {
     adminWss.handleUpgrade(request, socket, head, (ws) => {
@@ -1840,7 +1951,7 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 // --- User WebSocket Handler ---
-userWss.on('connection', (ws: WebSocket) => {
+userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
   let meta: UserSocketMeta | null = null;
 
   ws.on('message', (raw) => {
@@ -1865,8 +1976,9 @@ userWss.on('connection', (ws: WebSocket) => {
         return;
       }
 
-      const sessionToken = typeof data.sessionToken === 'string' ? data.sessionToken : '';
-      const sessionUser = store.getSessionUser(sessionToken);
+      const rawBearer = typeof data.sessionToken === 'string' && data.sessionToken.trim() ? data.sessionToken.trim() : '';
+      const sessionToken = rawBearer || (cookieToken ?? '');
+      const sessionUser = store.getSessionUser(sessionToken, true);
       if (!sessionUser) {
         safeSend(ws, { type: 'user:error', code: 'UNAUTHORIZED', message: 'Your session expired. Please sign in again.' });
         ws.close(1008, 'Unauthorized');
@@ -1958,7 +2070,7 @@ userWss.on('connection', (ws: WebSocket) => {
       }
 
       if (meta) removeUserSocket(meta);
-      meta = { ws, userId, roomId };
+      meta = { ws, userId, roomId, sessionToken };
       if (!roomSockets.has(roomId)) roomSockets.set(roomId, new Set());
       roomSockets.get(roomId)!.add(meta);
       if (!userSockets.has(userId)) userSockets.set(userId, new Set());
@@ -1980,6 +2092,13 @@ userWss.on('connection', (ws: WebSocket) => {
 
     if (!meta) {
       safeSend(ws, { type: 'user:error', code: 'NOT_JOINED', message: 'Open a conversation first.' });
+      return;
+    }
+
+    // Slide the 20-minute inactivity session on user activity (and disconnect if expired)
+    if (!store.touchUserSession(meta.sessionToken)) {
+      safeSend(ws, { type: 'user:error', code: 'UNAUTHORIZED', message: 'Your session expired due to inactivity. Please sign in again.' });
+      ws.close(1008, 'Unauthorized');
       return;
     }
 

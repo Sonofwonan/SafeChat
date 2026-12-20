@@ -97,9 +97,11 @@ export function AccountModal({
     try {
       const res = await fetch('/api/account/profile', {
         method: 'PATCH',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({
           fullName: fullName.trim(),
@@ -141,9 +143,11 @@ export function AccountModal({
     try {
       const res = await fetch('/api/account/password', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({
           currentPassword,

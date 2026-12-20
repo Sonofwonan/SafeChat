@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Moon, Sun } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LogOut, Moon, Sun } from 'lucide-react';
 import type { ConversationItem, ConversationKind, GeoLocationInfo, PlanId, PublicAppConfig, UserProfile } from '../shared/types';
 import { DEFAULT_GEO_INFO, THEME_PRESETS, normalizeSafeNumber } from '../shared/types';
 import { HomePage } from './components/HomePage';
@@ -97,6 +97,9 @@ const FALLBACK_CONFIG: PublicAppConfig = {
   broadcast: null,
 };
 
+const IDLE_TIMEOUT_MS = 20 * 60 * 1000; // 20 minutes of inactivity
+const HEARTBEAT_INTERVAL_MS = 60 * 1000; // Refresh server session at most once per minute while active
+
 function loadLastSafeNumber(): string {
   try {
     return normalizeSafeNumber(localStorage.getItem('safechat_last_number') ?? '');
@@ -183,13 +186,19 @@ export default function App() {
   const [unauthView, setUnauthView] = useState<'home' | 'auth'>('home');
   const [authEntryMode, setAuthEntryMode] = useState<'signup' | 'login'>('signup');
 
-  // Authenticated session stored strictly in React memory (never persisted in localStorage)
+  // Authenticated session: persisted via HttpOnly cookie (never in localStorage)
+  // Optional in-memory token kept when received from login/register for immediate requests
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [showReveal, setShowReveal] = useState(false);
   const [lastSafeNumber, setLastSafeNumber] = useState<string>(() => loadLastSafeNumber());
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [accountOpen, setAccountOpen] = useState(false);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastHeartbeatRef = useRef<number>(0);
 
   const [activePeer, setActivePeer] = useState<{
     name: string;
@@ -240,9 +249,10 @@ export default function App() {
       .catch(() => {});
   }
 
-  function refreshConversations(token: string) {
+  function refreshConversations(token: string | null) {
     fetch('/api/account/conversations', {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: 'same-origin',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -251,6 +261,42 @@ export default function App() {
         }
       })
       .catch(() => {});
+  }
+
+  const performSignOut = useCallback(
+    (reason?: string) => {
+      fetch('/api/account/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+      }).catch(() => {});
+      setLogoutConfirmOpen(false);
+      setAccountOpen(false);
+      setShowReveal(false);
+      setActivePeer(null);
+      setRoomId('');
+      setSessionToken(null);
+      setProfile(null);
+      setConversations([]);
+      setCurrentPlanId('free');
+      if (reason) {
+        setSessionNotice(reason);
+        setAuthEntryMode('login');
+        setUnauthView('auth');
+      } else {
+        setSessionNotice(null);
+        setUnauthView('home');
+      }
+      history.replaceState(null, '', window.location.pathname);
+    },
+    [sessionToken]
+  );
+
+  function requestSignOut() {
+    setLogoutConfirmOpen(true);
   }
 
   useEffect(() => {
@@ -263,6 +309,34 @@ export default function App() {
         }
       })
       .catch(() => {});
+
+    // Restore active session from HttpOnly cookie across tab refreshes
+    let cancelled = false;
+    fetch('/api/account/me', {
+      credentials: 'same-origin',
+    })
+      .then(async (r) => {
+        if (!r.ok) return null;
+        return r.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.profile) {
+          setProfile(data.profile as UserProfile);
+          setConversations(Array.isArray(data.conversations) ? (data.conversations as ConversationItem[]) : []);
+          if (data.planId === 'free' || data.planId === 'pro' || data.planId === 'business') {
+            setCurrentPlanId(data.planId as PlanId);
+          }
+          setLastSafeNumber(String(data.profile.safeNumber ?? ''));
+          lastActivityRef.current = Date.now();
+          lastHeartbeatRef.current = Date.now();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+
     const onHash = () => setIsAdminRoute(window.location.hash === '#admin');
     window.addEventListener('hashchange', onHash);
     // Clean up any legacy sensitive keys from older builds
@@ -272,8 +346,88 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-    return () => window.removeEventListener('hashchange', onHash);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hashchange', onHash);
+    };
   }, []);
+
+  // Track user activity and auto-logout after 20 minutes of inactivity
+  useEffect(() => {
+    if (!profile) return;
+    lastActivityRef.current = Date.now();
+    lastHeartbeatRef.current = Date.now();
+
+    const sendHeartbeat = () => {
+      const now = Date.now();
+      if (now - lastHeartbeatRef.current < HEARTBEAT_INTERVAL_MS) return;
+      lastHeartbeatRef.current = now;
+      fetch('/api/account/heartbeat', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+      })
+        .then((r) => {
+          if (r.status === 401) {
+            performSignOut('You were signed out after 20 minutes of inactivity.');
+          }
+        })
+        .catch(() => {});
+    };
+
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
+        performSignOut('You were signed out after 20 minutes of inactivity.');
+        return;
+      }
+      lastActivityRef.current = now;
+      sendHeartbeat();
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
+          performSignOut('You were signed out after 20 minutes of inactivity.');
+        } else {
+          sendHeartbeat();
+        }
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'mousemove', 'scroll', 'touchstart'];
+    for (const ev of events) {
+      window.addEventListener(ev, onActivity, { passive: true });
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
+        performSignOut('You were signed out after 20 minutes of inactivity.');
+      }
+    }, 15_000);
+
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, onActivity);
+      }
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [profile, sessionToken, performSignOut]);
+
+  // Allow Escape key to cancel the sign-out confirmation dialog
+  useEffect(() => {
+    if (!logoutConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLogoutConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [logoutConfirmOpen]);
 
   function exitAdminRoute() {
     history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -286,36 +440,20 @@ export default function App() {
     conversations: ConversationItem[];
     isNewAccount: boolean;
   }) {
+    setSessionNotice(null);
     setProfile(payload.profile);
     setSessionToken(payload.token);
     setConversations(payload.conversations);
     setShowReveal(payload.isNewAccount);
     setLastSafeNumber(payload.profile.safeNumber);
+    lastActivityRef.current = Date.now();
+    lastHeartbeatRef.current = Date.now();
     try {
       // Store only the non-sensitive 9-digit SafeChat number to prefill Sign In
       localStorage.setItem('safechat_last_number', payload.profile.safeNumber);
     } catch {
       // ignore storage errors
     }
-  }
-
-  function handleSignOut() {
-    if (sessionToken) {
-      fetch('/api/account/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${sessionToken}` },
-      }).catch(() => {});
-    }
-    setAccountOpen(false);
-    setShowReveal(false);
-    setActivePeer(null);
-    setRoomId('');
-    setSessionToken(null);
-    setProfile(null);
-    setConversations([]);
-    setCurrentPlanId('free');
-    setUnauthView('home');
-    history.replaceState(null, '', window.location.pathname);
   }
 
   function handleOpenChat(params: {
@@ -388,10 +526,14 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh w-full flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]">
-      {profile && sessionToken && !showReveal ? (
+      {authChecking ? (
+        <div className="flex min-h-dvh w-full items-center justify-center bg-white dark:bg-[#0B0E14]">
+          <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#E2E6EC] border-t-[#0084FF] dark:border-[#242C3A] dark:border-t-[#0084FF]" aria-label="Loading" />
+        </div>
+      ) : profile && !showReveal ? (
         <WhatsAppShell
           profile={profile}
-          sessionToken={sessionToken}
+          sessionToken={sessionToken ?? ''}
           conversations={conversations}
           activeRoomId={roomId}
           activePeer={activePeer}
@@ -404,7 +546,7 @@ export default function App() {
           onToggleDark={() => setDark((d) => !d)}
           onConfigUpdate={setConfig}
           onOpenAccount={() => setAccountOpen(true)}
-          onSignOut={handleSignOut}
+          onSignOut={requestSignOut}
           onOpenChat={handleOpenChat}
           onCloseChat={handleCloseChat}
           onPlanChange={setCurrentPlanId}
@@ -466,7 +608,15 @@ export default function App() {
             </button>
           </header>
 
-          <main className="flex flex-1 items-center justify-center px-4 pb-12 pt-2 sm:px-6">
+          <main className="flex flex-1 flex-col items-center justify-center px-4 pb-12 pt-2 sm:px-6">
+            {sessionNotice && !showReveal && (
+              <div
+                role="status"
+                className="mb-4 w-full max-w-md rounded-xl border border-[#D97706]/30 bg-[#FEF3C7]/70 px-4 py-2.5 text-center text-sm font-medium text-[#92400E] dark:border-[#D97706]/40 dark:bg-[#451A03]/40 dark:text-[#FCD34D]"
+              >
+                {sessionNotice}
+              </div>
+            )}
             <RoomEntry
               key={authEntryMode}
               profile={profile}
@@ -476,6 +626,7 @@ export default function App() {
               geo={geo}
               showReveal={showReveal}
               onGoHome={() => {
+                setSessionNotice(null);
                 setUnauthView('home');
                 window.scrollTo({ top: 0, behavior: 'auto' });
               }}
@@ -486,15 +637,59 @@ export default function App() {
         </div>
       )}
 
-      {profile && sessionToken && (
+      {profile && (
         <AccountModal
           open={accountOpen}
           profile={profile}
-          sessionToken={sessionToken}
+          sessionToken={sessionToken ?? ''}
           onClose={() => setAccountOpen(false)}
           onProfileUpdated={(updated) => setProfile(updated)}
-          onSignOut={handleSignOut}
+          onSignOut={requestSignOut}
         />
+      )}
+
+      {logoutConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="logout-confirm-title"
+          onClick={() => setLogoutConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#E2E6EC] bg-white p-5 shadow-xl dark:border-[#242C3A] dark:bg-[#111620]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[#FEE2E2] text-[#DC2626] dark:bg-[#2B171A] dark:text-[#F87171]">
+              <LogOut className="h-5 w-5" />
+            </div>
+            <h2
+              id="logout-confirm-title"
+              className="font-display text-base font-bold text-[#0F172A] dark:text-white"
+            >
+              Sign out of SafeChat?
+            </h2>
+            <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
+              You will need your SafeChat number and password to sign back in.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(false)}
+                className="min-h-[40px] rounded-xl border border-[#D8DEE8] bg-white px-4 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2430]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => performSignOut()}
+                className="min-h-[40px] rounded-xl bg-[#DC2626] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#B91C1C]"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <UpgradeModal

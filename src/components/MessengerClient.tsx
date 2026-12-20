@@ -314,7 +314,7 @@ export function MessengerClient({
           JSON.stringify({
             type: 'conversation:join',
             conversationId: roomId,
-            sessionToken,
+            ...(sessionToken ? { sessionToken } : {}),
           })
         );
       };
@@ -951,9 +951,11 @@ export function MessengerClient({
     try {
       const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}`, {
         method: 'PATCH',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({ title: editGroupTitle.trim(), description: editGroupDesc.trim() }),
       });
@@ -978,9 +980,11 @@ export function MessengerClient({
     try {
       const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/invite/toggle`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({ enabled: !roomState.inviteEnabled }),
       });
@@ -1001,7 +1005,11 @@ export function MessengerClient({
     try {
       const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/invite/rotate`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1021,9 +1029,11 @@ export function MessengerClient({
     try {
       const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/members/remove`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({ userId: targetUserId }),
       });
@@ -1044,7 +1054,11 @@ export function MessengerClient({
     try {
       const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/leave`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));

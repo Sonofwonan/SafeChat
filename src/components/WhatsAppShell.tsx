@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Check,
-  Copy,
-  Link2,
   Lock,
   LogOut,
   MessageSquarePlus,
@@ -100,7 +97,6 @@ export function WhatsAppShell({
   const [groupDescription, setGroupDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copiedType, setCopiedType] = useState<'number' | 'link' | null>(null);
 
   // Join-group invite modal state
   const [invitePreview, setInvitePreview] = useState<GroupInvitePreview | null>(null);
@@ -120,7 +116,8 @@ export function WhatsAppShell({
     setInviteLoading(true);
     setInviteError(null);
     fetch(`/api/groups/invite/${encodeURIComponent(pendingInviteToken)}`, {
-      headers: { Authorization: `Bearer ${sessionToken}` },
+      credentials: 'same-origin',
+      headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : undefined,
     })
       .then(async (res) => {
         const data = await res.json();
@@ -177,9 +174,11 @@ export function WhatsAppShell({
     try {
       const res = await fetch('/api/direct/start', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({ targetNumber: clean }),
       });
@@ -225,9 +224,11 @@ export function WhatsAppShell({
     try {
       const res = await fetch('/api/groups/create', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({
           name: trimmed,
@@ -269,9 +270,11 @@ export function WhatsAppShell({
     try {
       const res = await fetch('/api/groups/join', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
         body: JSON.stringify({ token: pendingInviteToken }),
       });
@@ -301,16 +304,6 @@ export function WhatsAppShell({
     } finally {
       setJoiningInvite(false);
     }
-  }
-
-  function copyValue(kind: 'number' | 'link') {
-    const text =
-      kind === 'number'
-        ? formatSafeNumber(profile.safeNumber)
-        : `${window.location.origin}${window.location.pathname}?number=${encodeURIComponent(profile.safeNumber)}`;
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedType(kind);
-    setTimeout(() => setCopiedType(null), 1800);
   }
 
   return (
@@ -453,22 +446,6 @@ export function WhatsAppShell({
         {/* Toggleable New 1-on-1 Chat drawer */}
         {drawerMode === 'direct' && (
           <div className="shrink-0 border-b border-[#E2E6EC] bg-[#F8FAFC] px-3.5 py-3 dark:border-[#1E2430] dark:bg-[#111620]">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
-                Start a 1-on-1 chat
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerMode('none');
-                  setError(null);
-                }}
-                aria-label="Close new chat"
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
             <form onSubmit={handleStartChat} className="space-y-2">
               <div className="flex items-center gap-2">
                 <input
@@ -497,41 +474,6 @@ export function WhatsAppShell({
                 </p>
               )}
             </form>
-            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#E2E6EC] pt-2.5 text-xs text-[#64748B] dark:border-[#1E2430] dark:text-[#94A3B8]">
-              <span className="truncate">
-                Your number:{' '}
-                <strong className="font-mono font-semibold tabular-nums text-[#0F172A] dark:text-white">
-                  {formatSafeNumber(profile.safeNumber)}
-                </strong>
-              </span>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => copyValue('number')}
-                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-xs font-medium text-[#0084FF] transition-colors hover:bg-[#0084FF]/10"
-                >
-                  {copiedType === 'number' ? (
-                    <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  <span>{copiedType === 'number' ? 'Copied' : 'Copy'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => copyValue('link')}
-                  aria-label="Copy personal chat link"
-                  title="Copy personal chat link"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#E2E8F0] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
-                >
-                  {copiedType === 'link' ? (
-                    <Check className="h-3.5 w-3.5 text-[#16A34A]" />
-                  ) : (
-                    <Link2 className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </div>
-            </div>
           </div>
         )}
 
