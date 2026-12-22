@@ -30,6 +30,9 @@ import {
   Trash2,
   Users,
   ZoomIn,
+  MonitorPlay,
+  SlidersHorizontal,
+  FlipHorizontal2,
 } from 'lucide-react';
 import type {
   BroadcastBanner,
@@ -50,6 +53,17 @@ import {
   startCallTitleFlash,
 } from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
+import {
+  acquireCallStream,
+  detectVirtualCamera,
+  formatDeviceLabel,
+  listMediaDevices,
+  loadMediaPrefs,
+  requestDeviceLabelsPermission,
+  saveMediaPrefs,
+  swapStreamAudioTrack,
+  swapStreamVideoTrack,
+} from '../lib/mediaDevices';
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '👍'];
 const EMOJI_PICKER_LIST = ['😀', '😂', '😍', '🥳', '😎', '🤔', '😅', '😭', '🙏', '🔥', '🎉', '❤️', '👍', '👏', '✨', '🚀'];
@@ -129,6 +143,15 @@ export function MessengerClient({
   const [callSeconds, setCallSeconds] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
+  const [mirrorLocalPreview, setMirrorLocalPreview] = useState<boolean>(() => loadMediaPrefs().mirrorLocalPreview);
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [callCameras, setCallCameras] = useState<MediaDeviceInfo[]>([]);
+  const [callMics, setCallMics] = useState<MediaDeviceInfo[]>([]);
+  const [activeVideoDeviceId, setActiveVideoDeviceId] = useState('');
+  const [activeAudioDeviceId, setActiveAudioDeviceId] = useState('');
+  const [activeVideoLabel, setActiveVideoLabel] = useState('');
+  const [deviceSwitchBusy, setDeviceSwitchBusy] = useState(false);
+  const [deviceSwitchError, setDeviceSwitchError] = useState<string | null>(null);
 
   // WhatsApp-style Contact Info drawer & full-size profile photo viewer
   const [contactProfile, setContactProfile] = useState<{
@@ -201,6 +224,14 @@ export function MessengerClient({
     void ensureIceServers();
   }, [sessionToken]);
 
+  useEffect(() => {
+    const syncPrefs = () => {
+      setMirrorLocalPreview(loadMediaPrefs().mirrorLocalPreview);
+    };
+    window.addEventListener('safechat:media-prefs-changed', syncPrefs);
+    return () => window.removeEventListener('safechat:media-prefs-changed', syncPrefs);
+  }, []);
+
   function formatCallTimer(secs: number): string {
     const mins = Math.floor(secs / 60);
     const rem = secs % 60;
@@ -237,6 +268,11 @@ export function MessengerClient({
     setCallSeconds(0);
     setMicMuted(false);
     setCamOff(false);
+    setDeviceMenuOpen(false);
+    setDeviceSwitchError(null);
+    setActiveVideoDeviceId('');
+    setActiveAudioDeviceId('');
+    setActiveVideoLabel('');
   }
 
   function attachStreamsToMedia() {
@@ -994,14 +1030,27 @@ export function MessengerClient({
     unlockCallAudio();
 
     try {
-      const [iceServers, stream] = await Promise.all([
+      const [iceServers, acquired] = await Promise.all([
         ensureIceServers(),
-        navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: kind === 'video',
-        }),
+        acquireCallStream(kind),
       ]);
+      const stream = acquired.stream;
       localStreamRef.current = stream;
+      const vTrack = stream.getVideoTracks()[0];
+      const aTrack = stream.getAudioTracks()[0];
+      if (vTrack) {
+        setActiveVideoDeviceId(vTrack.getSettings().deviceId || '');
+        setActiveVideoLabel(vTrack.label || '');
+      }
+      if (aTrack) {
+        setActiveAudioDeviceId(aTrack.getSettings().deviceId || '');
+      }
+      if (acquired.usedVideoFallback) {
+        setNotice({
+          text: 'Saved camera wasn’t available — using your default camera instead.',
+          tone: 'warning',
+        });
+      }
       const pc = createPeerConnection(kind, iceServers);
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
@@ -1047,14 +1096,27 @@ export function MessengerClient({
     }
 
     try {
-      const [iceServers, stream] = await Promise.all([
+      const [iceServers, acquired] = await Promise.all([
         ensureIceServers(),
-        navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: incoming.callKind === 'video',
-        }),
+        acquireCallStream(incoming.callKind),
       ]);
+      const stream = acquired.stream;
       localStreamRef.current = stream;
+      const vTrack = stream.getVideoTracks()[0];
+      const aTrack = stream.getAudioTracks()[0];
+      if (vTrack) {
+        setActiveVideoDeviceId(vTrack.getSettings().deviceId || '');
+        setActiveVideoLabel(vTrack.label || '');
+      }
+      if (aTrack) {
+        setActiveAudioDeviceId(aTrack.getSettings().deviceId || '');
+      }
+      if (acquired.usedVideoFallback) {
+        setNotice({
+          text: 'Saved camera wasn’t available — using your default camera instead.',
+          tone: 'warning',
+        });
+      }
       const pc = createPeerConnection(incoming.callKind, iceServers);
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
@@ -1114,6 +1176,85 @@ export function MessengerClient({
       t.enabled = !next;
     });
     setCamOff(next);
+  }
+
+  async function refreshCallDevices(requestPermission = false) {
+    if (requestPermission) {
+      await requestDeviceLabelsPermission();
+    }
+    const list = await listMediaDevices();
+    setCallCameras(list.cameras);
+    setCallMics(list.mics);
+  }
+
+  function handleToggleDeviceMenu() {
+    const next = !deviceMenuOpen;
+    setDeviceMenuOpen(next);
+    setDeviceSwitchError(null);
+    if (next) {
+      void refreshCallDevices(false);
+    }
+  }
+
+  async function handleSwitchCallCamera(deviceId: string) {
+    const stream = localStreamRef.current;
+    if (!stream || callKind !== 'video') return;
+    setDeviceSwitchBusy(true);
+    setDeviceSwitchError(null);
+    const prefs = loadMediaPrefs();
+    const res = await swapStreamVideoTrack(stream, pcRef.current, deviceId, prefs);
+    setDeviceSwitchBusy(false);
+    if (!res.ok) {
+      setDeviceSwitchError(res.error);
+      return;
+    }
+    const actualId = res.track.getSettings().deviceId || deviceId;
+    const isVirtual = detectVirtualCamera(res.label).isVirtual;
+    setActiveVideoDeviceId(actualId);
+    setActiveVideoLabel(res.label);
+    const nextMirror = isVirtual ? false : prefs.mirrorLocalPreview;
+    setMirrorLocalPreview(nextMirror);
+    saveMediaPrefs({
+      ...prefs,
+      preferredVideoDeviceId: actualId,
+      preferredVideoLabel: res.label,
+      mirrorLocalPreview: nextMirror,
+    });
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = stream;
+      localVideoRef.current.play().catch(() => {});
+    }
+    if (res.usedFallback) {
+      setDeviceSwitchError('That camera wasn’t active — fell back to your default camera.');
+    }
+  }
+
+  async function handleSwitchCallMic(deviceId: string) {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    setDeviceSwitchBusy(true);
+    setDeviceSwitchError(null);
+    const res = await swapStreamAudioTrack(stream, pcRef.current, deviceId);
+    setDeviceSwitchBusy(false);
+    if (!res.ok) {
+      setDeviceSwitchError(res.error);
+      return;
+    }
+    const actualId = res.track.getSettings().deviceId || deviceId;
+    const prefs = loadMediaPrefs();
+    setActiveAudioDeviceId(actualId);
+    saveMediaPrefs({
+      ...prefs,
+      preferredAudioDeviceId: actualId,
+      preferredAudioLabel: res.label,
+    });
+  }
+
+  function handleToggleCallMirror() {
+    const prefs = loadMediaPrefs();
+    const next = !mirrorLocalPreview;
+    setMirrorLocalPreview(next);
+    saveMediaPrefs({ ...prefs, mirrorLocalPreview: next });
   }
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -2179,8 +2320,16 @@ export function MessengerClient({
                   playsInline
                   className={`absolute bottom-4 right-4 h-36 w-28 rounded-xl border border-white/25 bg-black object-cover shadow-lg sm:h-40 sm:w-32 ${
                     camOff ? 'opacity-30' : ''
-                  }`}
+                  } ${mirrorLocalPreview ? '-scale-x-100' : ''}`}
                 />
+                {activeVideoLabel && (
+                  <span className="pointer-events-none absolute left-3 top-3 inline-flex max-w-[70%] items-center gap-1.5 rounded-lg bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-xs">
+                    {detectVirtualCamera(activeVideoLabel).isVirtual && (
+                      <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
+                    )}
+                    <span className="truncate">{activeVideoLabel}</span>
+                  </span>
+                )}
               </>
             ) : (
               <div className="flex flex-col items-center justify-center gap-4 p-8">
@@ -2208,7 +2357,9 @@ export function MessengerClient({
                     autoPlay
                     muted
                     playsInline
-                    className="h-32 w-24 rounded-xl border border-white/20 object-cover opacity-80"
+                    className={`h-32 w-24 rounded-xl border border-white/20 object-cover opacity-80 ${
+                      mirrorLocalPreview ? '-scale-x-100' : ''
+                    }`}
                   />
                 )}
               </div>
@@ -2237,40 +2388,165 @@ export function MessengerClient({
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={handleToggleMic}
-                className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
-                  micMuted ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
-                }`}
-                aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-                title={micMuted ? 'Unmute' : 'Mute'}
-              >
-                {micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-              </button>
-              {callKind === 'video' && (
+            <div className="relative flex flex-col items-center gap-3">
+              {deviceMenuOpen && (
+                <div className="safechat-scroll mb-1 max-h-[55vh] w-[min(92vw,340px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#111620]/95 p-4 text-left shadow-2xl backdrop-blur-md">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <p className="font-display text-xs font-bold uppercase tracking-wider text-white/85">
+                      Camera & audio devices
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void refreshCallDevices(true)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/10 px-2 text-[10.5px] font-semibold text-white/90 hover:bg-white/20"
+                        title="Refresh and detect OBS or virtual cameras"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Refresh</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeviceMenuOpen(false)}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
+                        aria-label="Close device picker"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {callKind === 'video' && (
+                    <div className="mb-3 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-[11px] font-semibold text-white/65">Camera / Virtual camera</p>
+                        <button
+                          type="button"
+                          onClick={handleToggleCallMirror}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                            mirrorLocalPreview ? 'bg-[#0084FF]/30 text-[#93C5FD]' : 'bg-white/10 text-white/70'
+                          }`}
+                        >
+                          <FlipHorizontal2 className="h-3 w-3" />
+                          <span>{mirrorLocalPreview ? 'Mirrored' : 'Normal'}</span>
+                        </button>
+                      </div>
+                      {callCameras.length === 0 ? (
+                        <p className="rounded-lg bg-white/5 px-2.5 py-2 text-[11px] text-white/60">
+                          No cameras listed yet. Click Refresh to detect OBS or other virtual cameras.
+                        </p>
+                      ) : (
+                        <div className="space-y-1">
+                          {callCameras.map((cam, idx) => {
+                            const label = formatDeviceLabel(cam, idx, 'Camera');
+                            const det = detectVirtualCamera(cam.label);
+                            const active = activeVideoDeviceId === cam.deviceId;
+                            return (
+                              <button
+                                key={cam.deviceId}
+                                type="button"
+                                disabled={deviceSwitchBusy}
+                                onClick={() => void handleSwitchCallCamera(cam.deviceId)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors disabled:opacity-50 ${
+                                  active
+                                    ? 'border-[#0084FF] bg-[#0084FF]/20 text-white'
+                                    : 'border-white/10 bg-white/5 text-white/85 hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  {det.isVirtual ? (
+                                    <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
+                                  ) : (
+                                    <Video className="h-3.5 w-3.5 shrink-0 text-white/60" />
+                                  )}
+                                  <span className="truncate font-medium">{label}</span>
+                                </span>
+                                {active ? (
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
+                                ) : det.isVirtual ? (
+                                  <span className="shrink-0 rounded bg-[#0084FF]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#93C5FD]">
+                                    Virtual
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold text-white/65">Microphone</p>
+                    <select
+                      aria-label="Switch microphone during call"
+                      disabled={deviceSwitchBusy}
+                      value={activeAudioDeviceId}
+                      onChange={(e) => void handleSwitchCallMic(e.target.value)}
+                      className="min-h-[36px] w-full rounded-lg border border-white/15 bg-[#0B0E14] px-2.5 text-xs text-white outline-none focus:border-[#0084FF] disabled:opacity-50"
+                    >
+                      {callMics.map((mic, idx) => (
+                        <option key={mic.deviceId} value={mic.deviceId}>
+                          {formatDeviceLabel(mic, idx, 'Microphone')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {deviceSwitchError && (
+                    <p className="mt-2.5 text-[11px] font-medium text-[#FCA5A5]" role="alert">
+                      {deviceSwitchError}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center gap-4">
                 <button
                   type="button"
-                  onClick={handleToggleCam}
+                  onClick={handleToggleMic}
                   className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
-                    camOff ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
+                    micMuted ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
                   }`}
-                  aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
-                  title={camOff ? 'Camera on' : 'Camera off'}
+                  aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  title={micMuted ? 'Unmute' : 'Mute'}
                 >
-                  {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                  {micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handleEndCall}
-                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#DC2626] text-white transition-transform hover:scale-105"
-                aria-label="End call"
-                title="End call"
-              >
-                <PhoneOff className="h-6 w-6" />
-              </button>
+                {callKind === 'video' && (
+                  <button
+                    type="button"
+                    onClick={handleToggleCam}
+                    className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                      camOff ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                    aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
+                    title={camOff ? 'Camera on' : 'Camera off'}
+                  >
+                    {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleToggleDeviceMenu}
+                  className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                    deviceMenuOpen ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                  aria-label="Switch camera or microphone"
+                  title="Switch camera, OBS, or microphone"
+                >
+                  <SlidersHorizontal className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEndCall}
+                  className="flex h-14 w-14 items-center justify-center rounded-full bg-[#DC2626] text-white transition-transform hover:scale-105"
+                  aria-label="End call"
+                  title="End call"
+                >
+                  <PhoneOff className="h-6 w-6" />
+                </button>
+              </div>
             </div>
           )}
         </div>

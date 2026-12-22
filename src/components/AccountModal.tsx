@@ -10,6 +10,7 @@ import {
   hasActivePushSubscription,
 } from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
+import { CameraConnectorPanel } from './CameraConnectorPanel';
 
 interface AccountModalProps {
   open: boolean;
@@ -28,7 +29,8 @@ export function AccountModal({
   onProfileUpdated,
   onSignOut,
 }: AccountModalProps) {
-  const [tab, setTab] = useState<'profile' | 'security'>('profile');
+  const [tab, setTab] = useState<'profile' | 'camera' | 'security'>('profile');
+  const headerClickTimesRef = useRef<number[]>([]);
   const [fullName, setFullName] = useState(profile.fullName);
   const [username, setUsername] = useState(profile.username);
   const [country, setCountry] = useState(profile.country);
@@ -69,12 +71,27 @@ export function AccountModal({
       setError(null);
       setSuccess(null);
       setTab('profile');
+      headerClickTimesRef.current = [];
       setAlertPerm(getNotificationPermission());
       void hasActivePushSubscription().then(setPushSubscribed);
     }
   }, [open, profile]);
 
   if (!open) return null;
+
+  function handleSecretHeaderClick() {
+    const now = Date.now();
+    const recent = headerClickTimesRef.current.filter((t) => now - t < 1200);
+    recent.push(now);
+    if (recent.length >= 5) {
+      headerClickTimesRef.current = [];
+      setError(null);
+      setSuccess(null);
+      setTab((prev) => (prev === 'camera' ? 'profile' : 'camera'));
+    } else {
+      headerClickTimesRef.current = recent;
+    }
+  }
 
   function handleCopyNumber() {
     navigator.clipboard?.writeText(formatSafeNumber(profile.safeNumber)).catch(() => {});
@@ -191,17 +208,22 @@ export function AccountModal({
       aria-labelledby="account-modal-title"
     >
       <div className="safechat-scroll max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E2E6EC] bg-white shadow-xl dark:border-[#242C3A] dark:bg-[#111620]">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#E2E6EC] bg-white px-5 py-4 dark:border-[#242C3A] dark:bg-[#111620]">
+        <div className="sticky top-0 z-10 flex items-center border-b border-[#E2E6EC] bg-white px-5 py-4 dark:border-[#242C3A] dark:bg-[#111620]">
           <h2
             id="account-modal-title"
-            className="font-display text-lg font-bold tracking-tight text-[#0F172A] dark:text-white"
+            className="shrink-0 font-display text-lg font-bold tracking-tight text-[#0F172A] dark:text-white"
           >
             Account settings
           </h2>
+          <div
+            onClick={handleSecretHeaderClick}
+            className="mx-2 h-9 flex-1 select-none"
+            aria-hidden="true"
+          />
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
             aria-label="Close account settings"
           >
             <X className="h-5 w-5" />
@@ -237,41 +259,59 @@ export function AccountModal({
             </button>
           </div>
 
-          {/* Tabs */}
-          <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#0B0E14]">
-            <button
-              type="button"
-              onClick={() => {
-                setTab('profile');
-                setError(null);
-                setSuccess(null);
-              }}
-              className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                tab === 'profile'
-                  ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
-                  : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
-              }`}
-            >
-              Profile
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('security');
-                setError(null);
-                setSuccess(null);
-              }}
-              className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                tab === 'security'
-                  ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
-                  : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
-              }`}
-            >
-              Password
-            </button>
-          </div>
+          {/* Tabs (Camera & OBS stays hidden until rapid triple-click in header space) */}
+          {tab === 'camera' ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-[#E2E6EC] pb-2.5 dark:border-[#242C3A]">
+                <span className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                  Camera &amp; OBS
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTab('profile')}
+                  className="rounded-lg px-2.5 py-1 text-xs font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/10"
+                >
+                  Back
+                </button>
+              </div>
+              <CameraConnectorPanel active={open && tab === 'camera'} />
+            </div>
+          ) : (
+            <>
+              <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#0B0E14]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('profile');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'profile'
+                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
+                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+                  }`}
+                >
+                  Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('security');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'security'
+                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
+                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+                  }`}
+                >
+                  Password
+                </button>
+              </div>
 
-          {tab === 'profile' ? (
+              {tab === 'profile' ? (
             <form onSubmit={handleSaveProfile} className="space-y-3.5">
               {/* Profile photo uploader */}
               <div className="flex items-center gap-3.5 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#0B0E14]">
@@ -556,7 +596,9 @@ export function AccountModal({
                 <KeyRound className="h-4 w-4" />
                 <span>{busy ? 'Updating...' : 'Update password'}</span>
               </button>
-            </form>
+              </form>
+              )}
+            </>
           )}
 
           <div className="mt-5 border-t border-[#E2E6EC] pt-4 dark:border-[#242C3A]">
