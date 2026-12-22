@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, Camera, Check, Copy, Eye, EyeOff, KeyRound, LogOut, Save, Trash2, X } from 'lucide-react';
-import type { UserProfile } from '../../shared/types';
-import { COUNTRY_OPTIONS, formatSafeNumber } from '../../shared/types';
+import type { GlobalSettings, UserProfile } from '../../shared/types';
+import { COUNTRY_OPTIONS, formatSafeNumber, getEffectiveMediaPermissions } from '../../shared/types';
 import { compressAvatarFile } from '../lib/ws';
 import {
   disableBackgroundCallAlerts,
@@ -11,10 +11,13 @@ import {
 } from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
 import { CameraConnectorPanel } from './CameraConnectorPanel';
+import { PrivacySettingsTab } from './PrivacySettingsTab';
+import { setCameraObsActivated } from '../lib/mediaDevices';
 
 interface AccountModalProps {
   open: boolean;
   profile: UserProfile;
+  settings?: GlobalSettings;
   sessionToken: string;
   onClose: () => void;
   onProfileUpdated: (profile: UserProfile) => void;
@@ -24,12 +27,14 @@ interface AccountModalProps {
 export function AccountModal({
   open,
   profile,
+  settings,
   sessionToken,
   onClose,
   onProfileUpdated,
   onSignOut,
 }: AccountModalProps) {
-  const [tab, setTab] = useState<'profile' | 'camera' | 'security'>('profile');
+  const mediaPerms = getEffectiveMediaPermissions(profile, settings);
+  const [tab, setTab] = useState<'profile' | 'privacy' | 'camera' | 'security'>('profile');
   const headerClickTimesRef = useRef<number[]>([]);
   const [fullName, setFullName] = useState(profile.fullName);
   const [username, setUsername] = useState(profile.username);
@@ -58,6 +63,20 @@ export function AccountModal({
 
   useEffect(() => {
     if (open) {
+      setTab('profile');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setError(null);
+      setSuccess(null);
+      headerClickTimesRef.current = [];
+      setAlertPerm(getNotificationPermission());
+      void hasActivePushSubscription().then(setPushSubscribed);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (open) {
       setFullName(profile.fullName);
       setUsername(profile.username);
       setCountry(profile.country);
@@ -65,21 +84,25 @@ export function AccountModal({
       setDateOfBirth(profile.dateOfBirth);
       setAbout(profile.about);
       setAvatarUrl(profile.avatarUrl || '');
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setError(null);
-      setSuccess(null);
-      setTab('profile');
-      headerClickTimesRef.current = [];
-      setAlertPerm(getNotificationPermission());
-      void hasActivePushSubscription().then(setPushSubscribed);
     }
   }, [open, profile]);
+
+  useEffect(() => {
+    if (!mediaPerms.cameraObs) {
+      headerClickTimesRef.current = [];
+      if (tab === 'camera') {
+        setTab('profile');
+      }
+    }
+  }, [mediaPerms.cameraObs, tab]);
 
   if (!open) return null;
 
   function handleSecretHeaderClick() {
+    if (!mediaPerms.cameraObs) {
+      headerClickTimesRef.current = [];
+      return;
+    }
     const now = Date.now();
     const recent = headerClickTimesRef.current.filter((t) => now - t < 1200);
     recent.push(now);
@@ -87,7 +110,13 @@ export function AccountModal({
       headerClickTimesRef.current = [];
       setError(null);
       setSuccess(null);
-      setTab((prev) => (prev === 'camera' ? 'profile' : 'camera'));
+      setTab((prev) => {
+        const next = prev === 'camera' ? 'profile' : 'camera';
+        if (next === 'camera') {
+          setCameraObsActivated(true);
+        }
+        return next;
+      });
     } else {
       headerClickTimesRef.current = recent;
     }
@@ -259,8 +288,8 @@ export function AccountModal({
             </button>
           </div>
 
-          {/* Tabs (Camera & OBS stays hidden until rapid triple-click in header space) */}
-          {tab === 'camera' ? (
+          {/* Tabs (Camera & OBS stays hidden until 5 rapid clicks in header space, and disabled if turned off by admin) */}
+          {tab === 'camera' && mediaPerms.cameraObs ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-[#E2E6EC] pb-2.5 dark:border-[#242C3A]">
                 <span className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
@@ -274,11 +303,16 @@ export function AccountModal({
                   Back
                 </button>
               </div>
-              <CameraConnectorPanel active={open && tab === 'camera'} />
+              <CameraConnectorPanel
+                active={open && tab === 'camera' && mediaPerms.cameraObs}
+                allowUploadedVideo={mediaPerms.uploadedVideo}
+                allowResolutionToggle={mediaPerms.resolutionToggle}
+                allowCameraEffects={profile.privacy?.allowCameraEffects !== false}
+              />
             </div>
           ) : (
             <>
-              <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#0B0E14]">
+              <div className="mb-4 grid grid-cols-3 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#0B0E14]">
                 <button
                   type="button"
                   onClick={() => {
@@ -297,6 +331,21 @@ export function AccountModal({
                 <button
                   type="button"
                   onClick={() => {
+                    setTab('privacy');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'privacy'
+                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
+                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+                  }`}
+                >
+                  Privacy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setTab('security');
                     setError(null);
                     setSuccess(null);
@@ -311,7 +360,13 @@ export function AccountModal({
                 </button>
               </div>
 
-              {tab === 'profile' ? (
+              {tab === 'privacy' ? (
+                <PrivacySettingsTab
+                  profile={profile}
+                  sessionToken={sessionToken}
+                  onProfileUpdated={onProfileUpdated}
+                />
+              ) : tab === 'profile' ? (
             <form onSubmit={handleSaveProfile} className="space-y-3.5">
               {/* Profile photo uploader */}
               <div className="flex items-center gap-3.5 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#0B0E14]">

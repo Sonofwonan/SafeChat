@@ -77,6 +77,9 @@ const FALLBACK_CONFIG: PublicAppConfig = {
     videoCallsEnabled: true,
     reactionsEnabled: true,
     customThemesEnabled: true,
+    cameraObsEnabled: true,
+    uploadedVideoEnabled: true,
+    resolutionToggleEnabled: true,
     showUpgradePrompts: true,
     allowFreeReplyToPaid: true,
     sponsorSharesFeatures: true,
@@ -669,6 +672,7 @@ export default function App() {
           dark={dark}
           onToggleDark={() => setDark((d) => !d)}
           onConfigUpdate={setConfig}
+          onProfileUpdate={setProfile}
           onOpenAccount={() => setAccountOpen(true)}
           onOpenChat={handleOpenChat}
           onCloseChat={handleCloseChat}
@@ -766,6 +770,7 @@ export default function App() {
         <AccountModal
           open={accountOpen}
           profile={profile}
+          settings={config.settings}
           sessionToken={sessionToken ?? ''}
           onClose={() => setAccountOpen(false)}
           onProfileUpdated={(updated) => setProfile(updated)}

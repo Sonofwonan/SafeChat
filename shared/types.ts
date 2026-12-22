@@ -75,6 +75,108 @@ export interface PlanTermPrices {
   12: number;
 }
 
+export type PrivacyAudience = 'everyone' | 'contacts' | 'nobody';
+export type GroupInviteAudience = 'everyone' | 'contacts';
+export type DisappearingTimer = 'off' | '24h' | '7d' | '90d';
+
+export interface UserPrivacySettings {
+  lastSeenAndOnline: PrivacyAudience;
+  profilePhoto: PrivacyAudience;
+  about: PrivacyAudience;
+  status: PrivacyAudience;
+  readReceipts: boolean;
+  typingIndicators: boolean;
+  defaultMessageTimer: DisappearingTimer;
+  groupsAdd: GroupInviteAudience;
+  callsFrom: PrivacyAudience;
+  silenceUnknownCallers: boolean;
+  allowNumberDiscovery: boolean;
+  allowCameraEffects: boolean;
+  linkPreviews: boolean;
+  protectCallIp: boolean;
+}
+
+export const DEFAULT_PRIVACY_SETTINGS: UserPrivacySettings = {
+  lastSeenAndOnline: 'everyone',
+  profilePhoto: 'everyone',
+  about: 'everyone',
+  status: 'everyone',
+  readReceipts: true,
+  typingIndicators: true,
+  defaultMessageTimer: 'off',
+  groupsAdd: 'everyone',
+  callsFrom: 'everyone',
+  silenceUnknownCallers: false,
+  allowNumberDiscovery: true,
+  allowCameraEffects: true,
+  linkPreviews: true,
+  protectCallIp: false,
+};
+
+function isPrivacyAudience(v: unknown): v is PrivacyAudience {
+  return v === 'everyone' || v === 'contacts' || v === 'nobody';
+}
+
+function isGroupInviteAudience(v: unknown): v is GroupInviteAudience {
+  return v === 'everyone' || v === 'contacts';
+}
+
+function isDisappearingTimer(v: unknown): v is DisappearingTimer {
+  return v === 'off' || v === '24h' || v === '7d' || v === '90d';
+}
+
+export function normalizePrivacySettings(raw: unknown): UserPrivacySettings {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    lastSeenAndOnline: isPrivacyAudience(src.lastSeenAndOnline)
+      ? src.lastSeenAndOnline
+      : DEFAULT_PRIVACY_SETTINGS.lastSeenAndOnline,
+    profilePhoto: isPrivacyAudience(src.profilePhoto) ? src.profilePhoto : DEFAULT_PRIVACY_SETTINGS.profilePhoto,
+    about: isPrivacyAudience(src.about) ? src.about : DEFAULT_PRIVACY_SETTINGS.about,
+    status: isPrivacyAudience(src.status) ? src.status : DEFAULT_PRIVACY_SETTINGS.status,
+    readReceipts:
+      typeof src.readReceipts === 'boolean' ? src.readReceipts : DEFAULT_PRIVACY_SETTINGS.readReceipts,
+    typingIndicators:
+      typeof src.typingIndicators === 'boolean'
+        ? src.typingIndicators
+        : DEFAULT_PRIVACY_SETTINGS.typingIndicators,
+    defaultMessageTimer: isDisappearingTimer(src.defaultMessageTimer)
+      ? src.defaultMessageTimer
+      : DEFAULT_PRIVACY_SETTINGS.defaultMessageTimer,
+    groupsAdd: isGroupInviteAudience(src.groupsAdd) ? src.groupsAdd : DEFAULT_PRIVACY_SETTINGS.groupsAdd,
+    callsFrom: isPrivacyAudience(src.callsFrom) ? src.callsFrom : DEFAULT_PRIVACY_SETTINGS.callsFrom,
+    silenceUnknownCallers:
+      typeof src.silenceUnknownCallers === 'boolean'
+        ? src.silenceUnknownCallers
+        : DEFAULT_PRIVACY_SETTINGS.silenceUnknownCallers,
+    allowNumberDiscovery:
+      typeof src.allowNumberDiscovery === 'boolean'
+        ? src.allowNumberDiscovery
+        : DEFAULT_PRIVACY_SETTINGS.allowNumberDiscovery,
+    allowCameraEffects:
+      typeof src.allowCameraEffects === 'boolean'
+        ? src.allowCameraEffects
+        : DEFAULT_PRIVACY_SETTINGS.allowCameraEffects,
+    linkPreviews:
+      typeof src.linkPreviews === 'boolean' ? src.linkPreviews : DEFAULT_PRIVACY_SETTINGS.linkPreviews,
+    protectCallIp:
+      typeof src.protectCallIp === 'boolean' ? src.protectCallIp : DEFAULT_PRIVACY_SETTINGS.protectCallIp,
+  };
+}
+
+export function canViewByAudience(audience: PrivacyAudience, viewerIsContact: boolean): boolean {
+  if (audience === 'everyone') return true;
+  if (audience === 'contacts') return viewerIsContact;
+  return false;
+}
+
+export function getDisappearingTimerMs(timer: DisappearingTimer): number {
+  if (timer === '24h') return 24 * 60 * 60 * 1000;
+  if (timer === '7d') return 7 * 24 * 60 * 60 * 1000;
+  if (timer === '90d') return 90 * 24 * 60 * 60 * 1000;
+  return 0;
+}
+
 export interface UserProfile {
   userId: string;
   fullName: string;
@@ -86,6 +188,10 @@ export interface UserProfile {
   about: string;
   avatarColor: string;
   avatarUrl?: string;
+  cameraObsEnabled?: boolean;
+  uploadedVideoEnabled?: boolean;
+  resolutionToggleEnabled?: boolean;
+  privacy?: UserPrivacySettings;
   createdAt: number;
   updatedAt?: number;
 }
@@ -506,6 +612,9 @@ export interface GlobalSettings {
   imageUploadsEnabled: boolean;
   voiceCallsEnabled: boolean;
   videoCallsEnabled: boolean;
+  cameraObsEnabled?: boolean;
+  uploadedVideoEnabled?: boolean;
+  resolutionToggleEnabled?: boolean;
   reactionsEnabled: boolean;
   customThemesEnabled: boolean;
   showUpgradePrompts: boolean;
@@ -521,6 +630,27 @@ export interface GlobalSettings {
   allowGuestAccess?: boolean;
   showDualPhoneMode?: boolean;
   requireRoomCode?: boolean;
+}
+
+export interface EffectiveMediaPermissions {
+  cameraObs: boolean;
+  uploadedVideo: boolean;
+  resolutionToggle: boolean;
+}
+
+export function getEffectiveMediaPermissions(
+  profile: Pick<UserProfile, 'cameraObsEnabled' | 'uploadedVideoEnabled' | 'resolutionToggleEnabled'> | null | undefined,
+  settings: Pick<GlobalSettings, 'cameraObsEnabled' | 'uploadedVideoEnabled' | 'resolutionToggleEnabled'> | null | undefined
+): EffectiveMediaPermissions {
+  const globalCameraObs = settings?.cameraObsEnabled !== false;
+  const globalUploaded = settings?.uploadedVideoEnabled !== false;
+  const globalResolution = settings?.resolutionToggleEnabled !== false;
+  const cameraObs = globalCameraObs && profile?.cameraObsEnabled !== false;
+  return {
+    cameraObs,
+    uploadedVideo: cameraObs && globalUploaded && profile?.uploadedVideoEnabled !== false,
+    resolutionToggle: cameraObs && globalResolution && profile?.resolutionToggleEnabled !== false,
+  };
 }
 
 export interface BroadcastBanner {
@@ -553,6 +683,7 @@ export interface ChatMessage {
   reactions: Record<string, string[]>; // emoji -> array of userIds
   createdAt: number;
   editedAt?: number;
+  expiresAt?: number;
   moderated?: boolean;
 }
 
@@ -596,6 +727,7 @@ export interface RoomPublicState {
   members: RoomMember[];
   messages: ChatMessage[];
   typingUserIds: string[];
+  defaultMessageTimer?: DisappearingTimer;
   broadcast: BroadcastBanner | null;
   createdAt: number;
 }
@@ -720,6 +852,9 @@ export interface AdminAccountSummary {
   avatarUrl?: string;
   planId: PlanId;
   restricted: boolean;
+  cameraObsEnabled?: boolean;
+  uploadedVideoEnabled?: boolean;
+  resolutionToggleEnabled?: boolean;
   mutedUntil: number | null;
   banned: boolean;
   banReason?: string;

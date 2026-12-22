@@ -25,8 +25,10 @@ import {
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
   buildGeoLocationInfo,
+  canViewByAudience,
   filterPaymentMethodsForRegion,
   getDirectNumbersFromId,
+  getDisappearingTimerMs,
   isDirectConversationId,
   isGroupConversationId,
   makeDirectRoomId,
@@ -471,10 +473,19 @@ function broadcastToAllUsers(payload: unknown): void {
 }
 
 function broadcastPublicConfig(): void {
-  broadcastToAllUsers({
+  const payload = {
     type: 'config:updated',
     config: store.getPublicConfig(),
-  });
+  };
+  broadcastToAllUsers(payload);
+  const serialized = JSON.stringify(payload);
+  for (const set of inboxSockets.values()) {
+    for (const ws of set) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(serialized);
+      }
+    }
+  }
 }
 
 function broadcastToAdmins(payload: unknown): void {
@@ -519,12 +530,20 @@ function scheduleAdminSnapshot(): void {
 }
 
 function pushRoomState(roomId: string): void {
-  const state = store.getRoomPublicState(roomId);
-  if (!state) return;
-  broadcastToRoom(roomId, {
-    type: 'room:state',
-    room: state,
-  });
+  const peerSet = roomSockets.get(roomId);
+  if (peerSet && peerSet.size > 0) {
+    for (const meta of peerSet) {
+      if (meta.ws.readyState === WebSocket.OPEN) {
+        const viewerState = store.getRoomPublicState(roomId, meta.userId);
+        if (viewerState) {
+          safeSend(meta.ws, {
+            type: 'room:state',
+            room: viewerState,
+          });
+        }
+      }
+    }
+  }
   scheduleAdminSnapshot();
 }
 
@@ -915,6 +934,43 @@ app.patch('/api/account/profile', requireUser, (req: Request, res: Response) => 
   res.json({ profile: result.profile });
 });
 
+// Update privacy settings for authenticated user
+app.patch('/api/account/privacy', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const result = store.updateUserPrivacySettings(user.userId, req.body ?? {});
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  sendInboxEvent(user.userId, { type: 'profile:updated', profile: result.profile });
+  const activeSockets = userSockets.get(user.userId);
+  if (activeSockets) {
+    for (const sock of activeSockets) {
+      safeSend(sock.ws, { type: 'profile:updated', profile: result.profile });
+    }
+  }
+  for (const rId of store.rooms.keys()) {
+    const room = store.rooms.get(rId);
+    if (room?.members.has(user.userId)) {
+      pushRoomState(rId);
+    }
+  }
+  notifyRoomParticipantsForUser(user.userId);
+  res.json({ ok: true, profile: result.profile, privacy: result.privacy });
+});
+
+function notifyRoomParticipantsForUser(userId: string): void {
+  const convos = store.getUserConversations(userId);
+  const touched = new Set<string>([userId]);
+  for (const c of convos) {
+    if (c.kind === 'direct' && c.peerNumber) {
+      const peer = store.getProfileByNumber(c.peerNumber);
+      if (peer) touched.add(peer.userId);
+    }
+  }
+  pushConversationsToUsers(Array.from(touched));
+}
+
 // Change password for authenticated user (revokes all other sessions)
 app.post('/api/account/password', requireUser, (req: Request, res: Response) => {
   if (!checkIpLimit(req, 10)) {
@@ -949,7 +1005,8 @@ app.get('/api/profile/:number', (req: Request, res: Response) => {
     res.status(429).json({ error: 'Too many lookups. Please wait a moment.' });
     return;
   }
-  const target = store.getPublicProfileByNumber(req.params.number);
+  const viewer = store.getSessionUser(getSessionTokenFromReq(req).token, false);
+  const target = store.getPublicProfileByNumber(req.params.number, viewer?.userId);
   if (!target) {
     res.status(404).json({ error: 'No user found with that SafeChat number.' });
     return;
@@ -997,7 +1054,13 @@ app.get('/api/calls/ice-servers', requireUser, async (req: Request, res: Respons
             if (cleaned.length > 0) {
               const servers = [...DEFAULT_STUN_SERVERS, ...cleaned];
               cachedMeteredIce = { servers, expiresAt: Date.now() + 10 * 60_000 };
-              res.json({ iceServers: servers, turnConfigured: true });
+              const user = res.locals.user as { userId: string };
+              const protectIp = store.getUserPrivacySettings(user.userId).protectCallIp;
+              res.json({
+                iceServers: servers,
+                turnConfigured: true,
+                iceTransportPolicy: protectIp ? 'relay' : 'all',
+              });
               return;
             }
           }
@@ -1024,6 +1087,8 @@ app.get('/api/calls/ice-servers', requireUser, async (req: Request, res: Respons
           'turn:global.relay.metered.ca:443',
           'turns:global.relay.metered.ca:443?transport=tcp',
         ];
+    const user = res.locals.user as { userId: string };
+    const protectIp = store.getUserPrivacySettings(user.userId).protectCallIp;
     res.json({
       iceServers: [
         ...DEFAULT_STUN_SERVERS,
@@ -1031,11 +1096,12 @@ app.get('/api/calls/ice-servers', requireUser, async (req: Request, res: Respons
         { urls, username: turnUsername, credential: turnCredential },
       ],
       turnConfigured: true,
+      iceTransportPolicy: protectIp ? 'relay' : 'all',
     });
     return;
   }
 
-  res.json({ iceServers: DEFAULT_STUN_SERVERS, turnConfigured: false });
+  res.json({ iceServers: DEFAULT_STUN_SERVERS, turnConfigured: false, iceTransportPolicy: 'all' });
 });
 
 // Serve Service Worker with no-cache so browsers pick up call alert updates promptly
@@ -1167,6 +1233,12 @@ app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
     res.status(404).json({ error: 'No user found with that SafeChat number.' });
     return;
   }
+  const peerPrivacy = store.getUserPrivacySettings(peer.userId);
+  const alreadyContact = store.areUsersContacts(caller.userId, peer.userId);
+  if (!peerPrivacy.allowNumberDiscovery && !alreadyContact) {
+    res.status(404).json({ error: 'No user found with that SafeChat number.' });
+    return;
+  }
   const roomId = makeDirectRoomId(caller.safeNumber, peer.safeNumber);
   const created = store.getOrCreateDirectConversation(roomId, store.getUserPlanId(caller.userId));
   if (!created.ok) {
@@ -1174,14 +1246,15 @@ app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
     return;
   }
   const now = Date.now();
+  const callerPrivacy = store.getUserPrivacySettings(caller.userId);
   store.upsertConversation(caller.userId, {
     roomId,
     kind: 'direct',
     peerNumber: peer.safeNumber,
     peerName: peer.username,
     peerColor: peer.avatarColor,
-    peerAvatarUrl: peer.avatarUrl || '',
-    peerAbout: peer.about,
+    peerAvatarUrl: canViewByAudience(peerPrivacy.profilePhoto, true) ? peer.avatarUrl || '' : '',
+    peerAbout: canViewByAudience(peerPrivacy.about, true) ? peer.about : '',
     lastOpenedAt: now,
   });
   store.upsertConversation(peer.userId, {
@@ -1190,8 +1263,8 @@ app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
     peerNumber: caller.safeNumber,
     peerName: caller.username,
     peerColor: caller.avatarColor,
-    peerAvatarUrl: caller.avatarUrl || '',
-    peerAbout: caller.about,
+    peerAvatarUrl: canViewByAudience(callerPrivacy.profilePhoto, true) ? caller.avatarUrl || '' : '',
+    peerAbout: canViewByAudience(callerPrivacy.about, true) ? caller.about : '',
     lastOpenedAt: now,
   });
   pushConversationsToUsers([caller.userId, peer.userId]);
@@ -1584,6 +1657,9 @@ app.patch('/api/admin/settings', requireAdmin, (req: Request, res: Response) => 
   if (typeof body.imageUploadsEnabled === 'boolean') store.settings.imageUploadsEnabled = body.imageUploadsEnabled;
   if (typeof body.voiceCallsEnabled === 'boolean') store.settings.voiceCallsEnabled = body.voiceCallsEnabled;
   if (typeof body.videoCallsEnabled === 'boolean') store.settings.videoCallsEnabled = body.videoCallsEnabled;
+  if (typeof body.cameraObsEnabled === 'boolean') store.settings.cameraObsEnabled = body.cameraObsEnabled;
+  if (typeof body.uploadedVideoEnabled === 'boolean') store.settings.uploadedVideoEnabled = body.uploadedVideoEnabled;
+  if (typeof body.resolutionToggleEnabled === 'boolean') store.settings.resolutionToggleEnabled = body.resolutionToggleEnabled;
   if (typeof body.reactionsEnabled === 'boolean') store.settings.reactionsEnabled = body.reactionsEnabled;
   if (typeof body.customThemesEnabled === 'boolean') store.settings.customThemesEnabled = body.customThemesEnabled;
   if (typeof body.showUpgradePrompts === 'boolean') store.settings.showUpgradePrompts = body.showUpgradePrompts;
@@ -2127,6 +2203,15 @@ app.patch('/api/admin/accounts/:userId', requireAdmin, (req: Request, res: Respo
     }
   }
   const sockets = userSockets.get(userId);
+  const updatedProfile = store.getOwnerProfile(userId);
+  if (updatedProfile) {
+    sendInboxEvent(userId, { type: 'profile:updated', profile: updatedProfile });
+    if (sockets) {
+      for (const s of sockets) {
+        safeSend(s.ws, { type: 'profile:updated', profile: updatedProfile });
+      }
+    }
+  }
   const rawPlanId = req.body?.planId;
   if (sockets && isPlanId(rawPlanId)) {
     for (const s of sockets) {
@@ -2138,7 +2223,7 @@ app.patch('/api/admin/accounts/:userId', requireAdmin, (req: Request, res: Respo
     }
   }
   scheduleAdminSnapshot();
-  res.json({ ok: true });
+  res.json({ ok: true, profile: updatedProfile });
 });
 
 app.post('/api/admin/accounts/:userId/reset-password', requireAdmin, (req: Request, res: Response) => {
@@ -2532,6 +2617,17 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         type: 'conversations:updated',
         conversations: store.getUserConversations(inboxUserId),
       });
+      safeSend(ws, {
+        type: 'config:updated',
+        config: store.getPublicConfig(),
+      });
+      const currentProfile = store.getOwnerProfile(inboxUserId);
+      if (currentProfile) {
+        safeSend(ws, {
+          type: 'profile:updated',
+          profile: currentProfile,
+        });
+      }
       // Replay any active incoming call waiting for this user so reconnects never miss a ring
       const now = Date.now();
       for (const pending of pendingCalls.values()) {
@@ -2691,7 +2787,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         type: 'room:joined',
         userId,
         roomId,
-        room: store.getRoomPublicState(roomId),
+        room: store.getRoomPublicState(roomId, userId),
       });
       const pending = pendingCalls.get(roomId);
       if (pending && pending.fromUserId !== userId && Date.now() - pending.createdAt < 60_000) {
@@ -2764,6 +2860,8 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
       }
 
       const clientId = typeof data.id === 'string' && data.id.length > 0 && data.id.length <= 80 ? data.id : store.makeMessageId();
+      const createdAt = Date.now();
+      const timerMs = room.kind === 'direct' ? getDisappearingTimerMs(store.getDirectRoomTimer(room.id)) : 0;
       const message: ChatMessage = {
         id: clientId,
         roomId: room.id,
@@ -2776,7 +2874,8 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         imageData,
         replyTo,
         reactions: {},
-        createdAt: Date.now(),
+        createdAt,
+        expiresAt: timerMs > 0 ? createdAt + timerMs : undefined,
         moderated: check.moderated,
       };
 
@@ -2801,6 +2900,14 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
     }
 
     if (type === 'typing:set') {
+      const privacy = store.getUserPrivacySettings(member.id);
+      if (!privacy.typingIndicators) {
+        if (room.typingUserIds.delete(member.id)) {
+          broadcastToRoom(room.id, { type: 'typing:updated', typingUserIds: Array.from(room.typingUserIds) });
+          notifyRoomTypingInbox(room.id, member.id, member.name, false);
+        }
+        return;
+      }
       const isTyping = Boolean(data.isTyping);
       const changed = isTyping ? !room.typingUserIds.has(member.id) : room.typingUserIds.has(member.id);
       if (changed) {
@@ -2863,6 +2970,14 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
       if (!messageId) return;
       if (member.lastSeenMsgId !== messageId && room.messages.some((m) => m.id === messageId)) {
         member.lastSeenMsgId = messageId;
+        if (room.kind === 'direct') {
+          const readerPrivacy = store.getUserPrivacySettings(member.id);
+          const peerUserId = getDirectPeerUserId(room.id, member.id);
+          const peerPrivacy = peerUserId ? store.getUserPrivacySettings(peerUserId) : null;
+          if (!readerPrivacy.readReceipts || (peerPrivacy && !peerPrivacy.readReceipts)) {
+            return;
+          }
+        }
         broadcastToRoom(room.id, {
           type: 'read:updated',
           userId: member.id,
@@ -2972,6 +3087,21 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           return;
         }
         const peerUserId = getDirectPeerUserId(room.id, member.id);
+        let silenced = false;
+        if (peerUserId) {
+          const peerPrivacy = store.getUserPrivacySettings(peerUserId);
+          const callerIsContact = store.areUsersContacts(peerUserId, member.id);
+          if (!canViewByAudience(peerPrivacy.callsFrom, callerIsContact)) {
+            safeSend(ws, {
+              type: 'call:unavailable',
+              message: 'This person is not accepting calls right now.',
+            });
+            return;
+          }
+          if (peerPrivacy.silenceUnknownCallers && !callerIsContact) {
+            silenced = true;
+          }
+        }
         const peerInboxCount = peerUserId ? getOpenInboxCount(peerUserId) : 0;
         const peerPushCount = peerUserId ? store.getPushSubscriptions(peerUserId).length : 0;
         if (otherSockets.length === 0 && peerInboxCount === 0 && peerPushCount === 0) {
@@ -3021,11 +3151,12 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           fromColor: member.avatarColor,
           fromAvatarUrl: member.avatarUrl || '',
           sdp: data.sdp,
+          silenced,
         };
         for (const other of otherSockets) {
           safeSend(other.ws, offerPayload);
         }
-        if (peerUserId) {
+        if (peerUserId && !silenced) {
           sendInboxEvent(peerUserId, {
             type: 'call:incoming_inbox',
             roomId: room.id,

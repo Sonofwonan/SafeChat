@@ -24,17 +24,23 @@ import type {
   SubscriptionPlan,
   ThemeId,
   UpgradeRequest,
+  UserPrivacySettings,
   UserProfile,
 } from '../shared/types.ts';
 import {
   AVATAR_COLORS,
+  DEFAULT_PRIVACY_SETTINGS,
   GIFT_CARD_BRAND_IDS,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
+  canViewByAudience,
   getDirectNumbersFromId,
+  getDisappearingTimerMs,
   getPlanTermQuote,
   isDirectConversationId,
   isGroupConversationId,
+  makeDirectRoomId,
+  normalizePrivacySettings,
   normalizeSafeNumber,
 } from '../shared/types.ts';
 import type { BillingDurationMonths } from '../shared/types.ts';
@@ -218,6 +224,9 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   imageUploadsEnabled: true,
   voiceCallsEnabled: true,
   videoCallsEnabled: true,
+  cameraObsEnabled: true,
+  uploadedVideoEnabled: true,
+  resolutionToggleEnabled: true,
   reactionsEnabled: true,
   customThemesEnabled: true,
   showUpgradePrompts: true,
@@ -341,6 +350,10 @@ function toOwnerProfile(account: StoredAccountRecord): UserProfile {
     about: account.about,
     avatarColor: account.avatarColor,
     avatarUrl: account.avatarUrl || '',
+    cameraObsEnabled: account.cameraObsEnabled !== false,
+    uploadedVideoEnabled: account.uploadedVideoEnabled !== false,
+    resolutionToggleEnabled: account.resolutionToggleEnabled !== false,
+    privacy: normalizePrivacySettings(account.privacy),
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   };
@@ -385,6 +398,11 @@ export class SafeChatStore {
     Array<{ endpoint: string; keys: { p256dh: string; auth: string }; updatedAt: number }>
   >();
   private vapidKeys: { publicKey: string; privateKey: string } | null = null;
+  private userFeatureFlags = new Map<
+    string,
+    { cameraObsEnabled: boolean; uploadedVideoEnabled: boolean; resolutionToggleEnabled: boolean }
+  >();
+  private userPrivacySettings = new Map<string, UserPrivacySettings>();
   public persistenceReady = false;
 
   public async hydrateFromPersistence(): Promise<void> {
@@ -528,6 +546,39 @@ export class SafeChatStore {
           }))
           .slice(0, 10);
         if (cleaned.length > 0) this.pushSubscriptionsByUser.set(uid, cleaned);
+      }
+    }
+    this.userFeatureFlags.clear();
+    if (data.settingsMap.userFeatureFlags && typeof data.settingsMap.userFeatureFlags === 'object') {
+      const rawFlags = data.settingsMap.userFeatureFlags as Record<string, unknown>;
+      for (const [uid, entry] of Object.entries(rawFlags)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const flags = {
+          cameraObsEnabled: obj.cameraObsEnabled !== false,
+          uploadedVideoEnabled: obj.uploadedVideoEnabled !== false,
+          resolutionToggleEnabled: obj.resolutionToggleEnabled !== false,
+        };
+        this.userFeatureFlags.set(uid, flags);
+        const acc = this.accountsByUserId.get(uid);
+        if (acc) {
+          acc.cameraObsEnabled = flags.cameraObsEnabled;
+          acc.uploadedVideoEnabled = flags.uploadedVideoEnabled;
+          acc.resolutionToggleEnabled = flags.resolutionToggleEnabled;
+        }
+      }
+    }
+    this.userPrivacySettings.clear();
+    if (data.settingsMap.userPrivacySettings && typeof data.settingsMap.userPrivacySettings === 'object') {
+      const rawPrivacy = data.settingsMap.userPrivacySettings as Record<string, unknown>;
+      for (const [uid, entry] of Object.entries(rawPrivacy)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const normalized = normalizePrivacySettings(entry);
+        this.userPrivacySettings.set(uid, normalized);
+        const acc = this.accountsByUserId.get(uid);
+        if (acc) {
+          acc.privacy = normalized;
+        }
       }
     }
 
@@ -720,6 +771,10 @@ export class SafeChatStore {
       passwordHash: hash,
       planId: 'free',
       restricted: false,
+      cameraObsEnabled: true,
+      uploadedVideoEnabled: true,
+      resolutionToggleEnabled: true,
+      privacy: { ...DEFAULT_PRIVACY_SETTINGS },
       createdAt: now,
       updatedAt: now,
     };
@@ -895,13 +950,76 @@ export class SafeChatStore {
     return { ok: true };
   }
 
-  public getPublicProfileByNumber(rawNumber: string): PublicUserProfile | undefined {
+  public getPublicProfileByNumber(rawNumber: string, viewerUserId?: string): PublicUserProfile | undefined {
     const clean = normalizeSafeNumber(rawNumber);
     if (clean.length !== 9) return undefined;
     const userId = this.userIdBySafeNumber.get(clean);
     if (!userId) return undefined;
     const account = this.accountsByUserId.get(userId);
-    return account ? toPublicUser(account) : undefined;
+    if (!account) return undefined;
+
+    const isOwner = Boolean(viewerUserId && viewerUserId === userId);
+    if (isOwner) return toPublicUser(account);
+
+    const privacy = this.getUserPrivacySettings(userId);
+    const isContact = viewerUserId ? this.areUsersContacts(viewerUserId, userId) : false;
+    if (!privacy.allowNumberDiscovery && !isContact) {
+      return undefined;
+    }
+    return {
+      username: account.username,
+      safeNumber: account.safeNumber,
+      avatarColor: account.avatarColor,
+      avatarUrl: canViewByAudience(privacy.profilePhoto, isContact) ? account.avatarUrl || '' : '',
+      about: canViewByAudience(privacy.about, isContact) ? account.about : '',
+    };
+  }
+
+  public areUsersContacts(userIdA: string, userIdB: string): boolean {
+    if (!userIdA || !userIdB || userIdA === userIdB) return false;
+    const accA = this.accountsByUserId.get(userIdA);
+    const accB = this.accountsByUserId.get(userIdB);
+    if (!accA || !accB) return false;
+    const directRoomId = makeDirectRoomId(accA.safeNumber, accB.safeNumber);
+    if (this.rooms.has(directRoomId)) return true;
+    if (this.conversationsByUserId.get(userIdA)?.has(directRoomId)) return true;
+    if (this.conversationsByUserId.get(userIdB)?.has(directRoomId)) return true;
+    return false;
+  }
+
+  public getUserPrivacySettings(userId: string): UserPrivacySettings {
+    const existing = this.userPrivacySettings.get(userId);
+    if (existing) return { ...existing };
+    const acc = this.accountsByUserId.get(userId);
+    return normalizePrivacySettings(acc?.privacy);
+  }
+
+  public updateUserPrivacySettings(
+    userId: string,
+    patch: Record<string, unknown>
+  ): { ok: true; profile: UserProfile; privacy: UserPrivacySettings } | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    const current = this.getUserPrivacySettings(userId);
+    const merged = normalizePrivacySettings({
+      ...current,
+      ...(patch && typeof patch === 'object' ? patch : {}),
+    });
+    this.userPrivacySettings.set(userId, merged);
+    account.privacy = merged;
+    account.updatedAt = Date.now();
+    this.persistUserPrivacySettings();
+    return { ok: true, profile: toOwnerProfile(account), privacy: merged };
+  }
+
+  private persistUserPrivacySettings(): void {
+    const out: Record<string, UserPrivacySettings> = {};
+    for (const [uid, prefs] of this.userPrivacySettings.entries()) {
+      if (this.accountsByUserId.has(uid)) {
+        out[uid] = prefs;
+      }
+    }
+    persistence.saveSetting('userPrivacySettings', out);
   }
 
   public getProfileByNumber(rawNumber: string): UserProfile | undefined {
@@ -1036,18 +1154,19 @@ export class SafeChatStore {
       } else if (isDirectConversationId(c.roomId)) {
         const peerUserId = this.userIdBySafeNumber.get(c.peerNumber);
         const peerAcc = peerUserId ? this.accountsByUserId.get(peerUserId) : undefined;
-        list.push(
-          peerAcc
-            ? {
-                ...c,
-                kind: 'direct',
-                peerName: peerAcc.username,
-                peerColor: peerAcc.avatarColor,
-                peerAvatarUrl: peerAcc.avatarUrl || '',
-                peerAbout: peerAcc.about,
-              }
-            : { ...c, kind: 'direct' }
-        );
+        if (peerAcc && peerUserId) {
+          const peerPrivacy = this.getUserPrivacySettings(peerUserId);
+          list.push({
+            ...c,
+            kind: 'direct',
+            peerName: peerAcc.username,
+            peerColor: peerAcc.avatarColor,
+            peerAvatarUrl: canViewByAudience(peerPrivacy.profilePhoto, true) ? peerAcc.avatarUrl || '' : '',
+            peerAbout: canViewByAudience(peerPrivacy.about, true) ? peerAcc.about : '',
+          });
+        } else {
+          list.push({ ...c, kind: 'direct' });
+        }
       }
     }
     list.sort((a, b) => Math.max(b.lastMessageAt ?? 0, b.lastOpenedAt) - Math.max(a.lastMessageAt ?? 0, a.lastOpenedAt));
@@ -1549,7 +1668,23 @@ export class SafeChatStore {
     return { ok: true };
   }
 
-  public getRoomPublicState(roomId: string): RoomPublicState | null {
+  public getDirectRoomTimer(roomId: string): 'off' | '24h' | '7d' | '90d' {
+    const nums = getDirectNumbersFromId(roomId);
+    if (!nums) return 'off';
+    const [numA, numB] = nums;
+    const uidA = this.userIdBySafeNumber.get(numA);
+    const uidB = this.userIdBySafeNumber.get(numB);
+    const tA = uidA ? this.getUserPrivacySettings(uidA).defaultMessageTimer : 'off';
+    const tB = uidB ? this.getUserPrivacySettings(uidB).defaultMessageTimer : 'off';
+    const msA = getDisappearingTimerMs(tA);
+    const msB = getDisappearingTimerMs(tB);
+    if (msA > 0 && msB > 0) return msA <= msB ? tA : tB;
+    if (msA > 0) return tA;
+    if (msB > 0) return tB;
+    return 'off';
+  }
+
+  public getRoomPublicState(roomId: string, viewerUserId?: string): RoomPublicState | null {
     const room = this.rooms.get(roomId);
     if (!room) return null;
     const activeBroadcast =
@@ -1561,14 +1696,35 @@ export class SafeChatStore {
       this.settings.allowFreeReplyToPaid &&
       (sponsor.paidUserHasMessaged || sponsor.sponsorPlanId !== 'free');
 
+    const now = Date.now();
+    const viewerPrivacy = viewerUserId ? this.getUserPrivacySettings(viewerUserId) : null;
+    const directReadReceiptsDisabled =
+      room.kind === 'direct' &&
+      viewerUserId &&
+      viewerPrivacy &&
+      !viewerPrivacy.readReceipts;
+
     // Include live sockets AND offline group members so member rosters stay accurate
     const membersMap = new Map<string, RoomMember>();
     for (const m of room.members.values()) {
       const planId = this.getUserPlanId(m.id);
       const acc = this.accountsByUserId.get(m.id);
+      const isSelf = Boolean(viewerUserId && viewerUserId === m.id);
+      const memberPrivacy = !isSelf && viewerUserId ? this.getUserPrivacySettings(m.id) : null;
+      const isContact = !isSelf && viewerUserId ? this.areUsersContacts(viewerUserId, m.id) : true;
+      const hideOnline = Boolean(memberPrivacy && !canViewByAudience(memberPrivacy.lastSeenAndOnline, isContact));
+      const hideAvatar = Boolean(memberPrivacy && !canViewByAudience(memberPrivacy.profilePhoto, isContact));
+      const hideRead =
+        !isSelf &&
+        room.kind === 'direct' &&
+        (Boolean(directReadReceiptsDisabled) || Boolean(memberPrivacy && !memberPrivacy.readReceipts));
+
       membersMap.set(m.id, {
         ...m,
         safeNumber: acc?.safeNumber ?? m.safeNumber,
+        avatarUrl: hideAvatar ? '' : m.avatarUrl,
+        online: hideOnline ? false : m.online,
+        lastSeenMsgId: hideRead ? null : m.lastSeenMsgId,
         planId,
         isSubscribed: planId !== 'free',
         restrictedFromMessaging: this.isUserRestricted(m.id),
@@ -1582,12 +1738,16 @@ export class SafeChatStore {
         const acc = this.accountsByUserId.get(memberId);
         if (!acc) continue;
         const planId = this.getUserPlanId(memberId);
+        const isSelf = Boolean(viewerUserId && viewerUserId === memberId);
+        const memberPrivacy = !isSelf && viewerUserId ? this.getUserPrivacySettings(memberId) : null;
+        const isContact = !isSelf && viewerUserId ? this.areUsersContacts(viewerUserId, memberId) : true;
+        const hideAvatar = Boolean(memberPrivacy && !canViewByAudience(memberPrivacy.profilePhoto, isContact));
         membersMap.set(memberId, {
           id: acc.userId,
           name: acc.username,
           safeNumber: acc.safeNumber,
           avatarColor: acc.avatarColor,
-          avatarUrl: acc.avatarUrl || '',
+          avatarUrl: hideAvatar ? '' : acc.avatarUrl || '',
           planId,
           online: false,
           joinedAt: acc.createdAt,
@@ -1602,6 +1762,14 @@ export class SafeChatStore {
         });
       }
     }
+
+    const visibleMessages = room.messages
+      .filter((msg) => !msg.expiresAt || msg.expiresAt > now)
+      .slice(-MAX_ROOM_MESSAGES);
+    const typingUserIds = Array.from(room.typingUserIds).filter((uid) => {
+      if (viewerUserId && uid === viewerUserId) return true;
+      return this.getUserPrivacySettings(uid).typingIndicators;
+    });
 
     return {
       id: room.id,
@@ -1622,8 +1790,9 @@ export class SafeChatStore {
       sponsorUserName: sponsor.sponsorUserName,
       paidReplyUnlocked,
       members: Array.from(membersMap.values()),
-      messages: room.messages.slice(-MAX_ROOM_MESSAGES),
-      typingUserIds: Array.from(room.typingUserIds),
+      messages: visibleMessages,
+      typingUserIds,
+      defaultMessageTimer: room.kind === 'direct' ? this.getDirectRoomTimer(room.id) : 'off',
       broadcast: activeBroadcast,
       createdAt: room.createdAt,
     };
@@ -1691,6 +1860,27 @@ export class SafeChatStore {
       if (patch.restricted) this.restrictedUsers.add(userId);
       else this.restrictedUsers.delete(userId);
     }
+    let featureChanged = false;
+    const currentFlags = this.getUserFeatureFlags(userId);
+    if (typeof patch.cameraObsEnabled === 'boolean') {
+      currentFlags.cameraObsEnabled = patch.cameraObsEnabled;
+      account.cameraObsEnabled = patch.cameraObsEnabled;
+      featureChanged = true;
+    }
+    if (typeof patch.uploadedVideoEnabled === 'boolean') {
+      currentFlags.uploadedVideoEnabled = patch.uploadedVideoEnabled;
+      account.uploadedVideoEnabled = patch.uploadedVideoEnabled;
+      featureChanged = true;
+    }
+    if (typeof patch.resolutionToggleEnabled === 'boolean') {
+      currentFlags.resolutionToggleEnabled = patch.resolutionToggleEnabled;
+      account.resolutionToggleEnabled = patch.resolutionToggleEnabled;
+      featureChanged = true;
+    }
+    if (featureChanged) {
+      this.userFeatureFlags.set(userId, currentFlags);
+      this.persistUserFeatureFlags();
+    }
     account.updatedAt = Date.now();
     persistence.saveAccount(account);
     for (const room of this.rooms.values()) {
@@ -1702,8 +1892,45 @@ export class SafeChatStore {
         m.restrictedFromMessaging = account.restricted;
       }
     }
-    this.addAudit('account', 'info', 'Admin', `Updated account ${account.username} (${account.safeNumber}).`);
+    this.addAudit(
+      'account',
+      'info',
+      'Admin',
+      featureChanged
+        ? `Updated profile & feature controls for ${account.username} (${account.safeNumber}).`
+        : `Updated account ${account.username} (${account.safeNumber}).`
+    );
     return { ok: true, account };
+  }
+
+  public getUserFeatureFlags(userId: string): {
+    cameraObsEnabled: boolean;
+    uploadedVideoEnabled: boolean;
+    resolutionToggleEnabled: boolean;
+  } {
+    const existing = this.userFeatureFlags.get(userId);
+    if (existing) return { ...existing };
+    const acc = this.accountsByUserId.get(userId);
+    return {
+      cameraObsEnabled: acc?.cameraObsEnabled !== false,
+      uploadedVideoEnabled: acc?.uploadedVideoEnabled !== false,
+      resolutionToggleEnabled: acc?.resolutionToggleEnabled !== false,
+    };
+  }
+
+  public getOwnerProfile(userId: string): UserProfile | undefined {
+    const account = this.accountsByUserId.get(userId);
+    return account ? toOwnerProfile(account) : undefined;
+  }
+
+  private persistUserFeatureFlags(): void {
+    const out: Record<string, { cameraObsEnabled: boolean; uploadedVideoEnabled: boolean; resolutionToggleEnabled: boolean }> = {};
+    for (const [uid, flags] of this.userFeatureFlags.entries()) {
+      if (this.accountsByUserId.has(uid)) {
+        out[uid] = flags;
+      }
+    }
+    persistence.saveSetting('userFeatureFlags', out);
   }
 
   public adminResetPassword(userId: string, newPassword: unknown): { ok: true } | { ok: false; error: string } {
@@ -1753,6 +1980,12 @@ export class SafeChatStore {
     this.restrictedUsers.delete(userId);
     this.bans.delete(userId);
     this.conversationsByUserId.delete(userId);
+    if (this.userFeatureFlags.delete(userId)) {
+      this.persistUserFeatureFlags();
+    }
+    if (this.userPrivacySettings.delete(userId)) {
+      this.persistUserPrivacySettings();
+    }
     if (this.pushSubscriptionsByUser.delete(userId)) {
       this.persistPushSubscriptions();
     }
@@ -2225,6 +2458,9 @@ export class SafeChatStore {
         avatarUrl: acc.avatarUrl || '',
         planId: this.getUserPlanId(acc.userId),
         restricted: this.isUserRestricted(acc.userId),
+        cameraObsEnabled: this.getUserFeatureFlags(acc.userId).cameraObsEnabled,
+        uploadedVideoEnabled: this.getUserFeatureFlags(acc.userId).uploadedVideoEnabled,
+        resolutionToggleEnabled: this.getUserFeatureFlags(acc.userId).resolutionToggleEnabled,
         mutedUntil: mutedUntilByUser.get(acc.userId) ?? null,
         banned: Boolean(ban),
         banReason: ban?.reason,

@@ -62,6 +62,7 @@ interface WhatsAppShellProps {
   dark: boolean;
   onToggleDark: () => void;
   onConfigUpdate: (config: PublicAppConfig) => void;
+  onProfileUpdate?: (profile: UserProfile) => void;
   onOpenAccount: () => void;
   onOpenChat: (params: {
     roomId: string;
@@ -96,6 +97,7 @@ export function WhatsAppShell({
   dark,
   onToggleDark,
   onConfigUpdate,
+  onProfileUpdate,
   onOpenAccount,
   onOpenChat,
   onCloseChat,
@@ -285,6 +287,8 @@ export function WhatsAppShell({
           const data = JSON.parse(event.data) as {
             type?: string;
             conversations?: ConversationItem[];
+            config?: PublicAppConfig;
+            profile?: UserProfile;
             roomId?: string;
             userId?: string;
             userName?: string;
@@ -295,6 +299,14 @@ export function WhatsAppShell({
             fromColor?: string;
             fromAvatarUrl?: string;
           };
+          if (data.type === 'config:updated' && data.config) {
+            onConfigUpdate(data.config);
+            return;
+          }
+          if (data.type === 'profile:updated' && data.profile) {
+            onProfileUpdate?.(data.profile);
+            return;
+          }
           if (data.type === 'conversations:updated' && Array.isArray(data.conversations)) {
             onConversationsSync?.(data.conversations);
             return;
@@ -984,9 +996,11 @@ export function WhatsAppShell({
             peerColor={activePeer.color}
             peerAvatarUrl={activePeer.avatarUrl}
             config={config}
+            profile={profile}
             dark={dark}
             onToggleDark={onToggleDark}
             onConfigUpdate={onConfigUpdate}
+            onProfileUpdate={onProfileUpdate}
             onLeave={onCloseChat}
             onGroupUpdated={onRefreshConversations}
             onPlanChange={onPlanChange}

@@ -515,7 +515,15 @@ export const persistence = {
   },
 
   saveSetting(
-    key: 'settings' | 'rateLimits' | 'plans' | 'paymentMethods' | 'pushSubscriptions' | 'vapidKeys',
+    key:
+      | 'settings'
+      | 'rateLimits'
+      | 'plans'
+      | 'paymentMethods'
+      | 'pushSubscriptions'
+      | 'vapidKeys'
+      | 'userFeatureFlags'
+      | 'userPrivacySettings',
     value:
       | GlobalSettings
       | RateLimitConfig

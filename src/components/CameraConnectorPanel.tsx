@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  Film,
   FlipHorizontal2,
   Layers,
   Mic,
@@ -14,6 +15,8 @@ import {
   Play,
   Plug,
   Radio,
+  RectangleHorizontal,
+  RectangleVertical,
   RefreshCw,
   Square,
   Video,
@@ -25,17 +28,20 @@ import {
   buildVideoConstraints,
   detectVirtualCamera,
   formatDeviceLabel,
+  getTargetDimensions,
   listMediaDevices,
   loadMediaPrefs,
   requestDeviceLabelsPermission,
   saveMediaPrefs,
   type MediaDevicePrefs,
+  type VideoOrientation,
 } from '../lib/mediaDevices';
 import {
   ObsWebSocketClient,
   isMixedContentObsUrl,
   type ObsStatusSnapshot,
 } from '../lib/obsWebSocket';
+import { UploadedVideoSection } from './UploadedVideoSection';
 
 const SUPPORTED_VIRTUAL_CAMS = [
   'OBS Virtual Camera',
@@ -64,10 +70,25 @@ const INITIAL_OBS_STATUS: ObsStatusSnapshot = {
 interface CameraConnectorPanelProps {
   /** Whether the surrounding modal/view is currently visible. Stops preview when closed. */
   active?: boolean;
+  /** Admin permission: allow pre-uploaded video playback in calls. */
+  allowUploadedVideo?: boolean;
+  /** Admin permission: allow switching between landscape and portrait framing. */
+  allowResolutionToggle?: boolean;
+  /** User privacy setting: allow camera mirror / visual effects. */
+  allowCameraEffects?: boolean;
 }
 
-export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProps) {
+export function CameraConnectorPanel({
+  active = true,
+  allowUploadedVideo = true,
+  allowResolutionToggle = true,
+  allowCameraEffects = true,
+}: CameraConnectorPanelProps) {
   const [prefs, setPrefs] = useState<MediaDevicePrefs>(() => loadMediaPrefs());
+  const [panelTab, setPanelTab] = useState<'camera' | 'file'>(() =>
+    allowUploadedVideo ? loadMediaPrefs().videoSourceMode : 'camera'
+  );
+  const effectiveOrientation: VideoOrientation = allowResolutionToggle ? prefs.preferredOrientation : 'landscape';
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [hasLabels, setHasLabels] = useState(false);
@@ -135,9 +156,12 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
       setDeviceError(null);
       try {
         let stream: MediaStream;
+        const previewPrefs: MediaDevicePrefs = allowResolutionToggle
+          ? targetPrefs
+          : { ...targetPrefs, preferredOrientation: 'landscape' };
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: buildVideoConstraints(targetPrefs, targetPrefs.preferredVideoDeviceId, true),
+            video: buildVideoConstraints(previewPrefs, previewPrefs.preferredVideoDeviceId, true),
             audio: false,
           });
         } catch {
@@ -148,7 +172,7 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
             );
           }
           stream = await navigator.mediaDevices.getUserMedia({
-            video: buildVideoConstraints({ ...targetPrefs, preferredVideoDeviceId: '' }, '', false),
+            video: buildVideoConstraints({ ...previewPrefs, preferredVideoDeviceId: '' }, '', false),
             audio: false,
           });
         }
@@ -180,8 +204,15 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
         setPreviewBusy(false);
       }
     },
-    [refreshDevices, stopPreview]
+    [allowResolutionToggle, refreshDevices, stopPreview]
   );
+
+  // Immediately exit the Uploaded video tab if an admin turns it off while open
+  useEffect(() => {
+    if (!allowUploadedVideo && panelTab === 'file') {
+      setPanelTab('camera');
+    }
+  }, [allowUploadedVideo, panelTab]);
 
   // Sync device list when panel becomes active + listen for hot-plugged / newly launched virtual cameras
   useEffect(() => {
@@ -272,6 +303,7 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
     // Auto-disable mirror when choosing OBS or another virtual camera so text/overlays aren't flipped
     const nextPrefs: MediaDevicePrefs = {
       ...prefs,
+      videoSourceMode: 'camera',
       preferredVideoDeviceId: deviceId,
       preferredVideoLabel: label,
       mirrorLocalPreview: isVirtual ? false : prefs.preferredVideoDeviceId === deviceId ? prefs.mirrorLocalPreview : !isVirtual,
@@ -370,16 +402,68 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
 
   return (
     <div className="space-y-4">
-      {/* Live Camera Preview */}
-      <div className="overflow-hidden rounded-xl border border-[#E2E6EC] bg-[#0B0E14] dark:border-[#242C3A]">
-        <div className="relative aspect-video w-full overflow-hidden bg-[#0B0E14]">
+      {/* Call Video Source Mode Switcher */}
+      {allowUploadedVideo && (
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#0B0E14]">
+          <button
+            type="button"
+            onClick={() => setPanelTab('camera')}
+            className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              panelTab === 'camera'
+                ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
+                : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            <span>Camera / OBS</span>
+            {prefs.videoSourceMode === 'camera' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" aria-label="Active source" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              stopPreview();
+              setPanelTab('file');
+            }}
+            className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              panelTab === 'file'
+                ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
+                : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+            }`}
+          >
+            <Film className="h-3.5 w-3.5" />
+            <span>Uploaded video</span>
+            {prefs.videoSourceMode === 'file' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" aria-label="Active source" />
+            )}
+          </button>
+        </div>
+      )}
+
+      {allowUploadedVideo && panelTab === 'file' ? (
+        <UploadedVideoSection
+          active={active && panelTab === 'file'}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          allowResolutionToggle={allowResolutionToggle}
+        />
+      ) : (
+        <>
+          {/* Live Camera Preview */}
+          <div className="overflow-hidden rounded-xl border border-[#E2E6EC] bg-[#0B0E14] dark:border-[#242C3A]">
+        <div
+          className={`relative overflow-hidden bg-[#0B0E14] transition-all ${
+            effectiveOrientation === 'portrait' ? 'mx-auto aspect-[9/16] max-h-[340px]' : 'aspect-video w-full'
+          }`}
+        >
           {previewActive ? (
             <video
               ref={videoRef}
               autoPlay
               muted
               playsInline
-              className={`h-full w-full object-cover ${prefs.mirrorLocalPreview ? '-scale-x-100' : ''}`}
+              className={`h-full w-full object-cover ${allowCameraEffects && prefs.mirrorLocalPreview ? '-scale-x-100' : ''}`}
             />
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center">
@@ -427,24 +511,26 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
           </button>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                updatePrefs(
-                  { ...prefs, mirrorLocalPreview: !prefs.mirrorLocalPreview },
-                  !prefs.mirrorLocalPreview ? 'Mirror preview on' : 'Mirror preview off'
-                )
-              }
-              title="Mirror local preview (keep off for OBS overlays & text)"
-              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
-                prefs.mirrorLocalPreview
-                  ? 'bg-[#0084FF]/25 text-[#60A5FA]'
-                  : 'bg-white/10 text-white/75 hover:bg-white/15 hover:text-white'
-              }`}
-            >
-              <FlipHorizontal2 className="h-3.5 w-3.5" />
-              <span>Mirror</span>
-            </button>
+            {allowCameraEffects && (
+              <button
+                type="button"
+                onClick={() =>
+                  updatePrefs(
+                    { ...prefs, mirrorLocalPreview: !prefs.mirrorLocalPreview },
+                    !prefs.mirrorLocalPreview ? 'Mirror preview on' : 'Mirror preview off'
+                  )
+                }
+                title="Mirror local preview (keep off for OBS overlays & text)"
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                  prefs.mirrorLocalPreview
+                    ? 'bg-[#0084FF]/25 text-[#60A5FA]'
+                    : 'bg-white/10 text-white/75 hover:bg-white/15 hover:text-white'
+                }`}
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5" />
+                <span>Mirror</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -570,44 +656,96 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
           </div>
         )}
 
-        {/* Resolution & FPS preferences */}
-        <div className="grid grid-cols-2 gap-2.5 border-t border-[#E2E6EC] pt-3 dark:border-[#1E2430]">
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-              Resolution
-            </label>
-            <select
-              value={prefs.preferredResolution}
-              onChange={(e) => {
-                const res = e.target.value as MediaDevicePrefs['preferredResolution'];
-                const next = { ...prefs, preferredResolution: res };
-                updatePrefs(next, 'Resolution saved');
-                if (previewActive) void startPreview(next);
-              }}
-              className="min-h-[38px] w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
-            >
-              <option value="auto">Auto</option>
-              <option value="720p">720p HD</option>
-              <option value="1080p">1080p Full HD</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-              Frame rate
-            </label>
-            <select
-              value={prefs.preferredFps}
-              onChange={(e) => {
-                const fps = Number(e.target.value) === 60 ? 60 : 30;
-                const next = { ...prefs, preferredFps: fps as 30 | 60 };
-                updatePrefs(next, 'Frame rate saved');
-                if (previewActive) void startPreview(next);
-              }}
-              className="min-h-[38px] w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
-            >
-              <option value={30}>30 fps</option>
-              <option value={60}>60 fps</option>
-            </select>
+        {/* Display orientation, resolution & FPS preferences */}
+        <div className="space-y-2.5 border-t border-[#E2E6EC] pt-3 dark:border-[#1E2430]">
+          {allowResolutionToggle && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                  Display orientation
+                </label>
+                <span className="font-mono text-[10px] tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                  {(() => {
+                    const d = getTargetDimensions(prefs.preferredResolution, effectiveOrientation);
+                    return `${d.width}×${d.height}`;
+                  })()}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#E2E6EC]/70 p-0.5 dark:bg-[#141A24]">
+                {(
+                  [
+                    { id: 'landscape', label: 'Landscape', Icon: RectangleHorizontal },
+                    { id: 'portrait', label: 'Portrait', Icon: RectangleVertical },
+                  ] as Array<{ id: VideoOrientation; label: string; Icon: typeof RectangleHorizontal }>
+                ).map(({ id, label, Icon }) => {
+                  const selected = prefs.preferredOrientation === id;
+                  const d = getTargetDimensions(prefs.preferredResolution, id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        const next: MediaDevicePrefs = { ...prefs, preferredOrientation: id };
+                        updatePrefs(next, `${label} (${d.width}×${d.height})`);
+                        if (previewActive) void startPreview(next);
+                      }}
+                      className={`flex min-h-[34px] items-center justify-center gap-1.5 rounded-md text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#0084FF] dark:text-white'
+                          : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                Resolution
+              </label>
+              <select
+                value={prefs.preferredResolution}
+                onChange={(e) => {
+                  const res = e.target.value as MediaDevicePrefs['preferredResolution'];
+                  const next = { ...prefs, preferredResolution: res };
+                  updatePrefs(next, 'Resolution saved');
+                  if (previewActive) void startPreview(next);
+                }}
+                className="min-h-[38px] w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              >
+                <option value="auto">Auto</option>
+                <option value="720p">
+                  720p ({effectiveOrientation === 'portrait' ? '720×1280' : '1280×720'})
+                </option>
+                <option value="1080p">
+                  1080p ({effectiveOrientation === 'portrait' ? '1080×1920' : '1920×1080'})
+                </option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                Frame rate
+              </label>
+              <select
+                value={prefs.preferredFps}
+                onChange={(e) => {
+                  const fps = Number(e.target.value) === 60 ? 60 : 30;
+                  const next = { ...prefs, preferredFps: fps as 30 | 60 };
+                  updatePrefs(next, 'Frame rate saved');
+                  if (previewActive) void startPreview(next);
+                }}
+                className="min-h-[38px] w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              >
+                <option value={30}>30 fps</option>
+                <option value={60}>60 fps</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
@@ -867,6 +1005,8 @@ export function CameraConnectorPanel({ active = true }: CameraConnectorPanelProp
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Inline errors / confirmations */}
       {deviceError && (

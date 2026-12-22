@@ -33,6 +33,12 @@ import {
   MonitorPlay,
   SlidersHorizontal,
   FlipHorizontal2,
+  Film,
+  Play,
+  Pause,
+  RectangleHorizontal,
+  RectangleVertical,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   BroadcastBanner,
@@ -43,8 +49,9 @@ import type {
   ReplyRef,
   RoomMember,
   RoomPublicState,
+  UserProfile,
 } from '../../shared/types';
-import { THEME_PRESETS, formatSafeNumber } from '../../shared/types';
+import { THEME_PRESETS, formatSafeNumber, getEffectiveMediaPermissions } from '../../shared/types';
 import { compressImageFile, formatDateDivider, formatTime, getWsUrl, makeClientId } from '../lib/ws';
 import { startIncomingRingtone, startRingbackTone, unlockCallAudio } from '../lib/callTone';
 import {
@@ -57,13 +64,19 @@ import {
   acquireCallStream,
   detectVirtualCamera,
   formatDeviceLabel,
+  hasCustomCameraOrVideoPrefs,
+  isCameraObsActivated,
   listMediaDevices,
   loadMediaPrefs,
   requestDeviceLabelsPermission,
   saveMediaPrefs,
   swapStreamAudioTrack,
+  swapStreamToUploadedVideo,
   swapStreamVideoTrack,
+  type UploadedVideoController,
+  type VideoOrientation,
 } from '../lib/mediaDevices';
+import { loadUploadedVideoMeta, type SavedVideoMeta } from '../lib/videoSourceStore';
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '👍'];
 const EMOJI_PICKER_LIST = ['😀', '😂', '😍', '🥳', '😎', '🤔', '😅', '😭', '🙏', '🔥', '🎉', '❤️', '👍', '👏', '✨', '🚀'];
@@ -80,9 +93,11 @@ interface MessengerClientProps {
   peerColor?: string;
   peerAvatarUrl?: string;
   config: PublicAppConfig;
+  profile?: UserProfile;
   dark?: boolean;
   onToggleDark?: () => void;
   onConfigUpdate?: (config: PublicAppConfig) => void;
+  onProfileUpdate?: (profile: UserProfile) => void;
   onLeave: () => void;
   onGroupUpdated?: () => void;
   onRequestUpgrade: (suggestedPlan: PlanId, reason?: string) => void;
@@ -103,9 +118,11 @@ export function MessengerClient({
   peerColor,
   peerAvatarUrl,
   config,
+  profile,
   dark = false,
   onToggleDark,
   onConfigUpdate,
+  onProfileUpdate,
   onLeave,
   onGroupUpdated,
   onRequestUpgrade,
@@ -113,6 +130,15 @@ export function MessengerClient({
   autoAcceptCall = false,
   onAutoAcceptHandled,
 }: MessengerClientProps) {
+  const mediaPerms = useMemo(
+    () => getEffectiveMediaPermissions(profile, config.settings),
+    [profile, config.settings]
+  );
+  const mediaPermsRef = useRef(mediaPerms);
+  mediaPermsRef.current = mediaPerms;
+  const allowCameraEffects = profile?.privacy?.allowCameraEffects !== false;
+  const typingEnabled = profile?.privacy?.typingIndicators !== false;
+  const protectCallIp = profile?.privacy?.protectCallIp === true;
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'reconnecting' | 'closed'>('connecting');
   const [roomState, setRoomState] = useState<RoomPublicState | null>(null);
   const [localBroadcast, setLocalBroadcast] = useState<BroadcastBanner | null>(config.broadcast);
@@ -144,14 +170,23 @@ export function MessengerClient({
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
   const [mirrorLocalPreview, setMirrorLocalPreview] = useState<boolean>(() => loadMediaPrefs().mirrorLocalPreview);
+  const [videoOrientation, setVideoOrientation] = useState<VideoOrientation>(
+    () => loadMediaPrefs().preferredOrientation
+  );
+  const effectiveOrientation: VideoOrientation = mediaPerms.resolutionToggle ? videoOrientation : 'landscape';
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [callCameras, setCallCameras] = useState<MediaDeviceInfo[]>([]);
   const [callMics, setCallMics] = useState<MediaDeviceInfo[]>([]);
   const [activeVideoDeviceId, setActiveVideoDeviceId] = useState('');
   const [activeAudioDeviceId, setActiveAudioDeviceId] = useState('');
-  const [activeVideoLabel, setActiveVideoLabel] = useState('');
   const [deviceSwitchBusy, setDeviceSwitchBusy] = useState(false);
   const [deviceSwitchError, setDeviceSwitchError] = useState<string | null>(null);
+  const [savedVideoMeta, setSavedVideoMeta] = useState<SavedVideoMeta | null>(null);
+  const [cameraObsActivated, setCameraObsActivated] = useState<boolean>(
+    () => isCameraObsActivated() || hasCustomCameraOrVideoPrefs(loadMediaPrefs())
+  );
+  const [usingUploadedVideo, setUsingUploadedVideo] = useState(false);
+  const [uploadedVideoPlaying, setUploadedVideoPlaying] = useState(true);
 
   // WhatsApp-style Contact Info drawer & full-size profile photo viewer
   const [contactProfile, setContactProfile] = useState<{
@@ -182,11 +217,13 @@ export function MessengerClient({
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const videoControllerRef = useRef<UploadedVideoController | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const incomingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; callKind: 'voice' | 'video'; fromUserId: string; fromName: string; fromColor: string } | null>(null);
+  const incomingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; callKind: 'voice' | 'video'; fromUserId: string; fromName: string; fromColor: string; silenced?: boolean } | null>(null);
   const callPhaseRef = useRef<'idle' | 'outgoing' | 'incoming' | 'active'>('idle');
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
+  const iceTransportPolicyRef = useRef<RTCIceTransportPolicy>('all');
   const iceFetchedRef = useRef(false);
   const autoAcceptRef = useRef(false);
   const onAutoAcceptHandledRef = useRef(onAutoAcceptHandled);
@@ -211,6 +248,7 @@ export function MessengerClient({
         const data = await res.json();
         if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
           iceServersRef.current = data.iceServers as RTCIceServer[];
+          iceTransportPolicyRef.current = data.iceTransportPolicy === 'relay' ? 'relay' : 'all';
           iceFetchedRef.current = true;
         }
       }
@@ -221,16 +259,73 @@ export function MessengerClient({
   }
 
   useEffect(() => {
+    iceFetchedRef.current = false;
     void ensureIceServers();
-  }, [sessionToken]);
+  }, [sessionToken, protectCallIp]);
 
   useEffect(() => {
     const syncPrefs = () => {
-      setMirrorLocalPreview(loadMediaPrefs().mirrorLocalPreview);
+      const latest = loadMediaPrefs();
+      setMirrorLocalPreview(latest.mirrorLocalPreview);
+      setVideoOrientation(latest.preferredOrientation);
+      setCameraObsActivated(isCameraObsActivated() || hasCustomCameraOrVideoPrefs(latest));
     };
+    const syncActivated = () => {
+      setCameraObsActivated(isCameraObsActivated() || hasCustomCameraOrVideoPrefs(loadMediaPrefs()));
+    };
+    const syncUploadedVideo = () => {
+      void loadUploadedVideoMeta().then(setSavedVideoMeta);
+    };
+    syncUploadedVideo();
     window.addEventListener('safechat:media-prefs-changed', syncPrefs);
-    return () => window.removeEventListener('safechat:media-prefs-changed', syncPrefs);
+    window.addEventListener('safechat:camera-obs-activated-changed', syncActivated);
+    window.addEventListener('safechat:uploaded-video-changed', syncUploadedVideo);
+    return () => {
+      window.removeEventListener('safechat:media-prefs-changed', syncPrefs);
+      window.removeEventListener('safechat:camera-obs-activated-changed', syncActivated);
+      window.removeEventListener('safechat:uploaded-video-changed', syncUploadedVideo);
+    };
   }, []);
+
+  const hasLiveCallSettings =
+    mediaPerms.cameraObs &&
+    (cameraObsActivated || Boolean(savedVideoMeta) || usingUploadedVideo);
+
+  useEffect(() => {
+    if (!hasLiveCallSettings && deviceMenuOpen) {
+      setDeviceMenuOpen(false);
+    }
+  }, [hasLiveCallSettings, deviceMenuOpen]);
+
+  // Live enforcement: if admin turns off uploaded video mid-call, fall back to the default camera
+  useEffect(() => {
+    if (mediaPerms.uploadedVideo || !usingUploadedVideo) return;
+    const stream = localStreamRef.current;
+    if (!stream || callKind !== 'video') {
+      if (videoControllerRef.current) {
+        videoControllerRef.current.cleanup();
+        videoControllerRef.current = null;
+      }
+      setUsingUploadedVideo(false);
+      return;
+    }
+    const rawPrefs = loadMediaPrefs();
+    const fallbackPrefs = { ...rawPrefs, preferredOrientation: 'landscape' as const, videoSourceMode: 'camera' as const };
+    void swapStreamVideoTrack(stream, pcRef.current, '', fallbackPrefs).then((res) => {
+      if (videoControllerRef.current) {
+        videoControllerRef.current.cleanup();
+        videoControllerRef.current = null;
+      }
+      setUsingUploadedVideo(false);
+      if (res.ok) {
+        setActiveVideoDeviceId(res.track.getSettings().deviceId || '');
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
+          localVideoRef.current.play().catch(() => {});
+        }
+      }
+    });
+  }, [mediaPerms.uploadedVideo, usingUploadedVideo, callKind]);
 
   function formatCallTimer(secs: number): string {
     const mins = Math.floor(secs / 60);
@@ -268,11 +363,16 @@ export function MessengerClient({
     setCallSeconds(0);
     setMicMuted(false);
     setCamOff(false);
+    if (videoControllerRef.current) {
+      videoControllerRef.current.cleanup();
+      videoControllerRef.current = null;
+    }
     setDeviceMenuOpen(false);
     setDeviceSwitchError(null);
     setActiveVideoDeviceId('');
     setActiveAudioDeviceId('');
-    setActiveVideoLabel('');
+    setUsingUploadedVideo(false);
+    setUploadedVideoPlaying(true);
   }
 
   function attachStreamsToMedia() {
@@ -292,6 +392,7 @@ export function MessengerClient({
   function createPeerConnection(kind: 'voice' | 'video', iceServers?: RTCIceServer[]): RTCPeerConnection {
     const pc = new RTCPeerConnection({
       iceServers: iceServers && iceServers.length > 0 ? iceServers : iceServersRef.current,
+      iceTransportPolicy: iceTransportPolicyRef.current,
     });
     pcRef.current = pc;
     remoteStreamRef.current = new MediaStream();
@@ -378,11 +479,12 @@ export function MessengerClient({
       };
     }
     if (callPhase === 'incoming') {
-      const stopTone = startIncomingRingtone();
+      const isSilenced = Boolean(incomingOfferRef.current?.silenced);
+      const stopTone = isSilenced ? () => {} : startIncomingRingtone();
       const callerLabel = callPeer?.name || peerName || 'Contact';
-      const stopFlash = startCallTitleFlash(callerLabel, callKind);
+      const stopFlash = isSilenced ? () => {} : startCallTitleFlash(callerLabel, callKind);
       let closeNotif = () => {};
-      if (isPageInBackground()) {
+      if (!isSilenced && isPageInBackground()) {
         closeNotif = showBackgroundCallNotification({
           roomId,
           callKind,
@@ -490,6 +592,10 @@ export function MessengerClient({
         const type = data.type;
         if (type === 'config:updated' && data.config) {
           onConfigUpdate?.(data.config as PublicAppConfig);
+          return;
+        }
+        if (type === 'profile:updated' && data.profile) {
+          onProfileUpdate?.(data.profile as UserProfile);
           return;
         }
 
@@ -665,6 +771,7 @@ export function MessengerClient({
             fromUserId: caller.id,
             fromName: caller.name,
             fromColor: caller.color,
+            silenced: Boolean(data.silenced),
           };
           pendingIceRef.current = [];
           setCallKind(incomingKind);
@@ -910,6 +1017,7 @@ export function MessengerClient({
   );
 
   function sendTyping(isTyping: boolean) {
+    if (isTyping && !typingEnabled) return;
     if (isTypingRef.current === isTyping) return;
     isTypingRef.current = isTyping;
     const ws = wsRef.current;
@@ -1030,24 +1138,36 @@ export function MessengerClient({
     unlockCallAudio();
 
     try {
+      const perms = mediaPermsRef.current;
       const [iceServers, acquired] = await Promise.all([
         ensureIceServers(),
-        acquireCallStream(kind),
+        acquireCallStream(kind, undefined, undefined, {
+          allowUploadedVideo: perms.uploadedVideo,
+          allowResolutionToggle: perms.resolutionToggle,
+        }),
       ]);
       const stream = acquired.stream;
       localStreamRef.current = stream;
-      const vTrack = stream.getVideoTracks()[0];
-      const aTrack = stream.getAudioTracks()[0];
-      if (vTrack) {
-        setActiveVideoDeviceId(vTrack.getSettings().deviceId || '');
-        setActiveVideoLabel(vTrack.label || '');
+      if (acquired.videoController) {
+        videoControllerRef.current = acquired.videoController;
+        setUsingUploadedVideo(true);
+        setUploadedVideoPlaying(true);
+        setActiveVideoDeviceId('');
+        setMirrorLocalPreview(false);
+      } else {
+        setUsingUploadedVideo(false);
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack) {
+          setActiveVideoDeviceId(vTrack.getSettings().deviceId || '');
+        }
       }
+      const aTrack = stream.getAudioTracks()[0];
       if (aTrack) {
         setActiveAudioDeviceId(aTrack.getSettings().deviceId || '');
       }
       if (acquired.usedVideoFallback) {
         setNotice({
-          text: 'Saved camera wasn’t available — using your default camera instead.',
+          text: 'Saved camera or video wasn’t available — using your default camera instead.',
           tone: 'warning',
         });
       }
@@ -1096,24 +1216,36 @@ export function MessengerClient({
     }
 
     try {
+      const perms = mediaPermsRef.current;
       const [iceServers, acquired] = await Promise.all([
         ensureIceServers(),
-        acquireCallStream(incoming.callKind),
+        acquireCallStream(incoming.callKind, undefined, undefined, {
+          allowUploadedVideo: perms.uploadedVideo,
+          allowResolutionToggle: perms.resolutionToggle,
+        }),
       ]);
       const stream = acquired.stream;
       localStreamRef.current = stream;
-      const vTrack = stream.getVideoTracks()[0];
-      const aTrack = stream.getAudioTracks()[0];
-      if (vTrack) {
-        setActiveVideoDeviceId(vTrack.getSettings().deviceId || '');
-        setActiveVideoLabel(vTrack.label || '');
+      if (acquired.videoController) {
+        videoControllerRef.current = acquired.videoController;
+        setUsingUploadedVideo(true);
+        setUploadedVideoPlaying(true);
+        setActiveVideoDeviceId('');
+        setMirrorLocalPreview(false);
+      } else {
+        setUsingUploadedVideo(false);
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack) {
+          setActiveVideoDeviceId(vTrack.getSettings().deviceId || '');
+        }
       }
+      const aTrack = stream.getAudioTracks()[0];
       if (aTrack) {
         setActiveAudioDeviceId(aTrack.getSettings().deviceId || '');
       }
       if (acquired.usedVideoFallback) {
         setNotice({
-          text: 'Saved camera wasn’t available — using your default camera instead.',
+          text: 'Saved camera or video wasn’t available — using your default camera instead.',
           tone: 'warning',
         });
       }
@@ -1182,12 +1314,17 @@ export function MessengerClient({
     if (requestPermission) {
       await requestDeviceLabelsPermission();
     }
-    const list = await listMediaDevices();
+    const [list, meta] = await Promise.all([listMediaDevices(), loadUploadedVideoMeta()]);
     setCallCameras(list.cameras);
     setCallMics(list.mics);
+    setSavedVideoMeta(meta);
   }
 
   function handleToggleDeviceMenu() {
+    if (!hasLiveCallSettings) {
+      setDeviceMenuOpen(false);
+      return;
+    }
     const next = !deviceMenuOpen;
     setDeviceMenuOpen(next);
     setDeviceSwitchError(null);
@@ -1196,26 +1333,114 @@ export function MessengerClient({
     }
   }
 
-  async function handleSwitchCallCamera(deviceId: string) {
+  async function handleSwitchCallToUploadedVideo() {
+    if (!mediaPerms.uploadedVideo) return;
     const stream = localStreamRef.current;
     if (!stream || callKind !== 'video') return;
     setDeviceSwitchBusy(true);
     setDeviceSwitchError(null);
+    const rawPrefs = loadMediaPrefs();
+    const prefs = mediaPerms.resolutionToggle ? rawPrefs : { ...rawPrefs, preferredOrientation: 'landscape' as const };
+    const res = await swapStreamToUploadedVideo(stream, pcRef.current, prefs);
+    setDeviceSwitchBusy(false);
+    if (!res.ok) {
+      setDeviceSwitchError(res.error);
+      return;
+    }
+    if (videoControllerRef.current) {
+      videoControllerRef.current.cleanup();
+    }
+    videoControllerRef.current = res.controller;
+    setUsingUploadedVideo(true);
+    setUploadedVideoPlaying(true);
+    setActiveVideoDeviceId('');
+    setMirrorLocalPreview(false);
+    saveMediaPrefs({ ...prefs, videoSourceMode: 'file', mirrorLocalPreview: false });
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = stream;
+      localVideoRef.current.play().catch(() => {});
+    }
+  }
+
+  function handleToggleUploadedVideoPlay() {
+    const ctrl = videoControllerRef.current;
+    if (!ctrl) return;
+    const playing = ctrl.togglePlay();
+    setUploadedVideoPlaying(playing);
+  }
+
+  function handleRestartUploadedVideo() {
+    const ctrl = videoControllerRef.current;
+    if (!ctrl) return;
+    ctrl.restart();
+    setUploadedVideoPlaying(true);
+  }
+
+  async function handleSwitchCallOrientation(nextOrientation: VideoOrientation) {
+    if (!mediaPerms.resolutionToggle) return;
+    if (nextOrientation === videoOrientation) return;
     const prefs = loadMediaPrefs();
+    const nextPrefs = { ...prefs, preferredOrientation: nextOrientation };
+    setVideoOrientation(nextOrientation);
+    saveMediaPrefs(nextPrefs);
+
+    const stream = localStreamRef.current;
+    if (!stream || callKind !== 'video') return;
+    setDeviceSwitchBusy(true);
+    setDeviceSwitchError(null);
+    if (usingUploadedVideo && mediaPerms.uploadedVideo) {
+      const res = await swapStreamToUploadedVideo(stream, pcRef.current, nextPrefs);
+      setDeviceSwitchBusy(false);
+      if (!res.ok) {
+        setDeviceSwitchError(res.error);
+        return;
+      }
+      if (videoControllerRef.current) {
+        videoControllerRef.current.cleanup();
+      }
+      videoControllerRef.current = res.controller;
+      setUploadedVideoPlaying(true);
+    } else {
+      const res = await swapStreamVideoTrack(stream, pcRef.current, activeVideoDeviceId, nextPrefs);
+      setDeviceSwitchBusy(false);
+      if (!res.ok) {
+        setDeviceSwitchError(res.error);
+        return;
+      }
+    }
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = stream;
+      localVideoRef.current.play().catch(() => {});
+    }
+  }
+
+  async function handleSwitchCallCamera(deviceId: string) {
+    if (!mediaPerms.cameraObs) return;
+    const stream = localStreamRef.current;
+    if (!stream || callKind !== 'video') return;
+    setDeviceSwitchBusy(true);
+    setDeviceSwitchError(null);
+    const rawPrefs = loadMediaPrefs();
+    const prefs = mediaPerms.resolutionToggle ? rawPrefs : { ...rawPrefs, preferredOrientation: 'landscape' as const };
     const res = await swapStreamVideoTrack(stream, pcRef.current, deviceId, prefs);
     setDeviceSwitchBusy(false);
     if (!res.ok) {
       setDeviceSwitchError(res.error);
       return;
     }
+    if (videoControllerRef.current) {
+      videoControllerRef.current.cleanup();
+      videoControllerRef.current = null;
+    }
+    setUsingUploadedVideo(false);
     const actualId = res.track.getSettings().deviceId || deviceId;
     const isVirtual = detectVirtualCamera(res.label).isVirtual;
     setActiveVideoDeviceId(actualId);
-    setActiveVideoLabel(res.label);
     const nextMirror = isVirtual ? false : prefs.mirrorLocalPreview;
     setMirrorLocalPreview(nextMirror);
     saveMediaPrefs({
       ...prefs,
+      videoSourceMode: 'camera',
       preferredVideoDeviceId: actualId,
       preferredVideoLabel: res.label,
       mirrorLocalPreview: nextMirror,
@@ -1251,6 +1476,7 @@ export function MessengerClient({
   }
 
   function handleToggleCallMirror() {
+    if (!allowCameraEffects) return;
     const prefs = loadMediaPrefs();
     const next = !mirrorLocalPreview;
     setMirrorLocalPreview(next);
@@ -1583,6 +1809,15 @@ export function MessengerClient({
               </>
             ) : (
               <>
+                {roomState?.defaultMessageTimer && roomState.defaultMessageTimer !== 'off' && (
+                  <span
+                    className="mr-1 hidden items-center gap-1 rounded-lg bg-[#0084FF]/10 px-2 py-1 text-[11px] font-semibold text-[#0084FF] sm:inline-flex"
+                    title={`Disappearing messages set to ${roomState.defaultMessageTimer}`}
+                  >
+                    <Clock className="h-3 w-3" />
+                    <span>{roomState.defaultMessageTimer}</span>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => handleStartCall('voice')}
@@ -2318,18 +2553,12 @@ export function MessengerClient({
                   autoPlay
                   muted
                   playsInline
-                  className={`absolute bottom-4 right-4 h-36 w-28 rounded-xl border border-white/25 bg-black object-cover shadow-lg sm:h-40 sm:w-32 ${
-                    camOff ? 'opacity-30' : ''
-                  } ${mirrorLocalPreview ? '-scale-x-100' : ''}`}
+                  className={`absolute bottom-4 right-4 rounded-xl border border-white/25 bg-black object-cover shadow-lg transition-all ${
+                    effectiveOrientation === 'portrait'
+                      ? 'h-40 w-24 sm:h-44 sm:w-28'
+                      : 'h-24 w-40 sm:h-28 sm:w-48'
+                  } ${camOff ? 'opacity-30' : ''} ${allowCameraEffects && mirrorLocalPreview ? '-scale-x-100' : ''}`}
                 />
-                {activeVideoLabel && (
-                  <span className="pointer-events-none absolute left-3 top-3 inline-flex max-w-[70%] items-center gap-1.5 rounded-lg bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white/90 backdrop-blur-xs">
-                    {detectVirtualCamera(activeVideoLabel).isVirtual && (
-                      <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
-                    )}
-                    <span className="truncate">{activeVideoLabel}</span>
-                  </span>
-                )}
               </>
             ) : (
               <div className="flex flex-col items-center justify-center gap-4 p-8">
@@ -2357,9 +2586,9 @@ export function MessengerClient({
                     autoPlay
                     muted
                     playsInline
-                    className={`h-32 w-24 rounded-xl border border-white/20 object-cover opacity-80 ${
-                      mirrorLocalPreview ? '-scale-x-100' : ''
-                    }`}
+                    className={`rounded-xl border border-white/20 object-cover opacity-80 transition-all ${
+                      effectiveOrientation === 'portrait' ? 'h-36 w-24' : 'h-24 w-40'
+                    } ${allowCameraEffects && mirrorLocalPreview ? '-scale-x-100' : ''}`}
                   />
                 )}
               </div>
@@ -2389,18 +2618,18 @@ export function MessengerClient({
             </div>
           ) : (
             <div className="relative flex flex-col items-center gap-3">
-              {deviceMenuOpen && (
+              {hasLiveCallSettings && deviceMenuOpen && (
                 <div className="safechat-scroll mb-1 max-h-[55vh] w-[min(92vw,340px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#111620]/95 p-4 text-left shadow-2xl backdrop-blur-md">
                   <div className="mb-3 flex items-center justify-between gap-2">
                     <p className="font-display text-xs font-bold uppercase tracking-wider text-white/85">
-                      Camera & audio devices
+                      {mediaPerms.cameraObs ? 'Camera & audio devices' : 'Audio devices'}
                     </p>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => void refreshCallDevices(true)}
                         className="inline-flex h-7 items-center gap-1 rounded-lg bg-white/10 px-2 text-[10.5px] font-semibold text-white/90 hover:bg-white/20"
-                        title="Refresh and detect OBS or virtual cameras"
+                        title={mediaPerms.cameraObs ? 'Refresh and detect OBS or virtual cameras' : 'Refresh microphones'}
                       >
                         <RefreshCw className="h-3 w-3" />
                         <span>Refresh</span>
@@ -2416,20 +2645,109 @@ export function MessengerClient({
                     </div>
                   </div>
 
-                  {callKind === 'video' && (
+                  {callKind === 'video' && mediaPerms.cameraObs && (
                     <div className="mb-3 space-y-1.5">
+                      {mediaPerms.uploadedVideo && savedVideoMeta && (
+                        <div className="mb-2 space-y-1.5 rounded-xl border border-white/10 bg-white/5 p-2">
+                          <button
+                            type="button"
+                            disabled={deviceSwitchBusy}
+                            onClick={() => void handleSwitchCallToUploadedVideo()}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors disabled:opacity-50 ${
+                              usingUploadedVideo
+                                ? 'border-[#16A34A] bg-[#16A34A]/20 text-white'
+                                : 'border-white/10 bg-white/5 text-white/85 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Film className="h-3.5 w-3.5 shrink-0 text-[#4ADE80]" />
+                              <span className="truncate font-medium">{savedVideoMeta.name}</span>
+                            </span>
+                            {usingUploadedVideo ? (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[#4ADE80]" />
+                            ) : (
+                              <span className="shrink-0 rounded bg-[#16A34A]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#86EFAC]">
+                                Video
+                              </span>
+                            )}
+                          </button>
+                          {usingUploadedVideo && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={handleToggleUploadedVideoPlay}
+                                className="inline-flex min-h-[28px] flex-1 items-center justify-center gap-1 rounded-lg bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/20"
+                              >
+                                {uploadedVideoPlaying ? (
+                                  <>
+                                    <Pause className="h-3 w-3" />
+                                    <span>Pause</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Play className="h-3 w-3" />
+                                    <span>Play</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleRestartUploadedVideo}
+                                className="inline-flex min-h-[28px] items-center justify-center gap-1 rounded-lg bg-white/10 px-2.5 text-[11px] font-semibold text-white hover:bg-white/20"
+                                title="Restart video from beginning"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                <span>Restart</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {mediaPerms.resolutionToggle && (
+                        <div className="space-y-1 pb-1">
+                          <p className="text-[11px] font-semibold text-white/65">Display orientation</p>
+                          <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/10 p-0.5">
+                            {(
+                              [
+                                { id: 'landscape', label: 'Landscape', Icon: RectangleHorizontal },
+                                { id: 'portrait', label: 'Portrait', Icon: RectangleVertical },
+                              ] as Array<{ id: VideoOrientation; label: string; Icon: typeof RectangleHorizontal }>
+                            ).map(({ id, label, Icon }) => {
+                              const selected = videoOrientation === id;
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  disabled={deviceSwitchBusy}
+                                  onClick={() => void handleSwitchCallOrientation(id)}
+                                  className={`flex min-h-[30px] items-center justify-center gap-1.5 rounded-md text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                                    selected
+                                      ? 'bg-[#0084FF] text-white'
+                                      : 'text-white/75 hover:bg-white/10 hover:text-white'
+                                  }`}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                  <span>{label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between">
                         <p className="text-[11px] font-semibold text-white/65">Camera / Virtual camera</p>
-                        <button
-                          type="button"
-                          onClick={handleToggleCallMirror}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                            mirrorLocalPreview ? 'bg-[#0084FF]/30 text-[#93C5FD]' : 'bg-white/10 text-white/70'
-                          }`}
-                        >
-                          <FlipHorizontal2 className="h-3 w-3" />
-                          <span>{mirrorLocalPreview ? 'Mirrored' : 'Normal'}</span>
-                        </button>
+                        {allowCameraEffects && (
+                          <button
+                            type="button"
+                            onClick={handleToggleCallMirror}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                              mirrorLocalPreview ? 'bg-[#0084FF]/30 text-[#93C5FD]' : 'bg-white/10 text-white/70'
+                            }`}
+                          >
+                            <FlipHorizontal2 className="h-3 w-3" />
+                            <span>{mirrorLocalPreview ? 'Mirrored' : 'Normal'}</span>
+                          </button>
+                        )}
                       </div>
                       {callCameras.length === 0 ? (
                         <p className="rounded-lg bg-white/5 px-2.5 py-2 text-[11px] text-white/60">
@@ -2440,7 +2758,7 @@ export function MessengerClient({
                           {callCameras.map((cam, idx) => {
                             const label = formatDeviceLabel(cam, idx, 'Camera');
                             const det = detectVirtualCamera(cam.label);
-                            const active = activeVideoDeviceId === cam.deviceId;
+                            const active = !usingUploadedVideo && activeVideoDeviceId === cam.deviceId;
                             return (
                               <button
                                 key={cam.deviceId}
@@ -2501,7 +2819,7 @@ export function MessengerClient({
                 </div>
               )}
 
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
                 <button
                   type="button"
                   onClick={handleToggleMic}
@@ -2526,17 +2844,58 @@ export function MessengerClient({
                     {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={handleToggleDeviceMenu}
-                  className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
-                    deviceMenuOpen ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
-                  }`}
-                  aria-label="Switch camera or microphone"
-                  title="Switch camera, OBS, or microphone"
-                >
-                  <SlidersHorizontal className="h-5 w-5" />
-                </button>
+                {hasLiveCallSettings && callKind === 'video' && usingUploadedVideo && mediaPerms.uploadedVideo && (
+                  <button
+                    type="button"
+                    onClick={handleToggleUploadedVideoPlay}
+                    className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                      !uploadedVideoPlaying
+                        ? 'bg-[#0084FF] text-white'
+                        : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                    aria-label={uploadedVideoPlaying ? 'Pause video playback' : 'Play video playback'}
+                    title={uploadedVideoPlaying ? 'Pause video' : 'Play video'}
+                  >
+                    {uploadedVideoPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
+                  </button>
+                )}
+                {hasLiveCallSettings && callKind === 'video' && mediaPerms.resolutionToggle && (
+                  <button
+                    type="button"
+                    disabled={deviceSwitchBusy}
+                    onClick={() =>
+                      void handleSwitchCallOrientation(
+                        videoOrientation === 'portrait' ? 'landscape' : 'portrait'
+                      )
+                    }
+                    className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 disabled:opacity-50"
+                    aria-label={
+                      videoOrientation === 'portrait'
+                        ? 'Switch to landscape (16:9)'
+                        : 'Switch to portrait (9:16)'
+                    }
+                    title={videoOrientation === 'portrait' ? 'Switch to landscape' : 'Switch to portrait'}
+                  >
+                    {videoOrientation === 'portrait' ? (
+                      <RectangleHorizontal className="h-5 w-5" />
+                    ) : (
+                      <RectangleVertical className="h-5 w-5" />
+                    )}
+                  </button>
+                )}
+                {hasLiveCallSettings && (
+                  <button
+                    type="button"
+                    onClick={handleToggleDeviceMenu}
+                    className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                      deviceMenuOpen ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                    aria-label="Live call settings"
+                    title="Call settings & sources"
+                  >
+                    <SlidersHorizontal className="h-5 w-5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleEndCall}
