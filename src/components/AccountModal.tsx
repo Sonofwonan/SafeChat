@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Bell, Ban, Camera, Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Lock, LogOut, MonitorSmartphone, RefreshCw, Save, Shield, ShieldAlert, Trash2, UserCircle2, X } from 'lucide-react';
+import { ArrowLeft, Bell, Ban, Camera, Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Lock, LogOut, MonitorSmartphone, QrCode, RefreshCw, Save, Shield, ShieldAlert, Trash2, UserCircle2, X } from 'lucide-react';
 import type { ActiveSessionInfo, BlockedContactEntry, GlobalSettings, UserProfile } from '../../shared/types';
 import { COUNTRY_OPTIONS, formatSafeNumber, getEffectiveMediaPermissions } from '../../shared/types';
 import { compressAvatarFile } from '../lib/ws';
@@ -13,7 +13,15 @@ import { Avatar } from './Avatar';
 import { CameraConnectorPanel } from './CameraConnectorPanel';
 import { PrivacySettingsTab } from './PrivacySettingsTab';
 import { setCameraObsActivated } from '../lib/mediaDevices';
-import { clearAppPasscode, hasAppPasscode, setAppPasscode } from './PasscodeLock';
+import {
+  PASSCODE_TIMEOUT_OPTIONS,
+  clearAppPasscode,
+  getAppPasscodeTimeoutMs,
+  hasAppPasscode,
+  setAppPasscode,
+  setAppPasscodeTimeoutMs,
+} from './PasscodeLock';
+import { QrCodeModal } from './QrCodeModal';
 
 interface AccountModalProps {
   open: boolean;
@@ -69,8 +77,10 @@ export function AccountModal({
   const [recoveryBusy, setRecoveryBusy] = useState(false);
 
   const [passcodeEnabled, setPasscodeEnabled] = useState(() => hasAppPasscode());
+  const [passcodeTimeoutMs, setPasscodeTimeoutMs] = useState(() => getAppPasscodeTimeoutMs());
   const [passcodeDraft, setPasscodeDraft] = useState('');
   const [passcodeMsg, setPasscodeMsg] = useState<string | null>(null);
+  const [qrOpen, setQrOpen] = useState(false);
 
   const [sessions, setSessions] = useState<ActiveSessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -362,14 +372,25 @@ export function AccountModal({
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCopyNumber}
-                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#E2E6EC] transition-colors hover:bg-[#F1F5F9] dark:bg-[#161C28] dark:text-white dark:ring-[#242C3A] dark:hover:bg-[#1E2636]"
-                >
-                  {copied ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copied ? 'Copied' : 'Copy'}</span>
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setQrOpen(true)}
+                    className="inline-flex min-h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg bg-white text-[#0F172A] ring-1 ring-[#E2E6EC] transition-colors hover:bg-[#F1F5F9] dark:bg-[#161C28] dark:text-white dark:ring-[#242C3A] dark:hover:bg-[#1E2636]"
+                    aria-label="Show SafeNumber QR code"
+                    title="Share QR code"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyNumber}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#E2E6EC] transition-colors hover:bg-[#F1F5F9] dark:bg-[#161C28] dark:text-white dark:ring-[#242C3A] dark:hover:bg-[#1E2636]"
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Navigation menu */}
@@ -835,30 +856,51 @@ export function AccountModal({
                     </div>
                   </div>
                   {passcodeEnabled ? (
-                    <div className="mt-2.5 flex flex-wrap gap-2">
-                      {onLockAppNow && (
+                    <div className="mt-2.5 space-y-2.5">
+                      <label className="flex items-center justify-between gap-2 text-xs text-[#475569] dark:text-[#CBD5E1]">
+                        <span>Auto lock after</span>
+                        <select
+                          value={passcodeTimeoutMs}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setPasscodeTimeoutMs(val);
+                            setAppPasscodeTimeoutMs(val);
+                            setPasscodeMsg('Auto lock timer updated.');
+                          }}
+                          className="rounded-lg border border-[#D8DEE8] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                        >
+                          {PASSCODE_TIMEOUT_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {onLockAppNow && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onLockAppNow();
+                            }}
+                            className="min-h-[34px] rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                          >
+                            Lock now
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
-                            onClose();
-                            onLockAppNow();
+                            clearAppPasscode();
+                            setPasscodeEnabled(false);
+                            setPasscodeMsg('Passcode lock turned off.');
                           }}
-                          className="min-h-[34px] rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                          className="min-h-[34px] rounded-lg border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#DC2626] hover:bg-rose-50 dark:border-[#242C3A] dark:bg-[#0B0E14]"
                         >
-                          Lock now
+                          Turn off
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          clearAppPasscode();
-                          setPasscodeEnabled(false);
-                          setPasscodeMsg('Passcode lock turned off.');
-                        }}
-                        className="min-h-[34px] rounded-lg border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#DC2626] hover:bg-rose-50 dark:border-[#242C3A] dark:bg-[#0B0E14]"
-                      >
-                        Turn off
-                      </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="mt-2.5 flex items-center gap-2">
@@ -1061,6 +1103,14 @@ export function AccountModal({
           )}
         </div>
       </div>
+      <QrCodeModal
+        open={qrOpen}
+        title="My SafeNumber QR"
+        subtitle="Let friends scan this to start a private chat"
+        value={`${window.location.origin}${window.location.pathname}?number=${encodeURIComponent(profile.safeNumber)}`}
+        displayLabel={formatSafeNumber(profile.safeNumber)}
+        onClose={() => setQrOpen(false)}
+      />
     </div>
   );
 }

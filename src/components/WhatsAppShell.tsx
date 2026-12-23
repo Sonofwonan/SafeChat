@@ -1,21 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Bell,
+  BellOff,
   Lock,
   MessageSquarePlus,
   Moon,
+  MoreVertical,
+  Pencil,
   Phone,
+  PhoneIncoming,
+  PhoneMissed,
   PhoneOff,
+  PhoneOutgoing,
+  Pin,
   Search,
+  Star,
   Sun,
+  Trash2,
   UserPlus,
   Users,
   Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
   ConversationItem,
   ConversationKind,
+  GlobalSearchResult,
   GroupInvitePreview,
   PlanId,
   PublicAppConfig,
@@ -25,16 +38,33 @@ import { AVATAR_COLORS, formatSafeNumber, normalizeSafeNumber } from '../../shar
 import { formatTime, getWsUrl } from '../lib/ws';
 import { startIncomingRingtone, unlockCallAudio } from '../lib/callTone';
 import {
+  clearCallLogs,
+  getDisplayContactName,
+  loadChatPrefs,
+  markRoomRead,
+  setContactNickname,
+  setSoundsMuted,
+  subscribeChatPrefs,
+  syncChatPrefsFromServer,
+  toggleArchivedRoom,
+  toggleMutedRoom,
+  togglePinnedRoom,
+  toggleStarredMessage,
+  type ChatPrefsState,
+} from '../lib/chatPrefs';
+import {
   enableBackgroundCallAlerts,
   getNotificationPermission,
   isPageInBackground,
   registerCallServiceWorker,
   showBackgroundCallNotification,
+  showNewMessageNotification,
   startCallTitleFlash,
   syncPushSubscription,
 } from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
 import { MessengerClient } from './MessengerClient';
+import { StatusTab } from './StatusTab';
 
 interface ActivePeerInfo {
   name: string;
@@ -107,7 +137,13 @@ export function WhatsAppShell({
   onClearInitialAutoAccept,
 }: WhatsAppShellProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [listFilter, setListFilter] = useState<'all' | 'group'>('all');
+  const [globalResults, setGlobalResults] = useState<GlobalSearchResult[]>([]);
+  const [globalSearching, setGlobalSearching] = useState(false);
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
+  const [listFilter, setListFilter] = useState<'all' | 'unread' | 'group' | 'status' | 'archived' | 'calls' | 'starred'>('all');
+  const [chatPrefs, setChatPrefs] = useState<ChatPrefsState>(() => loadChatPrefs());
+  const [rowMenuRoomId, setRowMenuRoomId] = useState<string | null>(null);
+  const [nicknameTarget, setNicknameTarget] = useState<{ key: string; fallback: string; value: string } | null>(null);
   const [drawerMode, setDrawerMode] = useState<'none' | 'direct' | 'group'>(
     initialTargetNumber ? 'direct' : 'none'
   );
@@ -116,6 +152,32 @@ export function WhatsAppShell({
   const [groupDescription, setGroupDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeChatPrefs(() => setChatPrefs(loadChatPrefs()));
+  }, []);
+
+  useEffect(() => {
+    if (sessionToken) {
+      void syncChatPrefsFromServer(sessionToken);
+    }
+  }, [sessionToken]);
+
+  useEffect(() => {
+    if (activeRoomId) {
+      markRoomRead(activeRoomId);
+    }
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    if (!rowMenuRoomId) return;
+    const onDocClick = () => setRowMenuRoomId(null);
+    const t = window.setTimeout(() => document.addEventListener('click', onDocClick), 0);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener('click', onDocClick);
+    };
+  }, [rowMenuRoomId]);
 
   // Join-group invite modal state
   const [invitePreview, setInvitePreview] = useState<GroupInvitePreview | null>(null);
@@ -155,6 +217,43 @@ export function WhatsAppShell({
   conversationsRef.current = conversations;
   const onOpenChatRef = useRef(onOpenChat);
   onOpenChatRef.current = onOpenChat;
+  const chatPrefsRef = useRef(chatPrefs);
+  chatPrefsRef.current = chatPrefs;
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setGlobalResults([]);
+      setGlobalSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setGlobalSearching(true);
+    const timer = window.setTimeout(() => {
+      const headers: Record<string, string> = { 'X-Requested-With': 'SafeChat' };
+      if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
+      fetch(`/api/messages/search?q=${encodeURIComponent(q)}`, {
+        credentials: 'same-origin',
+        headers,
+      })
+        .then((res) => (res.ok ? res.json() : { results: [] }))
+        .then((data: { results?: GlobalSearchResult[] }) => {
+          if (!cancelled) {
+            setGlobalResults(Array.isArray(data.results) ? data.results : []);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setGlobalResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setGlobalSearching(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, sessionToken]);
 
   useEffect(() => {
     if (initialAutoAcceptRoomId) {
@@ -298,6 +397,10 @@ export function WhatsAppShell({
             fromName?: string;
             fromColor?: string;
             fromAvatarUrl?: string;
+            senderId?: string;
+            senderName?: string;
+            roomTitle?: string;
+            preview?: string;
           };
           if (data.type === 'config:updated' && data.config) {
             onConfigUpdate(data.config);
@@ -331,6 +434,48 @@ export function WhatsAppShell({
           }
           if (data.type === 'call:incoming_clear' && typeof data.roomId === 'string') {
             setIncomingCall((prev) => (prev && prev.roomId === data.roomId ? null : prev));
+            return;
+          }
+          if (
+            data.type === 'inbox:message' &&
+            typeof data.roomId === 'string' &&
+            typeof data.senderId === 'string' &&
+            data.senderId !== profile.userId
+          ) {
+            const msgRoomId = data.roomId;
+            const muted = chatPrefsRef.current.mutedRooms.includes(msgRoomId);
+            const isViewingRoom = activeRoomIdRef.current === msgRoomId && !isPageInBackground();
+            if (!muted && !isViewingRoom) {
+              const title =
+                typeof data.roomTitle === 'string' && data.roomTitle
+                  ? data.roomTitle
+                  : typeof data.senderName === 'string'
+                  ? data.senderName
+                  : 'New message';
+              const body =
+                typeof data.preview === 'string' && data.preview ? data.preview : 'New message on SafeChat';
+              showNewMessageNotification({
+                roomId: msgRoomId,
+                title,
+                body,
+                onOpen: () => {
+                  const found = conversationsRef.current.find((c) => c.roomId === msgRoomId);
+                  if (found) {
+                    onOpenChatRef.current({
+                      roomId: msgRoomId,
+                      peerName: found.peerName,
+                      peerNumber: found.peerNumber,
+                      peerColor: found.peerColor,
+                      peerAvatarUrl: found.peerAvatarUrl,
+                      kind: found.kind,
+                      memberCount: found.memberCount,
+                      inviteToken: found.inviteToken,
+                      isGroupAdmin: found.isGroupAdmin,
+                    });
+                  }
+                },
+              });
+            }
             return;
           }
           if (
@@ -433,19 +578,56 @@ export function WhatsAppShell({
     };
   }, [pendingInviteToken, sessionToken]);
 
+  const unreadCount = useMemo(() => {
+    return conversations.filter((c) => {
+      if (chatPrefs.archivedRooms.includes(c.roomId)) return false;
+      if (c.roomId === activeRoomId) return false;
+      const lastRead = chatPrefs.lastReadAtByRoom[c.roomId] ?? 0;
+      return (c.lastMessageAt ?? 0) > lastRead && Boolean(c.lastMessageAt);
+    }).length;
+  }, [conversations, chatPrefs, activeRoomId]);
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const digits = normalizeSafeNumber(searchQuery);
-    return conversations.filter((c) => {
+    const pinnedSet = new Set(chatPrefs.pinnedRooms);
+    const archivedSet = new Set(chatPrefs.archivedRooms);
+    const list = conversations.filter((c) => {
       const kind: ConversationKind = c.kind === 'group' ? 'group' : 'direct';
-      if (listFilter !== 'all' && kind !== listFilter) return false;
+      const isArchived = archivedSet.has(c.roomId);
+      if (listFilter === 'archived') {
+        if (!isArchived) return false;
+      } else {
+        if (isArchived) return false;
+        if (listFilter === 'group' && kind !== 'group') return false;
+        if (listFilter === 'unread') {
+          const lastRead = chatPrefs.lastReadAtByRoom[c.roomId] ?? 0;
+          const isUnread = c.roomId !== activeRoomId && Boolean(c.lastMessageAt) && (c.lastMessageAt ?? 0) > lastRead;
+          if (!isUnread) return false;
+        }
+      }
       if (!q && !digits) return true;
+      const displayName = getDisplayContactName(chatPrefs, c.peerNumber, c.roomId, c.peerName);
+      if (displayName.toLowerCase().includes(q)) return true;
       if (c.peerName.toLowerCase().includes(q)) return true;
       if ((c.lastMessagePreview ?? '').toLowerCase().includes(q)) return true;
       if (kind === 'direct' && digits && normalizeSafeNumber(c.peerNumber).includes(digits)) return true;
       return false;
     });
-  }, [conversations, searchQuery, listFilter]);
+    return [...list].sort((a, b) => {
+      const ap = pinnedSet.has(a.roomId) ? 1 : 0;
+      const bp = pinnedSet.has(b.roomId) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0);
+    });
+  }, [conversations, searchQuery, listFilter, chatPrefs, activeRoomId]);
+
+  const formatDurationShort = (secs: number) => {
+    if (!secs || secs < 1) return '';
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+  };
 
   async function handleStartChat(e: React.FormEvent) {
     e.preventDefault();
@@ -664,6 +846,19 @@ export function WhatsAppShell({
             </button>
             <button
               type="button"
+              onClick={() => setSoundsMuted(!chatPrefs.muteSounds)}
+              aria-label={chatPrefs.muteSounds ? 'Unmute call and alert sounds' : 'Mute call and alert sounds'}
+              title={chatPrefs.muteSounds ? 'Sounds muted' : 'Mute sounds'}
+              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
+                chatPrefs.muteSounds
+                  ? 'bg-[#FEE2E2] text-[#DC2626] dark:bg-[#2B171A] dark:text-[#F87171]'
+                  : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
+              }`}
+            >
+              {chatPrefs.muteSounds ? <VolumeX className="h-4.5 w-4.5" /> : <Volume2 className="h-4.5 w-4.5" />}
+            </button>
+            <button
+              type="button"
               onClick={onToggleDark}
               aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
               title={dark ? 'Light mode' : 'Dark mode'}
@@ -748,16 +943,21 @@ export function WhatsAppShell({
               </button>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none]">
             {([
               { id: 'all', label: 'All' },
+              { id: 'unread', label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
               { id: 'group', label: 'Groups' },
+              { id: 'status', label: 'Status' },
+              { id: 'archived', label: chatPrefs.archivedRooms.length > 0 ? `Archived (${chatPrefs.archivedRooms.length})` : 'Archived' },
+              { id: 'calls', label: 'Calls' },
+              { id: 'starred', label: 'Starred' },
             ] as const).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setListFilter(tab.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
                   listFilter === tab.id
                     ? 'bg-[#0084FF]/12 text-[#0084FF]'
                     : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1A2230] dark:hover:text-white'
@@ -846,9 +1046,165 @@ export function WhatsAppShell({
           </div>
         )}
 
-        {/* Full-height scrollable conversation list */}
+        {/* Full-height scrollable conversation / calls / starred list */}
         <div className="safechat-scroll flex-1 overflow-y-auto">
-          {filteredConversations.length === 0 ? (
+          {listFilter === 'status' ? (
+            <StatusTab profile={profile} sessionToken={sessionToken} />
+          ) : listFilter === 'calls' ? (
+            chatPrefs.callLogs.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center px-8 py-12 text-center">
+                <Phone className="mb-2 h-6 w-6 text-[#94A3B8]" />
+                <p className="text-sm font-medium text-[#64748B] dark:text-[#94A3B8]">
+                  No recent calls yet.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between border-b border-[#F1F5F9] px-3.5 py-2 dark:border-[#1A202C]">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                    Recent calls
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => clearCallLogs()}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#DC2626] hover:bg-[#FEE2E2] dark:text-[#F87171] dark:hover:bg-[#2B171A]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Clear</span>
+                  </button>
+                </div>
+                <ul>
+                  {chatPrefs.callLogs.map((log) => {
+                    const displayName = getDisplayContactName(chatPrefs, log.peerNumber, log.roomId, log.peerName);
+                    const isMissed = log.status === 'missed' || log.status === 'declined';
+                    const dur = formatDurationShort(log.durationSec);
+                    return (
+                      <li key={log.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            markRoomRead(log.roomId);
+                            onOpenChat({
+                              roomId: log.roomId,
+                              peerName: log.peerName,
+                              peerNumber: log.peerNumber,
+                              peerColor: log.peerColor,
+                              peerAvatarUrl: log.peerAvatarUrl,
+                              kind: 'direct',
+                            });
+                          }}
+                          className="flex h-[62px] w-full items-center gap-2.5 border-b border-[#F1F5F9] px-3 text-left transition-colors hover:bg-[#F8FAFC] dark:border-[#1A202C] dark:hover:bg-[#141A24]"
+                        >
+                          <Avatar name={displayName} color={log.peerColor} imageUrl={log.peerAvatarUrl} size="md" />
+                          <div className="min-w-0 flex-1">
+                            <p className={`truncate font-display text-[14px] font-semibold ${isMissed ? 'text-[#DC2626] dark:text-[#F87171]' : 'text-[#0F172A] dark:text-white'}`}>
+                              {displayName}
+                            </p>
+                            <p className="mt-0.5 flex items-center gap-1 truncate text-[12px] text-[#64748B] dark:text-[#94A3B8]">
+                              {log.status === 'missed' ? (
+                                <PhoneMissed className="h-3.5 w-3.5 shrink-0 text-[#DC2626]" />
+                              ) : log.direction === 'incoming' ? (
+                                <PhoneIncoming className="h-3.5 w-3.5 shrink-0 text-[#16A34A]" />
+                              ) : (
+                                <PhoneOutgoing className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                              )}
+                              <span>
+                                {log.status === 'missed'
+                                  ? 'Missed'
+                                  : log.status === 'declined'
+                                  ? 'Declined'
+                                  : log.direction === 'incoming'
+                                  ? 'Incoming'
+                                  : 'Outgoing'}{' '}
+                                {log.callKind}
+                                {dur ? ` · ${dur}` : ''}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                              {formatTime(log.createdAt)}
+                            </span>
+                            {log.callKind === 'video' ? (
+                              <Video className="h-4 w-4 text-[#0084FF]" />
+                            ) : (
+                              <Phone className="h-4 w-4 text-[#0084FF]" />
+                            )}
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )
+          ) : listFilter === 'starred' ? (
+            chatPrefs.starredMessages.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center px-8 py-12 text-center">
+                <Star className="mb-2 h-6 w-6 text-[#94A3B8]" />
+                <p className="text-sm font-medium text-[#64748B] dark:text-[#94A3B8]">
+                  No starred messages yet.
+                </p>
+                <p className="mt-1 text-xs text-[#94A3B8]">
+                  Tap a message inside any chat to save it here.
+                </p>
+              </div>
+            ) : (
+              <ul>
+                {chatPrefs.starredMessages.map((entry) => {
+                  const displayName = getDisplayContactName(chatPrefs, entry.peerNumber, entry.roomId, entry.peerName);
+                  return (
+                    <li
+                      key={entry.id}
+                      className="flex items-start gap-2.5 border-b border-[#F1F5F9] px-3 py-2.5 transition-colors hover:bg-[#F8FAFC] dark:border-[#1A202C] dark:hover:bg-[#141A24]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const match = conversations.find((c) => c.roomId === entry.roomId);
+                          markRoomRead(entry.roomId);
+                          onOpenChat({
+                            roomId: entry.roomId,
+                            peerName: match?.peerName || entry.peerName,
+                            peerNumber: match?.peerNumber || entry.peerNumber,
+                            peerColor: match?.peerColor || AVATAR_COLORS[0],
+                            peerAvatarUrl: match?.peerAvatarUrl,
+                            kind: match?.kind === 'group' ? 'group' : 'direct',
+                            memberCount: match?.memberCount,
+                            inviteToken: match?.inviteToken,
+                            isGroupAdmin: match?.isGroupAdmin,
+                          });
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate font-display text-[13px] font-semibold text-[#0F172A] dark:text-white">
+                            {displayName}
+                          </span>
+                          <span className="shrink-0 text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                            {formatTime(entry.createdAt)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-[13px] text-[#475569] dark:text-[#CBD5E1]">
+                          <span className="font-medium">{entry.senderName}: </span>
+                          {entry.preview}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Remove star"
+                        title="Remove star"
+                        onClick={() => toggleStarredMessage(entry)}
+                        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#F59E0B] hover:bg-[#FEF3C7] dark:hover:bg-[#2E2412]"
+                      >
+                        <Star className="h-3.5 w-3.5 fill-current" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
+          ) : filteredConversations.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-8 py-12 text-center">
               {conversations.length === 0 ? (
                 <>
@@ -882,7 +1238,11 @@ export function WhatsAppShell({
                 </>
               ) : (
                 <p className="text-sm text-[#64748B] dark:text-[#94A3B8]">
-                  No conversations match this filter.
+                  {listFilter === 'archived'
+                    ? 'No archived chats.'
+                    : listFilter === 'unread'
+                    ? 'All caught up. No unread chats.'
+                    : 'No conversations match this filter.'}
                 </p>
               )}
             </div>
@@ -891,88 +1251,255 @@ export function WhatsAppShell({
               {filteredConversations.map((item) => {
                 const isSelected = item.roomId === activeRoomId && hasActiveChat;
                 const isGroup = item.kind === 'group';
+                const isPinned = chatPrefs.pinnedRooms.includes(item.roomId);
+                const isMuted = chatPrefs.mutedRooms.includes(item.roomId);
+                const isArchived = chatPrefs.archivedRooms.includes(item.roomId);
+                const lastRead = chatPrefs.lastReadAtByRoom[item.roomId] ?? 0;
+                const isUnread =
+                  !isSelected &&
+                  Boolean(item.lastMessageAt) &&
+                  (item.lastMessageAt ?? 0) > lastRead;
+                const displayName = getDisplayContactName(
+                  chatPrefs,
+                  item.peerNumber,
+                  item.roomId,
+                  item.peerName
+                );
+                const menuOpen = rowMenuRoomId === item.roomId;
+
                 return (
-                  <li key={item.roomId}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenChat({
-                          roomId: item.roomId,
-                          peerName: item.peerName,
-                          peerNumber: item.peerNumber,
-                          peerColor: item.peerColor,
-                          peerAvatarUrl: item.peerAvatarUrl,
-                          kind: isGroup ? 'group' : 'direct',
-                          memberCount: item.memberCount,
-                          inviteToken: item.inviteToken,
-                          isGroupAdmin: item.isGroupAdmin,
-                        })
-                      }
-                      className={`flex h-[62px] w-full items-center gap-2.5 px-2.5 text-left transition-colors sm:h-[72px] sm:gap-3 sm:px-3.5 ${
+                  <li key={item.roomId} className="relative">
+                    <div
+                      className={`flex h-[62px] w-full items-center gap-1.5 pl-2.5 pr-1 transition-colors sm:h-[72px] sm:pl-3.5 sm:pr-1.5 ${
                         isSelected
                           ? 'bg-[#EFF6FF] dark:bg-[#172133]'
                           : 'hover:bg-[#F8FAFC] dark:hover:bg-[#141A24]'
                       }`}
                     >
-                      <div className="relative shrink-0">
-                        <Avatar
-                          name={item.peerName}
-                          color={item.peerColor}
-                          imageUrl={item.peerAvatarUrl}
-                          size="lg"
-                        />
-                        {isGroup && (
-                          <span
-                            className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-white bg-[#0084FF] text-white dark:border-[#0E131B]"
-                            title="Group conversation"
-                          >
-                            <Users className="h-2.5 w-2.5" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex h-full min-w-0 flex-1 flex-col justify-center border-b border-[#F1F5F9] dark:border-[#1A202C]">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <p className="truncate font-display text-[15px] font-semibold text-[#0F172A] dark:text-white">
-                            {item.peerName}
-                          </p>
-                          {item.lastMessageAt ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          markRoomRead(item.roomId);
+                          onOpenChat({
+                            roomId: item.roomId,
+                            peerName: item.peerName,
+                            peerNumber: item.peerNumber,
+                            peerColor: item.peerColor,
+                            peerAvatarUrl: item.peerAvatarUrl,
+                            kind: isGroup ? 'group' : 'direct',
+                            memberCount: item.memberCount,
+                            inviteToken: item.inviteToken,
+                            isGroupAdmin: item.isGroupAdmin,
+                          });
+                        }}
+                        className="flex h-full min-w-0 flex-1 items-center gap-2.5 text-left sm:gap-3"
+                      >
+                        <div className="relative shrink-0">
+                          <Avatar
+                            name={displayName}
+                            color={item.peerColor}
+                            imageUrl={item.peerAvatarUrl}
+                            size="lg"
+                          />
+                          {isGroup && (
                             <span
-                              className={`shrink-0 text-[11px] tabular-nums ${
-                                isSelected
-                                  ? 'font-medium text-[#0084FF]'
-                                  : 'text-[#64748B] dark:text-[#94A3B8]'
-                              }`}
+                              className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-white bg-[#0084FF] text-white dark:border-[#0E131B]"
+                              title="Group conversation"
                             >
-                              {formatTime(item.lastMessageAt)}
+                              <Users className="h-2.5 w-2.5" />
                             </span>
-                          ) : null}
+                          )}
                         </div>
-                        {typingByRoom[item.roomId] ? (
-                          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[13px] font-medium text-[#0084FF]">
-                            <span className="truncate">
-                              {isGroup ? `${typingByRoom[item.roomId].userName} is typing` : 'typing'}
-                            </span>
-                            <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
-                              <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
-                              <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
-                              <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
-                            </span>
-                          </p>
-                        ) : (
-                          <p className="mt-0.5 truncate text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-                            {item.lastMessagePreview ||
-                              (isGroup
-                                ? `${item.memberCount ?? 1} member${(item.memberCount ?? 1) === 1 ? '' : 's'}`
-                                : 'Tap to chat')}
-                          </p>
-                        )}
+                        <div className="flex h-full min-w-0 flex-1 flex-col justify-center border-b border-[#F1F5F9] dark:border-[#1A202C]">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <p className="flex min-w-0 items-center gap-1 truncate font-display text-[15px] font-semibold text-[#0F172A] dark:text-white">
+                              <span className="truncate">{displayName}</span>
+                              {isPinned && (
+                                <Pin className="h-3 w-3 shrink-0 text-[#0084FF]" aria-label="Pinned" />
+                              )}
+                              {isMuted && (
+                                <BellOff className="h-3 w-3 shrink-0 text-[#94A3B8]" aria-label="Muted" />
+                              )}
+                            </p>
+                            {item.lastMessageAt ? (
+                              <span
+                                className={`shrink-0 text-[11px] tabular-nums ${
+                                  isUnread || isSelected
+                                    ? 'font-semibold text-[#0084FF]'
+                                    : 'text-[#64748B] dark:text-[#94A3B8]'
+                                }`}
+                              >
+                                {formatTime(item.lastMessageAt)}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2">
+                            {typingByRoom[item.roomId] ? (
+                              <p className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium text-[#0084FF]">
+                                <span className="truncate">
+                                  {isGroup ? `${typingByRoom[item.roomId].userName} is typing` : 'typing'}
+                                </span>
+                                <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
+                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                                </span>
+                              </p>
+                            ) : chatPrefs.draftsByRoom[item.roomId] && !isSelected ? (
+                              <p className="truncate text-[13px] text-[#64748B] dark:text-[#94A3B8]">
+                                <span className="font-semibold text-[#DC2626] dark:text-[#F87171]">Draft: </span>
+                                {chatPrefs.draftsByRoom[item.roomId]}
+                              </p>
+                            ) : (
+                              <p
+                                className={`truncate text-[13px] ${
+                                  isUnread
+                                    ? 'font-medium text-[#0F172A] dark:text-white'
+                                    : 'text-[#64748B] dark:text-[#94A3B8]'
+                                }`}
+                              >
+                                {item.lastMessagePreview ||
+                                  (isGroup
+                                    ? `${item.memberCount ?? 1} member${(item.memberCount ?? 1) === 1 ? '' : 's'}`
+                                    : 'Tap to chat')}
+                              </p>
+                            )}
+                            {isUnread && (
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#0084FF]"
+                                aria-label="Unread message"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Chat options for ${displayName}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRowMenuRoomId((curr) => (curr === item.roomId ? null : item.roomId));
+                        }}
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </button>
+                    </div>
+                    {menuOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-2 top-11 z-40 w-44 rounded-xl border border-[#E2E6EC] bg-white p-1 shadow-xl dark:border-[#242C3A] dark:bg-[#141A24]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            togglePinnedRoom(item.roomId);
+                            setRowMenuRoomId(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                        >
+                          <Pin className="h-3.5 w-3.5 text-[#0084FF]" />
+                          <span>{isPinned ? 'Unpin chat' : 'Pin chat'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            toggleMutedRoom(item.roomId);
+                            setRowMenuRoomId(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                        >
+                          {isMuted ? (
+                            <Bell className="h-3.5 w-3.5 text-[#16A34A]" />
+                          ) : (
+                            <BellOff className="h-3.5 w-3.5 text-[#64748B]" />
+                          )}
+                          <span>{isMuted ? 'Unmute chat' : 'Mute chat'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const key = item.peerNumber || item.roomId;
+                            setNicknameTarget({
+                              key,
+                              fallback: item.peerName,
+                              value: chatPrefs.nicknames[key] || '',
+                            });
+                            setRowMenuRoomId(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-[#64748B]" />
+                          <span>Set nickname</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            toggleArchivedRoom(item.roomId);
+                            setRowMenuRoomId(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                        >
+                          <Archive className="h-3.5 w-3.5 text-[#64748B]" />
+                          <span>{isArchived ? 'Unarchive chat' : 'Archive chat'}</span>
+                        </button>
                       </div>
-                    </button>
+                    )}
                   </li>
                 );
               })}
             </ul>
           )}
+          {listFilter !== 'status' &&
+            listFilter !== 'calls' &&
+            listFilter !== 'starred' &&
+            searchQuery.trim().length >= 2 && (
+              <div className="border-t border-[#E2E6EC] px-2 py-2 dark:border-[#1E2430]">
+                <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  {globalSearching ? 'Searching messages...' : `Messages (${globalResults.length})`}
+                </p>
+                {globalResults.length === 0 && !globalSearching ? (
+                  <p className="px-2 py-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    No matching messages found.
+                  </p>
+                ) : (
+                  <ul className="space-y-0.5">
+                    {globalResults.map((hit) => (
+                      <li key={`${hit.roomId}:${hit.messageId}`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFocusMessageId(hit.messageId);
+                            onOpenChat({
+                              roomId: hit.roomId,
+                              peerName: hit.roomTitle,
+                              peerNumber: hit.peerNumber || '',
+                              peerColor: hit.peerAvatarColor || AVATAR_COLORS[0],
+                              peerAvatarUrl: hit.peerAvatarUrl,
+                              kind: hit.roomKind,
+                            });
+                          }}
+                          className="flex w-full flex-col rounded-xl px-2.5 py-2 text-left transition hover:bg-[#F2F4F7] dark:hover:bg-[#1E2636]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-semibold text-[#0F172A] dark:text-white">
+                              {hit.roomTitle}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                              {formatTime(hit.createdAt)}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 line-clamp-1 text-xs text-[#475569] dark:text-[#CBD5E1]">
+                            <span className="font-medium">{hit.senderName}: </span>
+                            {hit.text}
+                          </p>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
         </div>
       </aside>
 
@@ -1007,6 +1534,8 @@ export function WhatsAppShell({
             onRequestUpgrade={onRequestUpgrade}
             autoAcceptCall={autoAcceptRoomId === activeRoomId}
             onAutoAcceptHandled={() => setAutoAcceptRoomId('')}
+            focusMessageId={focusMessageId}
+            onFocusMessageHandled={() => setFocusMessageId(null)}
           />
         ) : null}
       </section>
@@ -1181,6 +1710,70 @@ export function WhatsAppShell({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Custom Nickname Modal */}
+      {nicknameTarget && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setNicknameTarget(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setContactNickname(nicknameTarget.key, nicknameTarget.value);
+              setNicknameTarget(null);
+            }}
+            className="w-full max-w-xs rounded-2xl border border-[#E2E6EC] bg-white p-4 shadow-2xl dark:border-[#242C3A] dark:bg-[#111620]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                Set nickname
+              </h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setNicknameTarget(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Only you will see this name for {nicknameTarget.fallback}.
+            </p>
+            <input
+              type="text"
+              maxLength={40}
+              autoFocus
+              value={nicknameTarget.value}
+              onChange={(e) =>
+                setNicknameTarget((prev) => (prev ? { ...prev, value: e.target.value } : prev))
+              }
+              placeholder={nicknameTarget.fallback}
+              className="mt-3 min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+            />
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setContactNickname(nicknameTarget.key, '');
+                  setNicknameTarget(null);
+                }}
+                className="rounded-xl px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                Reset
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[#0084FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0073E0]"
+              >
+                Save
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

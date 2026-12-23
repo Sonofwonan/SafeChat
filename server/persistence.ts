@@ -272,6 +272,12 @@ export const persistence = {
         let deletedAt: number | undefined;
         let pinnedAt: number | undefined;
         let pinnedBy: string | undefined;
+        let callKind: 'voice' | 'video' | undefined;
+        let callStatus: 'missed' | 'declined' | 'ended' | undefined;
+        let callDuration: number | undefined;
+        let extraImages: string[] | undefined;
+        let viewOnce: boolean | undefined;
+        let viewedBy: string[] | undefined;
         if (rawMedia && rawMedia.startsWith('{"__sc_meta":1')) {
           try {
             const env = JSON.parse(rawMedia) as Record<string, unknown>;
@@ -288,6 +294,17 @@ export const persistence = {
             if (typeof env.deletedAt === 'number') deletedAt = env.deletedAt;
             if (typeof env.pinnedAt === 'number') pinnedAt = env.pinnedAt;
             if (typeof env.pinnedBy === 'string') pinnedBy = env.pinnedBy;
+            if (env.callKind === 'voice' || env.callKind === 'video') callKind = env.callKind;
+            if (env.callStatus === 'missed' || env.callStatus === 'declined' || env.callStatus === 'ended') callStatus = env.callStatus;
+            if (typeof env.callDuration === 'number') callDuration = env.callDuration;
+            if (Array.isArray(env.extraImages)) {
+              const cleaned = env.extraImages.filter((u): u is string => typeof u === 'string').slice(0, 5);
+              if (cleaned.length > 0) extraImages = cleaned;
+            }
+            if (env.viewOnce === true) viewOnce = true;
+            if (Array.isArray(env.viewedBy)) {
+              viewedBy = env.viewedBy.filter((u): u is string => typeof u === 'string');
+            }
           } catch {
             imageData = undefined;
           }
@@ -304,10 +321,16 @@ export const persistence = {
           kind,
           text: String(r.text ?? ''),
           imageData,
+          extraImages,
+          viewOnce,
+          viewedBy,
           audioData,
           audioDuration,
           videoData,
           videoDuration,
+          callKind,
+          callStatus,
+          callDuration,
           fileData,
           fileName,
           fileSize,
@@ -497,11 +520,18 @@ export const persistence = {
       Boolean(message.videoData) ||
       Boolean(message.fileData) ||
       Boolean(message.deleted) ||
-      Boolean(message.pinnedAt);
+      Boolean(message.pinnedAt) ||
+      Boolean(message.callKind) ||
+      Boolean(message.callStatus) ||
+      Boolean(message.viewOnce) ||
+      Boolean(message.extraImages && message.extraImages.length > 0);
     const packedMedia: string | null = hasMeta
       ? JSON.stringify({
           __sc_meta: 1,
           imageData: message.imageData,
+          extraImages: message.extraImages,
+          viewOnce: message.viewOnce,
+          viewedBy: message.viewedBy,
           audioData: message.audioData,
           audioDuration: message.audioDuration,
           videoData: message.videoData,
@@ -514,6 +544,9 @@ export const persistence = {
           deletedAt: message.deletedAt,
           pinnedAt: message.pinnedAt,
           pinnedBy: message.pinnedBy,
+          callKind: message.callKind,
+          callStatus: message.callStatus,
+          callDuration: message.callDuration,
         })
       : message.imageData ?? null;
     void sbUpsert(
@@ -609,7 +642,10 @@ export const persistence = {
       | 'userFeatureFlags'
       | 'userPrivacySettings'
       | 'userSecurityMeta'
-      | 'spamReports',
+      | 'spamReports'
+      | 'userChatPrefs'
+      | 'roomPolicies'
+      | 'statusUpdates',
     value:
       | GlobalSettings
       | RateLimitConfig

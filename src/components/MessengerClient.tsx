@@ -5,9 +5,12 @@ import {
   CheckCheck,
   Clock,
   Copy,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
   Lock,
   Megaphone,
+  QrCode,
   Mic,
   MicOff,
   Moon,
@@ -46,13 +49,20 @@ import {
   FileText,
   FolderOpen,
   Paperclip,
+  Pencil,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Pin,
   Search,
+  Star,
+  MonitorUp,
 } from 'lucide-react';
 import type {
   BroadcastBanner,
   ChatMessage,
   ConversationKind,
+  DisappearingTimer,
   PlanId,
   PublicAppConfig,
   ReplyRef,
@@ -64,12 +74,25 @@ import { THEME_PRESETS, formatSafeNumber, getEffectiveMediaPermissions } from '.
 import { compressImageFile, formatDateDivider, formatTime, getWsUrl, makeClientId } from '../lib/ws';
 import { startIncomingRingtone, startRingbackTone, unlockCallAudio } from '../lib/callTone';
 import {
+  appendCallLog,
+  getDisplayContactName,
+  loadChatPrefs,
+  markRoomRead,
+  setContactNickname,
+  setRoomClearedAt,
+  setRoomDraft,
+  subscribeChatPrefs,
+  toggleStarredMessage,
+  type ChatPrefsState,
+} from '../lib/chatPrefs';
+import {
   isPageInBackground,
   showBackgroundCallNotification,
   startCallTitleFlash,
 } from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
 import MediaGalleryModal from './MediaGalleryModal';
+import { QrCodeModal } from './QrCodeModal';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import {
   acquireCallStream,
@@ -115,6 +138,8 @@ interface MessengerClientProps {
   onPlanChange?: (planId: PlanId) => void;
   autoAcceptCall?: boolean;
   onAutoAcceptHandled?: () => void;
+  focusMessageId?: string | null;
+  onFocusMessageHandled?: () => void;
 }
 
 export function MessengerClient({
@@ -140,6 +165,8 @@ export function MessengerClient({
   onPlanChange,
   autoAcceptCall = false,
   onAutoAcceptHandled,
+  focusMessageId,
+  onFocusMessageHandled,
 }: MessengerClientProps) {
   const mediaPerms = useMemo(
     () => getEffectiveMediaPermissions(profile, config.settings),
@@ -155,8 +182,26 @@ export function MessengerClient({
   const [localBroadcast, setLocalBroadcast] = useState<BroadcastBanner | null>(config.broadcast);
   const [dismissedBroadcastId, setDismissedBroadcastId] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => loadChatPrefs().draftsByRoom[roomId] || '');
   const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{ id: string; text: string } | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<{
+    dataUrls: string[];
+    caption: string;
+    viewOnce: boolean;
+  } | null>(null);
+  const [viewOnceViewer, setViewOnceViewer] = useState<{
+    images: string[];
+    caption?: string;
+    senderName: string;
+  } | null>(null);
+  const [readInfoMessage, setReadInfoMessage] = useState<ChatMessage | null>(null);
+  const [groupQrOpen, setGroupQrOpen] = useState(false);
+  const [dismissedUnknownBanner, setDismissedUnknownBanner] = useState(false);
+  const [chatPrefs, setChatPrefs] = useState<ChatPrefsState>(() => loadChatPrefs());
+  const [nicknameDraft, setNicknameDraft] = useState('');
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [timerBusy, setTimerBusy] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -165,13 +210,20 @@ export function MessengerClient({
   const [editGroupTitle, setEditGroupTitle] = useState('');
   const [editGroupDesc, setEditGroupDesc] = useState('');
   const [groupBusy, setGroupBusy] = useState(false);
+  const groupAvatarInputRef = useRef<HTMLInputElement | null>(null);
 
   const [notice, setNotice] = useState<{ text: string; tone: 'error' | 'warning' | 'info' | 'success' } | null>(null);
   const [cooldownEndAt, setCooldownEndAt] = useState<number | null>(null);
   const [cooldownSecs, setCooldownSecs] = useState(0);
   const [pendingTempIds, setPendingTempIds] = useState<Set<string>>(() => new Set());
+  const [failedTempIds, setFailedTempIds] = useState<Set<string>>(() => new Set());
   const [uploadingImage, setUploadingImage] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [screenSharing, setScreenSharing] = useState(false);
+
+  useEffect(() => {
+    return subscribeChatPrefs(() => setChatPrefs(loadChatPrefs()));
+  }, []);
 
   // WebRTC voice and video call state
   const [callPhase, setCallPhase] = useState<'idle' | 'outgoing' | 'incoming' | 'active'>('idle');
@@ -249,11 +301,19 @@ export function MessengerClient({
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const savedCameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const videoControllerRef = useRef<UploadedVideoController | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const incomingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; callKind: 'voice' | 'video'; fromUserId: string; fromName: string; fromColor: string; silenced?: boolean } | null>(null);
   const callPhaseRef = useRef<'idle' | 'outgoing' | 'incoming' | 'active'>('idle');
+  const callDirectionRef = useRef<'incoming' | 'outgoing'>('outgoing');
+  const callKindRef = useRef<'voice' | 'video'>('voice');
+  const callSecondsRef = useRef(0);
+  const callPeerRef = useRef<{ id: string; name: string; color: string } | null>(null);
+  const failedPayloadsRef = useRef<Map<string, Record<string, unknown>>>(new Map());
+  const swipeTouchRef = useRef<{ id: string; x: number; y: number } | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
   const iceTransportPolicyRef = useRef<RTCIceTransportPolicy>('all');
   const iceFetchedRef = useRef(false);
@@ -266,6 +326,26 @@ export function MessengerClient({
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   callPhaseRef.current = callPhase;
+  callKindRef.current = callKind;
+  callSecondsRef.current = callSeconds;
+  callPeerRef.current = callPeer;
+
+  function recordLocalCallLog(status: 'missed' | 'declined' | 'ended', durationSec = 0) {
+    if (isGroup) return;
+    appendCallLog({
+      id: `${roomId}-${Date.now()}`,
+      roomId,
+      peerName: peerName || callPeerRef.current?.name || 'Contact',
+      peerNumber: peerNumber || '',
+      peerColor: peerColor || callPeerRef.current?.color || '#0084FF',
+      peerAvatarUrl,
+      callKind: callKindRef.current,
+      direction: callDirectionRef.current,
+      status,
+      durationSec: status === 'ended' ? Math.max(0, Math.round(durationSec)) : 0,
+      createdAt: Date.now(),
+    });
+  }
 
   async function ensureIceServers(): Promise<RTCIceServer[]> {
     if (iceFetchedRef.current) return iceServersRef.current;
@@ -399,6 +479,16 @@ export function MessengerClient({
       videoControllerRef.current.cleanup();
       videoControllerRef.current = null;
     }
+    if (screenTrackRef.current) {
+      try {
+        screenTrackRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+      screenTrackRef.current = null;
+    }
+    savedCameraTrackRef.current = null;
+    setScreenSharing(false);
     setDeviceMenuOpen(false);
     setDeviceSwitchError(null);
     setActiveVideoDeviceId('');
@@ -499,8 +589,9 @@ export function MessengerClient({
       const timeoutId = setTimeout(() => {
         if (callPhaseRef.current === 'outgoing') {
           if (wsRef.current?.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify({ type: 'call:end' }));
+            wsRef.current.send(JSON.stringify({ type: 'call:end', callKind: callKindRef.current, durationSec: 0 }));
           }
+          recordLocalCallLog('missed', 0);
           cleanupCall();
           setNotice({ text: 'No answer.', tone: 'warning' });
         }
@@ -648,6 +739,13 @@ export function MessengerClient({
 
         if (type === 'message:new' && data.message) {
           const msg = data.message as ChatMessage;
+          failedPayloadsRef.current.delete(msg.id);
+          setFailedTempIds((prev) => {
+            if (!prev.has(msg.id)) return prev;
+            const next = new Set(prev);
+            next.delete(msg.id);
+            return next;
+          });
           setPendingTempIds((prev) => {
             if (!prev.has(msg.id)) return prev;
             const next = new Set(prev);
@@ -702,6 +800,38 @@ export function MessengerClient({
                   ...prev,
                   messages: prev.messages.map((m) => (m.id === softDeleted.id ? softDeleted : m)),
                   pinnedMessageId: prev.pinnedMessageId === softDeleted.id ? undefined : prev.pinnedMessageId,
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (type === 'message:view-once-opened' && typeof data.messageId === 'string') {
+          const targetId = data.messageId;
+          const viewedBy = Array.isArray(data.viewedBy)
+            ? data.viewedBy.filter((x): x is string => typeof x === 'string')
+            : [];
+          const cleared = data.cleared === true;
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) =>
+                    m.id === targetId
+                      ? {
+                          ...m,
+                          viewedBy,
+                          imageData:
+                            cleared || (m.senderId !== userId && viewedBy.includes(userId))
+                              ? undefined
+                              : m.imageData,
+                          extraImages:
+                            cleared || (m.senderId !== userId && viewedBy.includes(userId))
+                              ? undefined
+                              : m.extraImages,
+                        }
+                      : m
+                  ),
                 }
               : prev
           );
@@ -801,9 +931,13 @@ export function MessengerClient({
               next.delete(failedTempId);
               return next;
             });
-            setRoomState((prev) =>
-              prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== failedTempId) } : prev
-            );
+            if (failedPayloadsRef.current.has(failedTempId)) {
+              setFailedTempIds((prev) => new Set(prev).add(failedTempId));
+            } else {
+              setRoomState((prev) =>
+                prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== failedTempId) } : prev
+              );
+            }
           }
           if (retryAfterMs > 0) {
             setCooldownEndAt(Date.now() + retryAfterMs);
@@ -840,6 +974,7 @@ export function MessengerClient({
             silenced: Boolean(data.silenced),
           };
           pendingIceRef.current = [];
+          callDirectionRef.current = 'incoming';
           setCallKind(incomingKind);
           setCallPeer(caller);
           setCallPhase('incoming');
@@ -880,18 +1015,21 @@ export function MessengerClient({
         }
 
         if (type === 'call:reject') {
+          recordLocalCallLog('declined', 0);
           cleanupCall();
           setNotice({ text: 'Call declined.', tone: 'info' });
           return;
         }
 
         if (type === 'call:end') {
+          recordLocalCallLog(callPhaseRef.current === 'active' ? 'ended' : 'missed', callSecondsRef.current);
           cleanupCall();
           setNotice({ text: 'Call ended.', tone: 'info' });
           return;
         }
 
         if (type === 'call:unavailable') {
+          recordLocalCallLog('missed', 0);
           cleanupCall();
           setNotice({
             text: String(data.message ?? 'The other person is not online right now.'),
@@ -952,14 +1090,25 @@ export function MessengerClient({
     return () => clearTimeout(t);
   }, [notice, connState]);
 
-  // Scroll to bottom when new messages arrive if user is near bottom
-  const messages = roomState?.messages ?? [];
+  const clearedAt = chatPrefs.clearedAtByRoom[roomId] ?? 0;
+  const messages = useMemo(
+    () => (roomState?.messages ?? []).filter((m) => m.createdAt > clearedAt),
+    [roomState?.messages, clearedAt]
+  );
   const typingPeers = useMemo(() => {
     if (!roomState) return [];
     return roomState.members.filter(
       (m) => m.id !== userId && roomState.typingUserIds.includes(m.id)
     );
   }, [roomState, userId]);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      markRoomRead(roomId, messages[messages.length - 1].createdAt);
+    } else {
+      markRoomRead(roomId);
+    }
+  }, [roomId, messages]);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -995,6 +1144,9 @@ export function MessengerClient({
     online?: boolean;
   }) {
     setCopiedContactNumber(false);
+    setConfirmClearHistory(false);
+    const key = target.safeNumber || roomId;
+    setNicknameDraft(chatPrefs.nicknames[key] || '');
     setContactProfile(target);
     if (!target.safeNumber) return;
     setContactLoading(true);
@@ -1060,7 +1212,13 @@ export function MessengerClient({
   const shouldBlurContent = Boolean(
     config.settings.blurUnpaidContent && !isSubscribed && !roomState?.paidReplyUnlocked
   );
-  const composerDisabled = connState === 'closed' || Boolean(roomState?.locked) || isRestricted;
+  const isAnnouncementBlocked = Boolean(
+    (roomState?.kind ?? activeKind ?? 'direct') === 'group' &&
+      roomState?.announcementOnly &&
+      !(roomState?.creatorId === userId || roomState?.adminIds?.includes(userId))
+  );
+  const composerDisabled =
+    connState === 'closed' || Boolean(roomState?.locked) || isRestricted || isAnnouncementBlocked;
 
   // Highest message index read by any peer so every earlier outgoing bubble shows Read ticks
   const maxSeenIndex = useMemo(() => {
@@ -1094,6 +1252,9 @@ export function MessengerClient({
 
   function handleDraftChange(val: string) {
     setDraft(val);
+    if (!editingMessage) {
+      setRoomDraft(roomId, val);
+    }
     if (val.trim().length > 0) {
       sendTyping(true);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
@@ -1108,6 +1269,8 @@ export function MessengerClient({
     text: string,
     imageData?: string,
     extra?: {
+      extraImages?: string[];
+      viewOnce?: boolean;
       audioData?: string;
       audioDuration?: number;
       videoData?: string;
@@ -1118,12 +1281,17 @@ export function MessengerClient({
       fileMime?: string;
     }
   ) {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setNotice({ text: 'Reconnecting, please wait a moment.', tone: 'warning' });
-      return;
-    }
     const id = makeClientId('msg');
+    const payload: Record<string, unknown> = {
+      id,
+      clientTempId: id,
+      type: 'message:send',
+      kind,
+      text,
+      imageData,
+      ...extra,
+      replyTo: replyTo ?? undefined,
+    };
     const optimisticMsg: ChatMessage = {
       id,
       roomId,
@@ -1139,39 +1307,93 @@ export function MessengerClient({
       reactions: {},
       createdAt: Date.now(),
     };
-    setPendingTempIds((prev) => new Set(prev).add(id));
+    failedPayloadsRef.current.set(id, payload);
     setRoomState((prev) =>
       prev && !prev.messages.some((m) => m.id === id)
         ? { ...prev, messages: [...prev.messages, optimisticMsg] }
         : prev
     );
     shouldAutoScrollRef.current = true;
-
-    ws.send(
-      JSON.stringify({
-        id,
-        clientTempId: id,
-        type: 'message:send',
-        kind,
-        text,
-        imageData,
-        ...extra,
-        replyTo: replyTo ?? undefined,
-      })
-    );
     setReplyTo(null);
     sendTyping(false);
+
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setFailedTempIds((prev) => new Set(prev).add(id));
+      setNotice({ text: 'Message could not send. Tap Retry when connected.', tone: 'warning' });
+      return;
+    }
+    setPendingTempIds((prev) => new Set(prev).add(id));
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      setPendingTempIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setFailedTempIds((prev) => new Set(prev).add(id));
+    }
+  }
+
+  function handleRetryMessage(messageId: string) {
+    const payload = failedPayloadsRef.current.get(messageId);
+    const ws = wsRef.current;
+    if (!payload) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setNotice({ text: 'Still reconnecting. Please try again in a moment.', tone: 'warning' });
+      return;
+    }
+    setFailedTempIds((prev) => {
+      const next = new Set(prev);
+      next.delete(messageId);
+      return next;
+    });
+    setPendingTempIds((prev) => new Set(prev).add(messageId));
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      setPendingTempIds((prev) => {
+        const next = new Set(prev);
+        next.delete(messageId);
+        return next;
+      });
+      setFailedTempIds((prev) => new Set(prev).add(messageId));
+    }
   }
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (composerDisabled) return;
+    if (editingMessage) {
+      const nextText = draft.trim();
+      if (!nextText) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setNotice({ text: 'Reconnecting, please wait a moment.', tone: 'warning' });
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: 'message:edit',
+          messageId: editingMessage.id,
+          text: nextText,
+        })
+      );
+      setEditingMessage(null);
+      setDraft('');
+      setShowEmojiPicker(false);
+      sendTyping(false);
+      inputRef.current?.focus();
+      return;
+    }
     if (!draft.trim()) {
       sendPayload('like', '👍');
       return;
     }
     const text = draft.trim();
     setDraft('');
+    setRoomDraft(roomId, '');
     setShowEmojiPicker(false);
     sendPayload('text', text);
     inputRef.current?.focus();
@@ -1180,6 +1402,7 @@ export function MessengerClient({
   async function handleStartCall(kind: 'voice' | 'video') {
     if (composerDisabled || isGroup) return;
     if (callPhaseRef.current !== 'idle') return;
+    callDirectionRef.current = 'outgoing';
 
     if (kind === 'voice' && !config.settings.voiceCallsEnabled) {
       setNotice({ text: 'Voice calls are currently turned off.', tone: 'warning' });
@@ -1360,16 +1583,84 @@ export function MessengerClient({
 
   function handleDeclineCall() {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'call:reject', reason: 'Declined' }));
+      wsRef.current.send(JSON.stringify({ type: 'call:reject', reason: 'Declined', callKind: callKindRef.current }));
     }
+    recordLocalCallLog('declined', 0);
     cleanupCall();
   }
 
   function handleEndCall() {
+    const duration = callPhaseRef.current === 'active' ? callSecondsRef.current : 0;
+    const status = callPhaseRef.current === 'active' ? 'ended' : 'missed';
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'call:end' }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'call:end',
+          callKind: callKindRef.current,
+          durationSec: duration,
+        })
+      );
     }
+    recordLocalCallLog(status, duration);
     cleanupCall();
+  }
+
+  async function handleToggleScreenShare() {
+    const pc = pcRef.current;
+    const localStream = localStreamRef.current;
+    if (!pc || !localStream) return;
+
+    if (screenSharing && screenTrackRef.current) {
+      const screenTrack = screenTrackRef.current;
+      screenTrackRef.current = null;
+      try {
+        screenTrack.stop();
+      } catch {
+        // ignore stop errors
+      }
+      const restoreTrack = savedCameraTrackRef.current;
+      savedCameraTrackRef.current = null;
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender && restoreTrack) {
+        await sender.replaceTrack(restoreTrack).catch(() => {});
+        localStream.removeTrack(screenTrack);
+        localStream.addTrack(restoreTrack);
+        attachStreamsToMedia();
+      }
+      setScreenSharing(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setNotice({ text: 'Screen sharing is not supported in this browser.', tone: 'warning' });
+      return;
+    }
+
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) return;
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      const currentCamTrack = localStream.getVideoTracks()[0] ?? null;
+      savedCameraTrackRef.current = currentCamTrack;
+      screenTrackRef.current = screenTrack;
+      if (sender) {
+        await sender.replaceTrack(screenTrack);
+      }
+      if (currentCamTrack) {
+        localStream.removeTrack(currentCamTrack);
+      }
+      localStream.addTrack(screenTrack);
+      attachStreamsToMedia();
+      setScreenSharing(true);
+      screenTrack.onended = () => {
+        if (screenTrackRef.current === screenTrack) {
+          void handleToggleScreenShare();
+        }
+      };
+    } catch {
+      // user canceled picker
+    }
   }
 
   function handleToggleMic() {
@@ -1566,9 +1857,9 @@ export function MessengerClient({
   }
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files ?? []).slice(0, 6);
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
 
     if (!config.settings.imageUploadsEnabled) {
       setNotice({ text: 'Photo sharing is paused right now.', tone: 'warning' });
@@ -1577,23 +1868,82 @@ export function MessengerClient({
 
     setUploadingImage(true);
     try {
-      const compressed = await compressImageFile(file, config.rateLimits.maxImageKB);
-      sendPayload('image', '', compressed);
-      // Unsubscribed users can send photos, which appear blurred, and get prompted to upgrade
-      if (shouldBlurContent && config.settings.showUpgradePrompts) {
-        setTimeout(() => {
-          onRequestUpgrade('pro', 'Upgrade to send and view clear photos.');
-        }, 350);
+      const compressedList: string[] = [];
+      for (const file of files) {
+        const compressed = await compressImageFile(file, config.rateLimits.maxImageKB);
+        compressedList.push(compressed);
       }
+      setPendingPhoto({ dataUrls: compressedList, caption: '', viewOnce: false });
     } catch (err) {
       setNotice({
-        text: err instanceof Error ? err.message : 'Could not prepare that photo.',
+        text: err instanceof Error ? err.message : 'Could not prepare those photos.',
         tone: 'error',
       });
     } finally {
       setUploadingImage(false);
     }
   }
+
+  function handleSendPendingPhoto(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!pendingPhoto || pendingPhoto.dataUrls.length === 0) return;
+    const { dataUrls, caption, viewOnce } = pendingPhoto;
+    setPendingPhoto(null);
+    sendPayload('image', caption.trim().slice(0, 240), dataUrls[0], {
+      extraImages: dataUrls.length > 1 ? dataUrls.slice(1, 6) : undefined,
+      viewOnce: viewOnce || undefined,
+    });
+    if (shouldBlurContent && config.settings.showUpgradePrompts) {
+      setTimeout(() => {
+        onRequestUpgrade('pro', 'Upgrade to send and view clear photos.');
+      }, 350);
+    }
+  }
+
+  function handleOpenViewOnce(msg: ChatMessage) {
+    if (shouldBlurContent) {
+      onRequestUpgrade('pro', 'Upgrade to view photos clearly.');
+      return;
+    }
+    const imgs = [msg.imageData, ...(msg.extraImages ?? [])].filter((u): u is string => Boolean(u));
+    if (imgs.length === 0) return;
+    setViewOnceViewer({ images: imgs, caption: msg.text || undefined, senderName: msg.senderName });
+    if (msg.senderId !== userId) {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'message:view-once', messageId: msg.id }));
+      }
+      setRoomState((prev) =>
+        prev
+          ? {
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === msg.id
+                  ? {
+                      ...m,
+                      viewedBy: Array.from(new Set([...(m.viewedBy ?? []), userId])),
+                      imageData: undefined,
+                      extraImages: undefined,
+                    }
+                  : m
+              ),
+            }
+          : prev
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (!focusMessageId || messages.length === 0) return;
+    const exists = messages.some((m) => m.id === focusMessageId);
+    if (!exists) return;
+    const t = window.setTimeout(() => {
+      jumpToMessage(focusMessageId);
+      onFocusMessageHandled?.();
+    }, 150);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMessageId, messages.length]);
 
   function readFileAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -1959,6 +2309,141 @@ export function MessengerClient({
     }
   }
 
+  async function handleGroupAvatarSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isGroupAdmin) return;
+    setGroupBusy(true);
+    try {
+      const compressed = await compressImageFile(file, 220);
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({ avatarUrl: compressed }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update group photo.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+      onGroupUpdated?.();
+      setNotice({ text: 'Group photo updated.', tone: 'success' });
+    } catch {
+      setNotice({ text: 'Could not prepare that photo.', tone: 'error' });
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleRemoveGroupAvatar() {
+    if (!isGroupAdmin) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({ avatarUrl: '' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.group) {
+        setRoomState(data.group as RoomPublicState);
+        onGroupUpdated?.();
+      }
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleToggleAnnouncementOnly() {
+    if (!isGroupAdmin || !roomState) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/announcement`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({ enabled: !roomState.announcementOnly }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update announcement mode.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleSetMemberAdmin(targetUserId: string, makeAdmin: boolean) {
+    if (!isGroupAdmin) return;
+    setGroupBusy(true);
+    try {
+      const res = await fetch(`/api/groups/${encodeURIComponent(roomId)}/members/role`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({ userId: targetUserId, isAdmin: makeAdmin }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update member role.', tone: 'error' });
+        return;
+      }
+      if (data.group) setRoomState(data.group as RoomPublicState);
+      setNotice({ text: makeAdmin ? 'Member promoted to admin.' : 'Admin role removed.', tone: 'success' });
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
+  async function handleSetRoomTimer(timer: DisappearingTimer) {
+    setTimerBusy(true);
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/timer`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({ timer }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update timer.', tone: 'error' });
+        return;
+      }
+      if (data.room) setRoomState(data.room as RoomPublicState);
+      setNotice({
+        text: timer === 'off' ? 'Disappearing messages turned off.' : 'Disappearing messages updated.',
+        tone: 'success',
+      });
+    } finally {
+      setTimerBusy(false);
+    }
+  }
+
   async function handleRemoveGroupMember(targetUserId: string) {
     if (!isGroupAdmin) return;
     setGroupBusy(true);
@@ -2011,9 +2496,10 @@ export function MessengerClient({
   const activeBroadcast =
     localBroadcast && localBroadcast.id !== dismissedBroadcastId ? localBroadcast : null;
 
-  const displayPeerName = isGroup
+  const rawDisplayPeerName = isGroup
     ? roomState?.title || peerName || 'Group'
     : primaryPeer?.name || peerName || roomId;
+  const displayPeerName = getDisplayContactName(chatPrefs, peerNumber, roomId, rawDisplayPeerName);
   const displayPeerColor = isGroup
     ? roomState?.avatarColor || peerColor || activeTheme.primary
     : primaryPeer?.avatarColor || peerColor || activeTheme.primary;
@@ -2021,6 +2507,50 @@ export function MessengerClient({
     ? roomState?.avatarUrl || peerAvatarUrl || ''
     : primaryPeer?.avatarUrl || peerAvatarUrl || '';
   const headerTitle = displayPeerName;
+
+  function renderTextWithLinks(text: string, isOwn: boolean) {
+    const tokenRegex = /(https?:\/\/[^\s<]+|@[A-Za-z0-9_]{2,30})/g;
+    const parts = text.split(tokenRegex);
+    if (parts.length === 1) return text;
+    return parts.map((part, i) => {
+      if (/^https?:\/\/[^\s<]+$/.test(part)) {
+        return (
+          <a
+            key={i}
+            href={part}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={`break-all underline ${
+              isOwn ? 'text-white decoration-white/75' : 'text-[#0084FF] dark:text-[#60A5FA]'
+            }`}
+          >
+            {part}
+          </a>
+        );
+      }
+      if (/^@[A-Za-z0-9_]{2,30}$/.test(part)) {
+        return (
+          <span
+            key={i}
+            className={`rounded px-0.5 font-semibold ${
+              isOwn ? 'bg-white/20 text-white' : 'bg-[#0084FF]/12 text-[#0084FF] dark:text-[#60A5FA]'
+            }`}
+          >
+            {part}
+          </span>
+        );
+      }
+      return <span key={i}>{part}</span>;
+    });
+  }
+
+  const mentionMatch = isGroup && !editingMessage ? draft.match(/(?:^|\s)@([A-Za-z0-9_]{0,20})$/) : null;
+  const mentionSuggestions = mentionMatch
+    ? members
+        .filter((m) => m.id !== userId && m.name.toLowerCase().includes(mentionMatch[1].toLowerCase()))
+        .slice(0, 5)
+    : [];
 
   const headerSubtitle =
     connState === 'reconnecting'
@@ -2322,6 +2852,39 @@ export function MessengerClient({
           );
         })()}
 
+        {/* Safety warning banner for new unknown direct senders */}
+        {!isGroup &&
+          !dismissedUnknownBanner &&
+          peerNumber &&
+          messages.length > 0 &&
+          !messages.some((m) => m.senderId === userId && m.kind !== 'system' && m.kind !== 'call') &&
+          !chatPrefs.nicknames[peerNumber] && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-200">
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="truncate">
+                  First time chatting with this number. Be careful with links or personal info.
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleBlock(peerNumber, false)}
+                  className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                >
+                  Block
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedUnknownBanner(true)}
+                  className="rounded-lg px-1.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-200/50 dark:text-amber-200"
+                >
+                  OK
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* Admin Broadcast Banner */}
         {activeBroadcast && (
           <div
@@ -2418,10 +2981,53 @@ export function MessengerClient({
                   );
                 }
 
+                if (msg.kind === 'call') {
+                  const isMissed = msg.callStatus === 'missed' || msg.callStatus === 'declined';
+                  const durText =
+                    msg.callDuration && msg.callDuration > 0
+                      ? ` · ${formatCallTimer(msg.callDuration)}`
+                      : '';
+                  const label =
+                    msg.callStatus === 'missed'
+                      ? `Missed ${msg.callKind || 'voice'} call`
+                      : msg.callStatus === 'declined'
+                      ? `Declined ${msg.callKind || 'voice'} call`
+                      : `${msg.callKind === 'video' ? 'Video' : 'Voice'} call${durText}`;
+                  return (
+                    <div key={msg.id} id={`msg-${msg.id}`} className="my-2.5 flex flex-col items-center">
+                      {showDateDivider && (
+                        <span className="mb-2 text-[11px] font-medium text-[#65676B] dark:text-[#8E95A0]">
+                          {formatDateDivider(msg.createdAt)}
+                        </span>
+                      )}
+                      <div className="inline-flex items-center gap-2 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-1.5 text-xs text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E2E8F0]">
+                        {isMissed ? (
+                          <PhoneMissed className="h-3.5 w-3.5 text-[#DC2626]" />
+                        ) : msg.callKind === 'video' ? (
+                          <Video className="h-3.5 w-3.5 text-[#0084FF]" />
+                        ) : msg.senderId === userId ? (
+                          <PhoneOutgoing className="h-3.5 w-3.5 text-[#0084FF]" />
+                        ) : (
+                          <PhoneIncoming className="h-3.5 w-3.5 text-[#16A34A]" />
+                        )}
+                        <span className={`font-medium ${isMissed ? 'text-[#DC2626] dark:text-[#F87171]' : ''}`}>
+                          {label}
+                        </span>
+                        <span className="text-[10.5px] tabular-nums text-[#65676B] dark:text-[#8E95A0]">
+                          {formatTime(msg.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }
+
                 const isOwn = msg.senderId === userId;
+                const isFailed = isOwn && failedTempIds.has(msg.id);
+                const isStarred = chatPrefs.starredMessages.some((s) => s.id === msg.id);
                 const sameAsPrev =
                   prev &&
                   prev.kind !== 'system' &&
+                  prev.kind !== 'call' &&
                   prev.senderId === msg.senderId &&
                   msg.createdAt - prev.createdAt <= 3 * 60_000;
                 const sameAsNext =
@@ -2498,6 +3104,36 @@ export function MessengerClient({
                     )}
 
                     <div
+                      onTouchStart={(e) => {
+                        if (msg.deleted) return;
+                        const t = e.touches[0];
+                        swipeTouchRef.current = { id: msg.id, x: t.clientX, y: t.clientY };
+                      }}
+                      onTouchEnd={(e) => {
+                        const start = swipeTouchRef.current;
+                        swipeTouchRef.current = null;
+                        if (!start || start.id !== msg.id) return;
+                        const t = e.changedTouches[0];
+                        const dx = t.clientX - start.x;
+                        const dy = Math.abs(t.clientY - start.y);
+                        if (dx > 52 && dy < 36) {
+                          setReplyTo({
+                            id: msg.id,
+                            senderName: msg.senderName,
+                            preview:
+                              msg.kind === 'image'
+                                ? 'Photo'
+                                : msg.kind === 'audio'
+                                ? 'Voice note'
+                                : msg.kind === 'video'
+                                ? 'Video'
+                                : msg.kind === 'file'
+                                ? msg.fileName || 'Document'
+                                : msg.text.slice(0, 60),
+                          });
+                          inputRef.current?.focus();
+                        }
+                      }}
                       className={`group safechat-msg-enter flex items-end gap-2 ${
                         isOwn ? 'justify-end' : 'justify-start'
                       }`}
@@ -2557,12 +3193,19 @@ export function MessengerClient({
                           </span>
                         )}
 
-                        {/* Reply quote preview */}
+                        {/* Reply quote preview (tap to jump) */}
                         {msg.replyTo && (
-                          <div className="mb-1 max-w-full rounded-xl bg-[#F0F2F5]/80 px-2.5 py-1 text-[11px] text-[#65676B] dark:bg-[#1C1F26] dark:text-[#A0A6AE]">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (msg.replyTo?.id) jumpToMessage(msg.replyTo.id);
+                            }}
+                            className="mb-1 max-w-full rounded-xl bg-[#F0F2F5]/80 px-2.5 py-1 text-left text-[11px] text-[#65676B] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1C1F26] dark:text-[#A0A6AE] dark:hover:bg-[#2A2E35]"
+                          >
                             <span className="font-semibold">{msg.replyTo.senderName}: </span>
                             <span className="truncate">{msg.replyTo.preview}</span>
-                          </div>
+                          </button>
                         )}
 
                         {/* Bubble content */}
@@ -2660,45 +3303,126 @@ export function MessengerClient({
                               {renderStatusIcon('onLight')}
                             </span>
                           </div>
+                        ) : msg.kind === 'image' && msg.viewOnce ? (
+                          <div className="flex flex-col items-start gap-1">
+                            {(() => {
+                              const alreadyOpened =
+                                (!isOwn && Boolean(msg.viewedBy?.includes(userId))) ||
+                                !msg.imageData;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={!isOwn && alreadyOpened}
+                                  onClick={() => {
+                                    if (msg.imageData) handleOpenViewOnce(msg);
+                                  }}
+                                  className={`flex min-w-[180px] items-center justify-between gap-3 border px-3.5 py-2.5 text-left text-xs font-semibold transition ${bubbleRadius} ${
+                                    isOwn
+                                      ? 'border-[#0084FF]/30 bg-[#0084FF] text-white'
+                                      : alreadyOpened
+                                      ? 'border-[#E2E6EC] bg-[#F1F5F9] text-[#64748B] dark:border-[#242C3A] dark:bg-[#191D26] dark:text-[#94A3B8]'
+                                      : 'border-[#0084FF]/35 bg-[#EFF6FF] text-[#005CC5] hover:bg-[#DBEAFE] dark:border-[#0084FF]/40 dark:bg-[#132238] dark:text-[#93C5FD]'
+                                  }`}
+                                >
+                                  <span className="inline-flex items-center gap-2">
+                                    {alreadyOpened && !isOwn ? (
+                                      <EyeOff className="h-4 w-4 shrink-0" />
+                                    ) : (
+                                      <Eye className="h-4 w-4 shrink-0" />
+                                    )}
+                                    <span>
+                                      {isOwn
+                                        ? msg.viewedBy?.length
+                                          ? 'View once · Opened'
+                                          : 'View once photo'
+                                        : alreadyOpened
+                                        ? 'Opened'
+                                        : 'View once photo'}
+                                    </span>
+                                  </span>
+                                  <span className="text-[10.5px] opacity-80 tabular-nums">
+                                    {formattedMsgTime}
+                                  </span>
+                                </button>
+                              );
+                            })()}
+                          </div>
                         ) : msg.kind === 'image' && msg.imageData ? (
                           <div className="flex flex-col items-start gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                shouldBlurContent
-                                  ? onRequestUpgrade('pro', 'Upgrade to view photos clearly.')
-                                  : setLightboxImage(msg.imageData ?? null)
-                              }
-                              className={`relative overflow-hidden border border-[#E4E6EB] dark:border-[#2A2E35] ${bubbleRadius}`}
-                              title={
-                                shouldBlurContent
-                                  ? 'Upgrade to view media'
-                                  : isOwn
-                                  ? `${formattedMsgTime} · ${statusLabel}`
-                                  : formattedMsgTime
-                              }
-                            >
-                              <img
-                                src={msg.imageData}
-                                alt={msg.text || `Photo from ${msg.senderName}`}
-                                referrerPolicy="no-referrer"
-                                className={`max-h-64 w-auto max-w-[260px] object-cover transition-all ${
-                                  shouldBlurContent ? 'scale-105 blur-[14px] opacity-90 select-none' : ''
-                                }`}
-                              />
-                              {shouldBlurContent && (
-                                <span className="absolute inset-0 flex items-center justify-center bg-black/25 p-3">
-                                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#0F172A] shadow-sm">
-                                    <Lock className="h-3 w-3 text-[#0084FF]" />
-                                    <span>Upgrade to view</span>
+                            {msg.extraImages && msg.extraImages.length > 0 ? (
+                              <div className={`grid max-w-[260px] grid-cols-2 gap-1 overflow-hidden border border-[#E4E6EB] bg-black/5 p-0.5 dark:border-[#2A2E35] ${bubbleRadius}`}>
+                                {[msg.imageData, ...msg.extraImages].slice(0, 6).map((url, idx) => (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() =>
+                                      shouldBlurContent
+                                        ? onRequestUpgrade('pro', 'Upgrade to view photos clearly.')
+                                        : setLightboxImage(url)
+                                    }
+                                    className="relative overflow-hidden rounded-lg"
+                                  >
+                                    <img
+                                      src={url}
+                                      alt={msg.text || `Photo ${idx + 1} from ${msg.senderName}`}
+                                      referrerPolicy="no-referrer"
+                                      className={`h-28 w-full object-cover ${
+                                        shouldBlurContent ? 'scale-105 blur-[12px] opacity-90 select-none' : ''
+                                      }`}
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  shouldBlurContent
+                                    ? onRequestUpgrade('pro', 'Upgrade to view photos clearly.')
+                                    : setLightboxImage(msg.imageData ?? null)
+                                }
+                                className={`relative overflow-hidden border border-[#E4E6EB] dark:border-[#2A2E35] ${bubbleRadius}`}
+                                title={
+                                  shouldBlurContent
+                                    ? 'Upgrade to view media'
+                                    : isOwn
+                                    ? `${formattedMsgTime} · ${statusLabel}`
+                                    : formattedMsgTime
+                                }
+                              >
+                                <img
+                                  src={msg.imageData}
+                                  alt={msg.text || `Photo from ${msg.senderName}`}
+                                  referrerPolicy="no-referrer"
+                                  className={`max-h-64 w-auto max-w-[260px] object-cover transition-all ${
+                                    shouldBlurContent ? 'scale-105 blur-[14px] opacity-90 select-none' : ''
+                                  }`}
+                                />
+                                {shouldBlurContent && (
+                                  <span className="absolute inset-0 flex items-center justify-center bg-black/25 p-3">
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#0F172A] shadow-sm">
+                                      <Lock className="h-3 w-3 text-[#0084FF]" />
+                                      <span>Upgrade to view</span>
+                                    </span>
                                   </span>
+                                )}
+                                <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10.5px] leading-none text-white tabular-nums backdrop-blur-[2px]">
+                                  <span>{formattedMsgTime}</span>
+                                  {renderStatusIcon('onMedia')}
                                 </span>
-                              )}
-                              <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10.5px] leading-none text-white tabular-nums backdrop-blur-[2px]">
-                                <span>{formattedMsgTime}</span>
-                                {renderStatusIcon('onMedia')}
-                              </span>
-                            </button>
+                              </button>
+                            )}
+                            {msg.text && !shouldBlurContent && (
+                              <p
+                                className={`max-w-[260px] whitespace-pre-wrap break-words px-2.5 py-1.5 text-xs ${
+                                  isOwn
+                                    ? 'rounded-xl bg-[#0084FF] text-white'
+                                    : 'rounded-xl bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                                }`}
+                              >
+                                {renderTextWithLinks(msg.text, isOwn)}
+                              </p>
+                            )}
                             {shouldBlurContent && (
                               <button
                                 type="button"
@@ -2730,7 +3454,7 @@ export function MessengerClient({
                             }
                           >
                             <span>
-                              {msg.text}
+                              {renderTextWithLinks(msg.text, isOwn)}
                               {msg.editedAt ? (
                                 <span className="ml-1.5 text-[10px] opacity-70">(edited)</span>
                               ) : msg.moderated ? (
@@ -2742,10 +3466,26 @@ export function MessengerClient({
                                 isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#8E95A0]'
                               }`}
                             >
+                              {isStarred && <Star className="h-2.5 w-2.5 fill-current text-[#FBBF24]" />}
                               <span>{formattedMsgTime}</span>
-                              {renderStatusIcon('onBlue')}
+                              {isFailed ? (
+                                <span className="font-semibold text-[#FEE2E2]">Failed</span>
+                              ) : (
+                                renderStatusIcon('onBlue')
+                              )}
                             </span>
                           </div>
+                        )}
+
+                        {isFailed && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryMessage(msg.id)}
+                            className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[#FEE2E2] px-2 py-0.5 text-[11px] font-semibold text-[#DC2626] hover:bg-[#FECACA] dark:bg-[#2B171A] dark:text-[#F87171]"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Retry</span>
+                          </button>
                         )}
 
                         {/* Quick reaction popover */}
@@ -2783,6 +3523,7 @@ export function MessengerClient({
                                       ? msg.fileName || 'Document'
                                       : msg.text.slice(0, 60),
                                 });
+                                setEditingMessage(null);
                                 setActiveReactionMsgId(null);
                               }}
                               className="flex h-7 w-7 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#2A2E35]"
@@ -2790,6 +3531,69 @@ export function MessengerClient({
                             >
                               <Reply className="h-3.5 w-3.5" />
                             </button>
+                            {msg.kind === 'text' && msg.text && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(msg.text).catch(() => {});
+                                  setActiveReactionMsgId(null);
+                                  setNotice({ text: 'Message copied.', tone: 'success' });
+                                }}
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#2A2E35]"
+                                aria-label="Copy message"
+                                title="Copy"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                toggleStarredMessage({
+                                  id: msg.id,
+                                  roomId,
+                                  peerName: rawDisplayPeerName,
+                                  peerNumber: peerNumber || '',
+                                  senderName: msg.senderName,
+                                  preview:
+                                    msg.kind === 'image'
+                                      ? 'Photo'
+                                      : msg.kind === 'audio'
+                                      ? 'Voice note'
+                                      : msg.kind === 'video'
+                                      ? 'Video'
+                                      : msg.kind === 'file'
+                                      ? msg.fileName || 'Document'
+                                      : msg.text.slice(0, 120),
+                                  createdAt: msg.createdAt,
+                                });
+                                setActiveReactionMsgId(null);
+                              }}
+                              className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-[#F0F2F5] dark:hover:bg-[#2A2E35] ${
+                                isStarred ? 'text-[#F59E0B]' : 'text-[#65676B] dark:text-[#A0A6AE]'
+                              }`}
+                              aria-label={isStarred ? 'Unstar message' : 'Star message'}
+                              title={isStarred ? 'Unstar' : 'Star'}
+                            >
+                              <Star className={`h-3.5 w-3.5 ${isStarred ? 'fill-current' : ''}`} />
+                            </button>
+                            {isOwn && msg.kind === 'text' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingMessage({ id: msg.id, text: msg.text });
+                                  setReplyTo(null);
+                                  setDraft(msg.text);
+                                  setActiveReactionMsgId(null);
+                                  inputRef.current?.focus();
+                                }}
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#2A2E35]"
+                                aria-label="Edit message"
+                                title="Edit"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handlePinMessage(msg.id)}
@@ -2799,6 +3603,20 @@ export function MessengerClient({
                             >
                               <Pin className="h-3.5 w-3.5" />
                             </button>
+                            {isGroup && isOwn && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReadInfoMessage(msg);
+                                  setActiveReactionMsgId(null);
+                                }}
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#2A2E35]"
+                                aria-label="Seen by info"
+                                title="Seen by"
+                              >
+                                <Info className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             {isOwn && (
                               <button
                                 type="button"
@@ -2910,11 +3728,11 @@ export function MessengerClient({
         </div>
 
         {/* Transient status / rate-limit / moderation notice */}
-        {(notice || cooldownSecs > 0 || roomState?.locked || isRestricted || isMuted) && (
+        {(notice || cooldownSecs > 0 || roomState?.locked || isRestricted || isMuted || isAnnouncementBlocked) && (
           <div className="shrink-0 border-t border-[#E4E6EB] bg-[#F8F9FB] px-3.5 py-2 text-xs dark:border-[#2A2E35] dark:bg-[#14171D]">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                {roomState?.locked || isRestricted ? (
+                {roomState?.locked || isRestricted || isAnnouncementBlocked ? (
                   <Lock className="h-3.5 w-3.5 shrink-0 text-[#DC2626]" />
                 ) : (
                   <ShieldAlert
@@ -2932,6 +3750,8 @@ export function MessengerClient({
                     ? notice.text
                     : roomState?.locked
                     ? 'Messaging is paused for this chat.'
+                    : isAnnouncementBlocked
+                    ? 'Only group admins can send messages here.'
                     : isRestricted
                     ? 'You cannot send messages right now.'
                     : isMuted
@@ -2953,8 +3773,51 @@ export function MessengerClient({
           </div>
         )}
 
+        {/* Group @mention autocomplete picker */}
+        {mentionSuggestions.length > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+            {mentionSuggestions.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  const safeTag = m.name.replace(/\s+/g, '_');
+                  const next = draft.replace(/@([A-Za-z0-9_]{0,20})$/, `@${safeTag} `);
+                  handleDraftChange(next);
+                  inputRef.current?.focus();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-xs font-medium text-[#0F172A] ring-1 ring-[#E2E6EC] hover:bg-[#EFF6FF] hover:text-[#0084FF] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
+              >
+                <Avatar name={m.name} color={m.avatarColor} imageUrl={m.avatarUrl} size="sm" />
+                <span>@{m.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Edit message bar */}
+        {editingMessage && (
+          <div className="flex shrink-0 items-center justify-between border-t border-[#E4E6EB] bg-[#EFF6FF] px-2.5 py-1.5 text-xs sm:px-4 sm:py-2 dark:border-[#2A2E35] dark:bg-[#152033]">
+            <div className="min-w-0">
+              <p className="font-semibold text-[#0084FF]">Editing message</p>
+              <p className="truncate text-[#475569] dark:text-[#CBD5E1]">{editingMessage.text}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingMessage(null);
+                setDraft('');
+              }}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-black/5 dark:hover:bg-white/10"
+              aria-label="Cancel edit"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* Reply preview bar */}
-        {replyTo && (
+        {replyTo && !editingMessage && (
           <div className="flex shrink-0 items-center justify-between border-t border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 text-xs sm:px-4 sm:py-2 dark:border-[#2A2E35] dark:bg-[#14171D]">
             <div className="min-w-0">
               <p className="font-semibold text-[#1C1E21] dark:text-white">Replying to {replyTo.senderName}</p>
@@ -3038,6 +3901,7 @@ export function MessengerClient({
             ref={fileInputRef}
             type="file"
             accept="image/*"
+            multiple
             onChange={handleFileSelect}
             className="hidden"
           />
@@ -3505,6 +4369,19 @@ export function MessengerClient({
                     {camOff ? <VideoOff className="h-4.5 w-4.5 sm:h-5 sm:w-5" /> : <Video className="h-4.5 w-4.5 sm:h-5 sm:w-5" />}
                   </button>
                 )}
+                {callKind === 'video' && callPhase === 'active' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleScreenShare()}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
+                      screenSharing ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                    aria-label={screenSharing ? 'Stop sharing screen' : 'Share screen'}
+                    title={screenSharing ? 'Stop sharing' : 'Share screen'}
+                  >
+                    <MonitorUp className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
+                  </button>
+                )}
                 {hasLiveCallSettings && callKind === 'video' && usingUploadedVideo && mediaPerms.uploadedVideo && (
                   <button
                     type="button"
@@ -3601,6 +4478,42 @@ export function MessengerClient({
             <div className="mt-4 space-y-4">
               {isGroupAdmin ? (
                 <form onSubmit={handleSaveGroupDetails} className="space-y-2.5">
+                  <div className="flex items-center gap-3">
+                    <Avatar
+                      name={displayPeerName}
+                      color={displayPeerColor}
+                      imageUrl={roomState?.avatarUrl}
+                      size="lg"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={groupAvatarInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleGroupAvatarSelect}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={groupBusy}
+                        onClick={() => groupAvatarInputRef.current?.click()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5 text-[#0084FF]" />
+                        <span>Change photo</span>
+                      </button>
+                      {roomState?.avatarUrl && (
+                        <button
+                          type="button"
+                          disabled={groupBusy}
+                          onClick={handleRemoveGroupAvatar}
+                          className="rounded-lg px-2 py-1 text-xs font-semibold text-[#DC2626] hover:bg-[#FEE2E2] dark:hover:bg-[#2B171A]"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <label className="block">
                     <span className="mb-1 block text-xs font-semibold text-[#475569] dark:text-[#94A3B8]">
                       Group name
@@ -3610,7 +4523,7 @@ export function MessengerClient({
                       maxLength={60}
                       value={editGroupTitle}
                       onChange={(e) => setEditGroupTitle(e.target.value)}
-                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                     />
                   </label>
                   <label className="block">
@@ -3623,7 +4536,7 @@ export function MessengerClient({
                       value={editGroupDesc}
                       onChange={(e) => setEditGroupDesc(e.target.value)}
                       placeholder="Optional group description"
-                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-xs dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                     />
                   </label>
                   <button
@@ -3635,17 +4548,78 @@ export function MessengerClient({
                   </button>
                 </form>
               ) : (
-                <div>
-                  <p className="font-display text-base font-bold text-[#0F172A] dark:text-white">
-                    {displayPeerName}
-                  </p>
-                  {roomState?.description && (
-                    <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                      {roomState.description}
+                <div className="flex items-center gap-3">
+                  <Avatar name={displayPeerName} color={displayPeerColor} imageUrl={roomState?.avatarUrl} size="lg" />
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-base font-bold text-[#0F172A] dark:text-white">
+                      {displayPeerName}
                     </p>
-                  )}
+                    {roomState?.description && (
+                      <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                        {roomState.description}
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
+
+              {/* Group Settings: Announcements & Disappearing Timer */}
+              <div className="space-y-2.5 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#1E2430] dark:bg-[#0B0E14]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                      Announcement mode
+                    </p>
+                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      Only admins can send messages
+                    </p>
+                  </div>
+                  {isGroupAdmin ? (
+                    <button
+                      type="button"
+                      disabled={groupBusy}
+                      onClick={handleToggleAnnouncementOnly}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        roomState?.announcementOnly
+                          ? 'bg-[#0084FF] text-white'
+                          : 'bg-[#E2E8F0] text-[#475569] dark:bg-[#1E2430] dark:text-[#CBD5E1]'
+                      }`}
+                    >
+                      {roomState?.announcementOnly ? 'On' : 'Off'}
+                    </button>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-[#64748B]">
+                      {roomState?.announcementOnly ? 'On' : 'Off'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-[#E2E6EC] pt-2.5 dark:border-[#1E2430]">
+                  <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                    Disappearing messages
+                  </span>
+                  {isGroupAdmin ? (
+                    <select
+                      aria-label="Disappearing messages timer"
+                      disabled={timerBusy}
+                      value={roomState?.defaultMessageTimer || 'off'}
+                      onChange={(e) => void handleSetRoomTimer(e.target.value as DisappearingTimer)}
+                      className="rounded-lg border border-[#D8DEE8] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    >
+                      <option value="off">Off</option>
+                      <option value="1h">1 hour</option>
+                      <option value="24h">24 hours</option>
+                      <option value="7d">7 days</option>
+                      <option value="90d">90 days</option>
+                    </select>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-[#64748B]">
+                      {roomState?.defaultMessageTimer && roomState.defaultMessageTimer !== 'off'
+                        ? roomState.defaultMessageTimer
+                        : 'Off'}
+                    </span>
+                  )}
+                </div>
+              </div>
 
               {/* Invite Link Section */}
               <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#1E2430] dark:bg-[#0B0E14]">
@@ -3675,6 +4649,16 @@ export function MessengerClient({
                     {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
                   </button>
+                  {groupInviteUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupQrOpen(true)}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white dark:hover:bg-[#1E2430]"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>QR</span>
+                    </button>
+                  )}
                   {isGroupAdmin && (
                     <>
                       <button
@@ -3738,21 +4722,41 @@ export function MessengerClient({
                           </p>
                           <p className="truncate text-[10.5px] text-[#64748B] dark:text-[#94A3B8]">
                             {m.online ? 'Online' : 'Offline'}
-                            {m.isGroupAdmin ? ' · Admin' : ''}
+                            {m.id === roomState?.creatorId
+                              ? ' · Creator'
+                              : m.isGroupAdmin
+                              ? ' · Admin'
+                              : ''}
                           </p>
                         </div>
                       </button>
                       {isGroupAdmin && m.id !== userId && m.id !== roomState?.creatorId && (
-                        <button
-                          type="button"
-                          disabled={groupBusy}
-                          onClick={() => handleRemoveGroupMember(m.id)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-[#DC2626] hover:bg-[#FEE2E2] dark:hover:bg-[#2B171A]"
-                          title={`Remove ${m.name}`}
-                          aria-label={`Remove ${m.name}`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={groupBusy}
+                            onClick={() => void handleSetMemberAdmin(m.id, !m.isGroupAdmin)}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                              m.isGroupAdmin
+                                ? 'bg-[#0084FF]/15 text-[#0084FF] hover:bg-[#0084FF]/25'
+                                : 'text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]'
+                            }`}
+                            title={m.isGroupAdmin ? `Remove admin from ${m.name}` : `Make ${m.name} admin`}
+                            aria-label={m.isGroupAdmin ? `Remove admin from ${m.name}` : `Make ${m.name} admin`}
+                          >
+                            <Crown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={groupBusy}
+                            onClick={() => handleRemoveGroupMember(m.id)}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#DC2626] hover:bg-[#FEE2E2] dark:hover:bg-[#2B171A]"
+                            title={`Remove ${m.name}`}
+                            aria-label={`Remove ${m.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       )}
                     </li>
                   ))}
@@ -3889,6 +4893,100 @@ export function MessengerClient({
                 </div>
               )}
 
+              <div className="rounded-xl border border-[#E2E6EC] bg-white px-3.5 py-3 dark:border-[#242C3A] dark:bg-[#111620]">
+                <p className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                  Custom nickname (only you see this)
+                </p>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const key = contactProfile.safeNumber || roomId;
+                    setContactNickname(key, nicknameDraft);
+                    setNotice({ text: nicknameDraft.trim() ? 'Nickname saved.' : 'Nickname cleared.', tone: 'success' });
+                  }}
+                  className="mt-2 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={nicknameDraft}
+                    onChange={(e) => setNicknameDraft(e.target.value)}
+                    placeholder={contactProfile.name}
+                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-xs dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[36px] shrink-0 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                  >
+                    Save
+                  </button>
+                </form>
+              </div>
+
+              {!isGroup && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E6EC] bg-white px-3.5 py-2.5 dark:border-[#242C3A] dark:bg-[#111620]">
+                  <div>
+                    <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                      Disappearing messages
+                    </p>
+                    <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      Auto delete new messages after
+                    </p>
+                  </div>
+                  <select
+                    aria-label="Disappearing messages timer"
+                    disabled={timerBusy}
+                    value={roomState?.defaultMessageTimer || 'off'}
+                    onChange={(e) => void handleSetRoomTimer(e.target.value as DisappearingTimer)}
+                    className="rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                  >
+                    <option value="off">Off</option>
+                    <option value="1h">1 hour</option>
+                    <option value="24h">24 hours</option>
+                    <option value="7d">7 days</option>
+                    <option value="90d">90 days</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-[#E2E6EC] bg-white px-3.5 py-2.5 dark:border-[#242C3A] dark:bg-[#111620]">
+                {confirmClearHistory ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#DC2626]">Clear all messages here?</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearHistory(false)}
+                        className="rounded-lg px-2 py-1 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRoomClearedAt(roomId, Date.now());
+                          setConfirmClearHistory(false);
+                          setContactProfile(null);
+                          setNotice({ text: 'Chat history cleared on this device.', tone: 'info' });
+                        }}
+                        className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#B91C1C]"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(true)}
+                    className="flex w-full items-center justify-center gap-1.5 py-1 text-xs font-semibold text-[#DC2626] hover:opacity-80"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clear chat history</span>
+                  </button>
+                )}
+              </div>
+
               {contactProfile.safeNumber && (() => {
                 const blockedIds = profile?.blockedUserIds ?? [];
                 const isBlocked = Boolean(primaryPeer?.id && blockedIds.includes(primaryPeer.id));
@@ -3963,6 +5061,214 @@ export function MessengerClient({
           onJumpToMessage={jumpToMessage}
         />
       )}
+
+      {pendingPhoto && (
+        <div
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Send photo with caption"
+          onClick={() => setPendingPhoto(null)}
+        >
+          <form
+            onSubmit={handleSendPendingPhoto}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm overflow-hidden rounded-2xl border border-[#E2E6EC] bg-white shadow-2xl dark:border-[#242C3A] dark:bg-[#111620]"
+          >
+            <div className="flex items-center justify-between border-b border-[#E2E6EC] px-4 py-3 dark:border-[#1E2430]">
+              <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                {pendingPhoto.dataUrls.length > 1
+                  ? `Send ${pendingPhoto.dataUrls.length} photos`
+                  : 'Send photo'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPendingPhoto(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+                aria-label="Cancel photo"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex flex-col items-center justify-center gap-2 bg-black/95 p-3">
+              {pendingPhoto.dataUrls.length === 1 ? (
+                <img
+                  src={pendingPhoto.dataUrls[0]}
+                  alt="Preview"
+                  className="max-h-60 w-auto max-w-full rounded-lg object-contain"
+                />
+              ) : (
+                <div className="grid max-h-60 w-full grid-cols-3 gap-1.5 overflow-y-auto">
+                  {pendingPhoto.dataUrls.map((url, idx) => (
+                    <div key={idx} className="relative overflow-hidden rounded-lg">
+                      <img src={url} alt={`Photo ${idx + 1}`} className="h-24 w-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingPhoto((prev) => {
+                            if (!prev) return null;
+                            const next = prev.dataUrls.filter((_, i) => i !== idx);
+                            return next.length === 0 ? null : { ...prev, dataUrls: next };
+                          })
+                        }
+                        className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white"
+                        aria-label="Remove photo"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-between border-b border-[#E2E6EC] px-3 py-2 text-xs dark:border-[#1E2430]">
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingPhoto((prev) => (prev ? { ...prev, viewOnce: !prev.viewOnce } : prev))
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
+                  pendingPhoto.viewOnce
+                    ? 'bg-[#0084FF] text-white'
+                    : 'bg-[#F1F5F9] text-[#475569] dark:bg-[#1E2430] dark:text-[#CBD5E1]'
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span>{pendingPhoto.viewOnce ? 'View once ON' : 'View once'}</span>
+              </button>
+              <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                {pendingPhoto.viewOnce ? 'Disappears after opening' : 'Up to 6 photos'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 p-3">
+              <input
+                type="text"
+                maxLength={240}
+                autoFocus
+                value={pendingPhoto.caption}
+                onChange={(e) =>
+                  setPendingPhoto((prev) => (prev ? { ...prev, caption: e.target.value } : prev))
+                }
+                placeholder="Add a caption (optional)"
+                className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              />
+              <button
+                type="submit"
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white hover:bg-[#0073E0]"
+              >
+                <SendHorizontal className="h-4 w-4" />
+                <span>Send</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {viewOnceViewer && (
+        <div
+          className="fixed inset-0 z-[85] flex flex-col items-center justify-center bg-black/95 p-4 text-white"
+          onClick={() => setViewOnceViewer(null)}
+        >
+          <div className="mb-3 flex w-full max-w-md items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white/85">
+              <EyeOff className="h-4 w-4" />
+              View once from {viewOnceViewer.senderName}
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewOnceViewer(null)}
+              className="rounded-full bg-white/10 p-2 hover:bg-white/20"
+              aria-label="Close view once photo"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div
+            className="flex max-h-[75vh] w-full max-w-md flex-col gap-2 overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {viewOnceViewer.images.map((src, i) => (
+              <img key={i} src={src} alt="View once" className="w-full rounded-xl object-contain" />
+            ))}
+            {viewOnceViewer.caption && (
+              <p className="mt-1 text-center text-sm text-white/90">{viewOnceViewer.caption}</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {readInfoMessage && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setReadInfoMessage(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-white p-4 shadow-2xl dark:bg-[#161C28]"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">Seen by</h3>
+              <button
+                type="button"
+                onClick={() => setReadInfoMessage(null)}
+                className="rounded-full p-1 text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {(() => {
+              const targetIdx = messages.findIndex((m) => m.id === readInfoMessage.id);
+              const others = members.filter((m) => m.id !== userId);
+              const seen = others.filter((m) => {
+                if (!m.lastSeenMsgId) return false;
+                const seenIdx = messages.findIndex((x) => x.id === m.lastSeenMsgId);
+                return seenIdx >= targetIdx && targetIdx !== -1;
+              });
+              const unseen = others.filter((m) => !seen.some((s) => s.id === m.id));
+              return (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <p className="mb-1 font-semibold text-[#16A34A]">Read ({seen.length})</p>
+                    {seen.length === 0 ? (
+                      <p className="text-[#64748B]">No one yet.</p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {seen.map((m) => (
+                          <li key={m.id} className="flex items-center gap-2 text-[#0F172A] dark:text-white">
+                            <Avatar name={m.name} color={m.avatarColor} imageUrl={m.avatarUrl} size="xs" />
+                            <span className="truncate font-medium">{m.name}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  {unseen.length > 0 && (
+                    <div>
+                      <p className="mb-1 font-semibold text-[#64748B]">Waiting ({unseen.length})</p>
+                      <ul className="space-y-1.5">
+                        {unseen.map((m) => (
+                          <li key={m.id} className="flex items-center gap-2 text-[#475569] dark:text-[#94A3B8]">
+                            <Avatar name={m.name} color={m.avatarColor} imageUrl={m.avatarUrl} size="xs" />
+                            <span className="truncate">{m.name}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      <QrCodeModal
+        open={groupQrOpen}
+        title={rawDisplayPeerName || 'Group invite QR'}
+        subtitle="Scan to join this group on SafeChat"
+        value={groupInviteUrl}
+        onClose={() => setGroupQrOpen(false)}
+      />
 
       {/* Full-size Profile Photo Viewer */}
       {photoViewer && (

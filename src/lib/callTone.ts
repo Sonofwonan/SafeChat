@@ -2,6 +2,8 @@
 // Produces classic North American dual-tone (440 Hz + 480 Hz) ringback for callers
 // and a crisp telephone double-ring cadence for incoming calls.
 
+import { isSoundsMuted } from './chatPrefs';
+
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -151,15 +153,17 @@ function startLoopingPattern(
  * Classic outgoing ringback tone for the caller (440 Hz + 480 Hz, 2s on / 4s off).
  */
 export function startRingbackTone(): () => void {
+  if (isSoundsMuted()) return () => {};
   return startLoopingPattern((ctx, activeNodes) => {
     activeNodes.push(...playDualToneBurst(ctx, 440, 480, 0, 2.0, 0.08));
   }, 6000);
 }
 
 /**
- * Classic telephone incoming ringtone for the callee (440 Hz + 480 Hz double-ring).
+ * Classic telephone incoming ringtone for the callee (440 Hz + 480 Hz double ring).
  */
 export function startIncomingRingtone(): () => void {
+  if (isSoundsMuted()) return () => {};
   return startLoopingPattern((ctx, activeNodes) => {
     // Classic bright double ring (0.45s on, 0.2s gap, 0.45s on, then ~2.4s silence)
     activeNodes.push(...playDualToneBurst(ctx, 440, 480, 0, 0.45, 0.12));

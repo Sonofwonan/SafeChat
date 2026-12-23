@@ -13,7 +13,9 @@ import type {
   ChatMessage,
   ConversationItem,
   ConversationKind,
+  DisappearingTimer,
   GiftCardBrand,
+  GlobalSearchResult,
   GlobalSettings,
   GroupInvitePreview,
   PaymentMethodConfig,
@@ -25,7 +27,11 @@ import type {
   RoomPublicState,
   SpamReportEntry,
   SpamReportStatus,
+  StatusUpdate,
+  StatusViewer,
   SubscriptionPlan,
+  SyncedChatPrefs,
+  SyncedStarredMessage,
   ThemeId,
   UpgradeRequest,
   UserPrivacySettings,
@@ -419,6 +425,9 @@ export class SafeChatStore {
     string,
     { recoveryKeySalt?: string; recoveryKeyHash?: string; blockedUsers: BlockedContactEntry[] }
   >();
+  private userChatPrefs = new Map<string, SyncedChatPrefs>();
+  private roomPolicies = new Map<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }>();
+  public statusUpdates: StatusUpdate[] = [];
   public spamReports: SpamReportEntry[] = [];
   public persistenceReady = false;
 
@@ -640,6 +649,89 @@ export class SafeChatStore {
           status: (r.status === 'resolved' || r.status === 'dismissed' ? r.status : 'open') as SpamReportStatus,
         }))
         .slice(0, 200);
+    }
+
+    this.userChatPrefs.clear();
+    const rawChatPrefs = data.settingsMap.userChatPrefs;
+    if (rawChatPrefs && typeof rawChatPrefs === 'object') {
+      for (const [uid, val] of Object.entries(rawChatPrefs as Record<string, unknown>)) {
+        if (!val || typeof val !== 'object') continue;
+        const obj = val as Record<string, unknown>;
+        const starred: SyncedStarredMessage[] = Array.isArray(obj.starredMessages)
+          ? (obj.starredMessages as Array<Record<string, unknown>>)
+              .filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && typeof m.roomId === 'string')
+              .slice(0, 120)
+              .map((m) => ({
+                id: String(m.id).slice(0, 100),
+                roomId: String(m.roomId).slice(0, 80),
+                peerName: sanitizeText(m.peerName, 60),
+                peerNumber: String(m.peerNumber ?? '').slice(0, 20),
+                senderName: sanitizeText(m.senderName, 40),
+                preview: sanitizeText(m.preview, 200),
+                createdAt: Number(m.createdAt) || Date.now(),
+              }))
+          : [];
+        const nicknames: Record<string, string> = {};
+        if (obj.nicknames && typeof obj.nicknames === 'object') {
+          for (const [k, v] of Object.entries(obj.nicknames as Record<string, unknown>).slice(0, 200)) {
+            if (typeof v === 'string' && v.trim()) {
+              nicknames[k.slice(0, 80)] = sanitizeText(v, 40);
+            }
+          }
+        }
+        this.userChatPrefs.set(uid, {
+          pinnedRooms: Array.isArray(obj.pinnedRooms) ? obj.pinnedRooms.filter((x): x is string => typeof x === 'string').slice(0, 100) : [],
+          mutedRooms: Array.isArray(obj.mutedRooms) ? obj.mutedRooms.filter((x): x is string => typeof x === 'string').slice(0, 200) : [],
+          archivedRooms: Array.isArray(obj.archivedRooms) ? obj.archivedRooms.filter((x): x is string => typeof x === 'string').slice(0, 200) : [],
+          nicknames,
+          starredMessages: starred,
+          updatedAt: Number(obj.updatedAt) || Date.now(),
+        });
+      }
+    }
+
+    this.roomPolicies.clear();
+    const rawPolicies = data.settingsMap.roomPolicies;
+    if (rawPolicies && typeof rawPolicies === 'object') {
+      for (const [rid, val] of Object.entries(rawPolicies as Record<string, unknown>)) {
+        if (!val || typeof val !== 'object') continue;
+        const obj = val as Record<string, unknown>;
+        const timer = obj.disappearingTimer;
+        const validTimer: DisappearingTimer | undefined =
+          timer === 'off' || timer === '1h' || timer === '24h' || timer === '7d' || timer === '90d'
+            ? timer
+            : undefined;
+        this.roomPolicies.set(rid, {
+          announcementOnly: typeof obj.announcementOnly === 'boolean' ? obj.announcementOnly : undefined,
+          disappearingTimer: validTimer,
+        });
+      }
+    }
+
+    this.statusUpdates = [];
+    const rawStatuses = data.settingsMap.statusUpdates;
+    if (Array.isArray(rawStatuses)) {
+      const nowMs = Date.now();
+      for (const item of rawStatuses) {
+        if (!item || typeof item !== 'object') continue;
+        const s = item as Partial<StatusUpdate>;
+        if (!s.id || !s.userId || typeof s.expiresAt !== 'number' || s.expiresAt <= nowMs) continue;
+        if (s.kind !== 'text' && s.kind !== 'image') continue;
+        this.statusUpdates.push({
+          id: String(s.id),
+          userId: String(s.userId),
+          userName: String(s.userName || 'SafeChat user'),
+          userAvatarColor: String(s.userAvatarColor || '#0084FF'),
+          userAvatarUrl: typeof s.userAvatarUrl === 'string' ? s.userAvatarUrl : '',
+          kind: s.kind,
+          text: String(s.text || ''),
+          imageData: typeof s.imageData === 'string' ? s.imageData : undefined,
+          bgColor: typeof s.bgColor === 'string' ? s.bgColor : '#0F172A',
+          createdAt: Number(s.createdAt) || nowMs,
+          expiresAt: s.expiresAt,
+          viewers: Array.isArray(s.viewers) ? s.viewers.slice(0, 200) : [],
+        });
+      }
     }
 
     this.persistenceReady = true;
@@ -940,6 +1032,375 @@ export class SafeChatStore {
     this.persistSpamReports();
     this.addAudit('moderation', 'info', 'Admin', `Marked report ${report.id} as ${status}.`, report.roomId);
     return { ok: true, report };
+  }
+
+  public clearResolvedSpamReports(): number {
+    const before = this.spamReports.length;
+    this.spamReports = this.spamReports.filter((r) => r.status === 'open');
+    const removed = before - this.spamReports.length;
+    if (removed > 0) {
+      this.persistSpamReports();
+      this.addAudit('moderation', 'info', 'Admin', `Cleared ${removed} resolved safety report(s).`);
+    }
+    return removed;
+  }
+
+  private persistUserChatPrefs(): void {
+    const obj: Record<string, SyncedChatPrefs> = {};
+    for (const [uid, prefs] of this.userChatPrefs.entries()) {
+      obj[uid] = prefs;
+    }
+    persistence.saveSetting('userChatPrefs', obj);
+  }
+
+  public getUserChatPrefs(userId: string): SyncedChatPrefs {
+    return (
+      this.userChatPrefs.get(userId) ?? {
+        pinnedRooms: [],
+        mutedRooms: [],
+        archivedRooms: [],
+        nicknames: {},
+        starredMessages: [],
+        updatedAt: 0,
+      }
+    );
+  }
+
+  public saveUserChatPrefs(userId: string, raw: Record<string, unknown>): SyncedChatPrefs {
+    const nicknames: Record<string, string> = {};
+    if (raw.nicknames && typeof raw.nicknames === 'object') {
+      for (const [k, v] of Object.entries(raw.nicknames as Record<string, unknown>).slice(0, 200)) {
+        if (typeof v === 'string' && v.trim()) {
+          nicknames[k.slice(0, 80)] = sanitizeText(v, 40);
+        }
+      }
+    }
+    const starredMessages: SyncedStarredMessage[] = Array.isArray(raw.starredMessages)
+      ? (raw.starredMessages as Array<Record<string, unknown>>)
+          .filter((m) => m && typeof m === 'object' && typeof m.id === 'string' && typeof m.roomId === 'string')
+          .slice(0, 120)
+          .map((m) => ({
+            id: String(m.id).slice(0, 100),
+            roomId: String(m.roomId).slice(0, 80),
+            peerName: sanitizeText(m.peerName, 60),
+            peerNumber: String(m.peerNumber ?? '').slice(0, 20),
+            senderName: sanitizeText(m.senderName, 40),
+            preview: sanitizeText(m.preview, 200),
+            createdAt: Number(m.createdAt) || Date.now(),
+          }))
+      : [];
+    const saved: SyncedChatPrefs = {
+      pinnedRooms: Array.isArray(raw.pinnedRooms)
+        ? raw.pinnedRooms.filter((x): x is string => typeof x === 'string').slice(0, 100)
+        : [],
+      mutedRooms: Array.isArray(raw.mutedRooms)
+        ? raw.mutedRooms.filter((x): x is string => typeof x === 'string').slice(0, 200)
+        : [],
+      archivedRooms: Array.isArray(raw.archivedRooms)
+        ? raw.archivedRooms.filter((x): x is string => typeof x === 'string').slice(0, 200)
+        : [],
+      nicknames,
+      starredMessages,
+      updatedAt: Date.now(),
+    };
+    this.userChatPrefs.set(userId, saved);
+    this.persistUserChatPrefs();
+    return saved;
+  }
+
+  public searchMessagesForUser(userId: string, rawQuery: string, limit = 30): GlobalSearchResult[] {
+    const q = rawQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const convs = this.conversationsByUserId.get(userId);
+    if (!convs || convs.size === 0) return [];
+    const now = Date.now();
+    const results: GlobalSearchResult[] = [];
+    for (const conv of convs.values()) {
+      const room = this.rooms.get(conv.roomId);
+      if (!room) continue;
+      for (let i = room.messages.length - 1; i >= 0; i--) {
+        const m = room.messages[i];
+        if (m.deleted || (m.expiresAt && m.expiresAt <= now)) continue;
+        if (m.kind === 'system' || m.kind === 'call') continue;
+        if (m.viewOnce && m.senderId !== userId && !m.text) continue;
+        const haystack = `${m.text || ''} ${m.fileName || ''} ${m.senderName || ''}`.toLowerCase();
+        if (!haystack.includes(q)) continue;
+        results.push({
+          roomId: conv.roomId,
+          roomTitle: room.kind === 'group' ? room.title || conv.peerName || 'Group' : conv.peerName || 'Chat',
+          roomKind: room.kind,
+          peerName: conv.peerName,
+          peerNumber: conv.peerNumber,
+          peerAvatarColor: conv.peerColor,
+          peerAvatarUrl: conv.peerAvatarUrl,
+          messageId: m.id,
+          senderName: m.senderName,
+          text: m.text || (m.fileName ? m.fileName : m.kind),
+          kind: m.kind,
+          createdAt: m.createdAt,
+        });
+        if (results.length >= limit) break;
+      }
+      if (results.length >= limit) break;
+    }
+    results.sort((a, b) => b.createdAt - a.createdAt);
+    return results.slice(0, limit);
+  }
+
+  private pruneExpiredStatuses(): boolean {
+    const now = Date.now();
+    const before = this.statusUpdates.length;
+    this.statusUpdates = this.statusUpdates.filter((s) => s.expiresAt > now);
+    return this.statusUpdates.length !== before;
+  }
+
+  private persistStatusUpdates(): void {
+    this.pruneExpiredStatuses();
+    persistence.saveSetting('statusUpdates', this.statusUpdates.slice(0, 120));
+  }
+
+  public createStatusUpdate(
+    userId: string,
+    payload: { kind: 'text' | 'image'; text: string; imageData?: string; bgColor?: string }
+  ): { ok: true; status: StatusUpdate } | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    const cleanText = String(payload.text || '').trim().slice(0, 200);
+    if (payload.kind === 'text' && !cleanText) {
+      return { ok: false, error: 'Enter a status message first.' };
+    }
+    let cleanImage: string | undefined;
+    if (payload.kind === 'image') {
+      if (
+        typeof payload.imageData !== 'string' ||
+        !payload.imageData.startsWith('data:image/') ||
+        payload.imageData.length > 900_000
+      ) {
+        return { ok: false, error: 'Choose a smaller image under 650 KB.' };
+      }
+      cleanImage = payload.imageData;
+    }
+    const allowedColors = ['#0F172A', '#0084FF', '#059669', '#7C3AED', '#DB2777', '#D97706', '#DC2626'];
+    const bgColor =
+      typeof payload.bgColor === 'string' && allowedColors.includes(payload.bgColor)
+        ? payload.bgColor
+        : '#0084FF';
+    const now = Date.now();
+    const entry: StatusUpdate = {
+      id: `st_${crypto.randomBytes(8).toString('hex')}`,
+      userId: account.userId,
+      userName: account.username,
+      userAvatarColor: account.avatarColor,
+      userAvatarUrl: account.avatarUrl || '',
+      kind: payload.kind,
+      text: cleanText,
+      imageData: cleanImage,
+      bgColor,
+      createdAt: now,
+      expiresAt: now + 24 * 60 * 60 * 1000,
+      viewers: [],
+    };
+    this.statusUpdates.unshift(entry);
+    if (this.statusUpdates.length > 120) {
+      this.statusUpdates = this.statusUpdates.slice(0, 120);
+    }
+    this.persistStatusUpdates();
+    return { ok: true, status: { ...entry, viewerCount: 0, viewers: [], viewedByMe: false } };
+  }
+
+  public listStatusUpdatesForUser(viewerUserId: string): StatusUpdate[] {
+    if (this.pruneExpiredStatuses()) {
+      this.persistStatusUpdates();
+    }
+    const out: StatusUpdate[] = [];
+    for (const s of this.statusUpdates) {
+      const isSelf = s.userId === viewerUserId;
+      if (!isSelf) {
+        if (this.isBlockedBy(s.userId, viewerUserId) || this.isBlockedBy(viewerUserId, s.userId)) {
+          continue;
+        }
+        const privacy = this.getUserPrivacySettings(s.userId);
+        const isContact = this.areUsersContacts(viewerUserId, s.userId);
+        if (!canViewByAudience(privacy.status, isContact)) continue;
+      }
+      const authorAcc = this.accountsByUserId.get(s.userId);
+      const viewersList = Array.isArray(s.viewers) ? s.viewers : [];
+      const hideAvatar =
+        !isSelf &&
+        !canViewByAudience(
+          this.getUserPrivacySettings(s.userId).profilePhoto,
+          this.areUsersContacts(viewerUserId, s.userId)
+        );
+      out.push({
+        id: s.id,
+        userId: s.userId,
+        userName: authorAcc?.username ?? s.userName,
+        userAvatarColor: authorAcc?.avatarColor ?? s.userAvatarColor,
+        userAvatarUrl: hideAvatar ? '' : authorAcc?.avatarUrl ?? s.userAvatarUrl ?? '',
+        kind: s.kind,
+        text: s.text,
+        imageData: s.imageData,
+        bgColor: s.bgColor,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+        viewedByMe: isSelf ? false : viewersList.some((v) => v.userId === viewerUserId),
+        viewerCount: isSelf ? viewersList.length : undefined,
+        viewers: isSelf ? viewersList : undefined,
+      });
+    }
+    return out;
+  }
+
+  public markStatusViewed(viewerUserId: string, statusId: string): boolean {
+    const entry = this.statusUpdates.find((s) => s.id === statusId);
+    if (!entry || entry.expiresAt <= Date.now()) return false;
+    if (entry.userId === viewerUserId) return true;
+    const acc = this.accountsByUserId.get(viewerUserId);
+    if (!acc) return false;
+    const viewers = Array.isArray(entry.viewers) ? entry.viewers : [];
+    if (viewers.some((v) => v.userId === viewerUserId)) return true;
+    const viewer: StatusViewer = {
+      userId: acc.userId,
+      name: acc.username,
+      avatarColor: acc.avatarColor,
+      avatarUrl: acc.avatarUrl || '',
+      viewedAt: Date.now(),
+    };
+    entry.viewers = [viewer, ...viewers].slice(0, 200);
+    this.persistStatusUpdates();
+    return true;
+  }
+
+  public deleteStatusUpdate(userId: string, statusId: string): boolean {
+    const idx = this.statusUpdates.findIndex((s) => s.id === statusId && s.userId === userId);
+    if (idx === -1) return false;
+    this.statusUpdates.splice(idx, 1);
+    this.persistStatusUpdates();
+    return true;
+  }
+
+  public markMessageViewOnceOpened(
+    room: InternalRoom,
+    messageId: string,
+    viewerId: string
+  ): { ok: boolean; viewedBy: string[]; cleared: boolean; message?: ChatMessage } {
+    const msg = room.messages.find((m) => m.id === messageId);
+    if (!msg || !msg.viewOnce || msg.deleted) {
+      return { ok: false, viewedBy: [], cleared: false };
+    }
+    if (msg.senderId === viewerId) {
+      return { ok: true, viewedBy: msg.viewedBy ?? [], cleared: false, message: msg };
+    }
+    const existing = Array.isArray(msg.viewedBy) ? msg.viewedBy : [];
+    const nextViewed = existing.includes(viewerId) ? existing : [...existing, viewerId];
+    msg.viewedBy = nextViewed;
+
+    let cleared = false;
+    if (room.kind === 'direct') {
+      cleared = true;
+    } else {
+      const otherMembers = Array.from(room.memberIds).filter((id) => id !== msg.senderId);
+      if (otherMembers.length > 0 && otherMembers.every((id) => nextViewed.includes(id))) {
+        cleared = true;
+      }
+    }
+    if (cleared) {
+      msg.imageData = undefined;
+      msg.extraImages = undefined;
+    }
+    persistence.saveMessage(msg);
+    return { ok: true, viewedBy: nextViewed, cleared, message: msg };
+  }
+
+  private persistRoomPolicies(): void {
+    const obj: Record<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }> = {};
+    for (const [rid, p] of this.roomPolicies.entries()) {
+      obj[rid] = p;
+    }
+    persistence.saveSetting('roomPolicies', obj);
+  }
+
+  public getRoomPolicy(roomId: string): { announcementOnly: boolean; disappearingTimer?: DisappearingTimer } {
+    const p = this.roomPolicies.get(roomId);
+    return {
+      announcementOnly: Boolean(p?.announcementOnly),
+      disappearingTimer: p?.disappearingTimer,
+    };
+  }
+
+  public setGroupAnnouncementOnly(group: InternalRoom, enabled: boolean, actor: string): ChatMessage {
+    const curr = this.roomPolicies.get(group.id) ?? {};
+    this.roomPolicies.set(group.id, { ...curr, announcementOnly: enabled });
+    this.persistRoomPolicies();
+    const msg = this.makeSystemMessage(
+      group.id,
+      enabled
+        ? `${actor} turned on admin only announcements.`
+        : `${actor} allowed all members to send messages.`
+    );
+    this.addMessageToRoom(group, msg);
+    this.syncGroupConversations(group, msg);
+    this.addAudit('group', 'info', actor, `${enabled ? 'Enabled' : 'Disabled'} announcement mode in "${group.title}".`, group.id);
+    return msg;
+  }
+
+  public setRoomDisappearingTimer(
+    room: InternalRoom,
+    timer: DisappearingTimer,
+    actor: string
+  ): ChatMessage {
+    const curr = this.roomPolicies.get(room.id) ?? {};
+    this.roomPolicies.set(room.id, { ...curr, disappearingTimer: timer });
+    this.persistRoomPolicies();
+    const labelMap: Record<DisappearingTimer, string> = {
+      off: 'off',
+      '1h': '1 hour',
+      '24h': '24 hours',
+      '7d': '7 days',
+      '90d': '90 days',
+    };
+    const msg = this.makeSystemMessage(
+      room.id,
+      timer === 'off'
+        ? `${actor} turned off disappearing messages.`
+        : `${actor} set disappearing messages to ${labelMap[timer]}.`
+    );
+    this.addMessageToRoom(room, msg);
+    if (room.kind === 'group') {
+      this.syncGroupConversations(room, msg);
+    }
+    this.addAudit('conversation', 'info', actor, `Set disappearing timer to ${timer}.`, room.id);
+    return msg;
+  }
+
+  public setGroupMemberAdmin(
+    group: InternalRoom,
+    targetUserId: string,
+    makeAdmin: boolean,
+    actor: string
+  ): { ok: true; message: ChatMessage } | { ok: false; error: string } {
+    if (group.kind !== 'group') return { ok: false, error: 'Not a group conversation.' };
+    if (!group.memberIds.has(targetUserId)) return { ok: false, error: 'User is not a member of this group.' };
+    if (targetUserId === group.creatorId && !makeAdmin) {
+      return { ok: false, error: 'The group creator must remain an admin.' };
+    }
+    const acc = this.accountsByUserId.get(targetUserId);
+    const targetName = acc?.username ?? group.members.get(targetUserId)?.name ?? 'Member';
+    if (makeAdmin) {
+      group.adminIds.add(targetUserId);
+    } else {
+      group.adminIds.delete(targetUserId);
+    }
+    group.lastActivityAt = Date.now();
+    this.persistRoom(group);
+    const msg = this.makeSystemMessage(
+      group.id,
+      makeAdmin ? `${targetName} is now a group admin.` : `${targetName} is no longer a group admin.`
+    );
+    this.addMessageToRoom(group, msg);
+    this.syncGroupConversations(group, msg);
+    this.addAudit('group', 'info', actor, `${makeAdmin ? 'Promoted' : 'Demoted'} ${targetName} in "${group.title}".`, group.id);
+    return { ok: true, message: msg };
   }
 
   public getSessionExpiry(token: string | null | undefined): number | null {
@@ -2000,7 +2461,7 @@ export class SafeChatStore {
 
   public updateGroupDetails(
     group: InternalRoom,
-    patch: { title?: unknown; description?: unknown },
+    patch: { title?: unknown; description?: unknown; avatarUrl?: unknown },
     actor: string
   ): { ok: true } | { ok: false; error: string } {
     if (patch.title !== undefined) {
@@ -2011,6 +2472,19 @@ export class SafeChatStore {
     if (patch.description !== undefined) {
       group.description = sanitizeText(patch.description, 200);
     }
+    if (patch.avatarUrl !== undefined) {
+      if (patch.avatarUrl === '' || patch.avatarUrl === null) {
+        group.avatarUrl = '';
+      } else if (
+        typeof patch.avatarUrl === 'string' &&
+        patch.avatarUrl.startsWith('data:image/') &&
+        patch.avatarUrl.length <= 450_000
+      ) {
+        group.avatarUrl = patch.avatarUrl;
+      } else {
+        return { ok: false, error: 'Please choose a smaller image file for the group avatar.' };
+      }
+    }
     group.lastActivityAt = Date.now();
     this.persistRoom(group);
     this.syncGroupConversations(group);
@@ -2018,7 +2492,13 @@ export class SafeChatStore {
     return { ok: true };
   }
 
-  public getDirectRoomTimer(roomId: string): 'off' | '24h' | '7d' | '90d' {
+  public getEffectiveRoomTimer(roomId: string): DisappearingTimer {
+    const policy = this.roomPolicies.get(roomId);
+    if (policy?.disappearingTimer) return policy.disappearingTimer;
+    return this.getDirectRoomTimer(roomId);
+  }
+
+  public getDirectRoomTimer(roomId: string): DisappearingTimer {
     const nums = getDirectNumbersFromId(roomId);
     if (!nums) return 'off';
     const [numA, numB] = nums;
@@ -2115,7 +2595,19 @@ export class SafeChatStore {
 
     const visibleMessages = room.messages
       .filter((msg) => !msg.expiresAt || msg.expiresAt > now)
-      .slice(-MAX_ROOM_MESSAGES);
+      .slice(-MAX_ROOM_MESSAGES)
+      .map((msg) => {
+        if (
+          msg.viewOnce &&
+          viewerUserId &&
+          msg.senderId !== viewerUserId &&
+          Array.isArray(msg.viewedBy) &&
+          msg.viewedBy.includes(viewerUserId)
+        ) {
+          return { ...msg, imageData: undefined, extraImages: undefined };
+        }
+        return msg;
+      });
     const typingUserIds = Array.from(room.typingUserIds).filter((uid) => {
       if (viewerUserId && uid === viewerUserId) return true;
       return this.getUserPrivacySettings(uid).typingIndicators;
@@ -2147,7 +2639,8 @@ export class SafeChatStore {
       messages: visibleMessages,
       typingUserIds,
       pinnedMessageId: pinnedMsg?.id ?? null,
-      defaultMessageTimer: room.kind === 'direct' ? this.getDirectRoomTimer(room.id) : 'off',
+      defaultMessageTimer: this.getEffectiveRoomTimer(room.id),
+      announcementOnly: room.kind === 'group' ? this.getRoomPolicy(room.id).announcementOnly : false,
       broadcast: activeBroadcast,
       createdAt: room.createdAt,
     };
@@ -2827,6 +3320,8 @@ export class SafeChatStore {
         memberIds: room.kind === 'group' ? Array.from(room.memberIds) : undefined,
         theme: room.theme,
         locked: room.locked,
+        announcementOnly: room.kind === 'group' ? this.getRoomPolicy(room.id).announcementOnly : false,
+        defaultMessageTimer: this.getEffectiveRoomTimer(room.id),
         planId: room.planId,
         onlineCount,
         totalMembers,

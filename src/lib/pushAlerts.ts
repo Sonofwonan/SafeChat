@@ -261,3 +261,40 @@ export function startCallTitleFlash(callerName: string, callKind: 'voice' | 'vid
     document.title = originalTitle;
   };
 }
+
+export function showNewMessageNotification(params: {
+  roomId: string;
+  title: string;
+  body: string;
+  onOpen?: () => void;
+}): void {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  const tag = `safechat-msg-${params.roomId}`;
+  try {
+    const n = new Notification(params.title, {
+      body: params.body,
+      icon: '/safechat-logo.jpg',
+      badge: '/safechat-logo.jpg',
+      tag,
+    });
+    n.onclick = () => {
+      window.focus();
+      params.onOpen?.();
+      n.close();
+    };
+  } catch {
+    if ('serviceWorker' in navigator) {
+      registerCallServiceWorker()
+        .then((reg) =>
+          reg?.showNotification(params.title, {
+            body: params.body,
+            icon: '/safechat-logo.jpg',
+            badge: '/safechat-logo.jpg',
+            tag,
+          })
+        )
+        .catch(() => {});
+    }
+  }
+}

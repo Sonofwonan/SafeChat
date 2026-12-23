@@ -3,6 +3,36 @@ import { Delete, Lock, ShieldCheck } from 'lucide-react';
 
 const PASSCODE_STORAGE_KEY = 'safechat_passcode_hash_v1';
 const PASSCODE_LAST_HIDDEN_KEY = 'safechat_last_hidden_at_v1';
+const PASSCODE_TIMEOUT_KEY = 'safechat_passcode_timeout_ms_v1';
+
+export const PASSCODE_TIMEOUT_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Immediately' },
+  { value: 60_000, label: 'After 1 minute' },
+  { value: 300_000, label: 'After 5 minutes' },
+  { value: 900_000, label: 'After 15 minutes' },
+  { value: 1_800_000, label: 'After 30 minutes' },
+  { value: -1, label: 'On reload only' },
+];
+
+export function getAppPasscodeTimeoutMs(): number {
+  try {
+    const raw = localStorage.getItem(PASSCODE_TIMEOUT_KEY);
+    if (raw === null) return 60_000;
+    const n = Number(raw);
+    if (PASSCODE_TIMEOUT_OPTIONS.some((o) => o.value === n)) return n;
+    return 60_000;
+  } catch {
+    return 60_000;
+  }
+}
+
+export function setAppPasscodeTimeoutMs(ms: number): void {
+  try {
+    localStorage.setItem(PASSCODE_TIMEOUT_KEY, String(ms));
+  } catch {
+    // ignore
+  }
+}
 
 async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(`safechat-pin-v1:${input}`);
@@ -58,14 +88,16 @@ export function recordAppHidden(): void {
   }
 }
 
-export function shouldAutoLockAfterBackground(thresholdMs = 60_000): boolean {
+export function shouldAutoLockAfterBackground(thresholdMs?: number): boolean {
   if (!hasAppPasscode()) return false;
+  const effective = thresholdMs ?? getAppPasscodeTimeoutMs();
+  if (effective < 0) return false;
   try {
     const raw = localStorage.getItem(PASSCODE_LAST_HIDDEN_KEY);
     if (!raw) return false;
     const ts = Number(raw);
     if (!Number.isFinite(ts)) return false;
-    return Date.now() - ts >= thresholdMs;
+    return Date.now() - ts >= effective;
   } catch {
     return false;
   }

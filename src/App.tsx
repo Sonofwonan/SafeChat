@@ -10,7 +10,12 @@ import { AccountModal } from './components/AccountModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
 import { disableBackgroundCallAlerts } from './lib/pushAlerts';
-import PasscodeLock, { hasAppPasscode, recordAppHidden, shouldAutoLockAfterBackground } from './components/PasscodeLock';
+import PasscodeLock, {
+  getAppPasscodeTimeoutMs,
+  hasAppPasscode,
+  recordAppHidden,
+  shouldAutoLockAfterBackground,
+} from './components/PasscodeLock';
 
 const FALLBACK_CONFIG: PublicAppConfig = {
   plans: [
@@ -297,12 +302,30 @@ export default function App() {
     const onVisChange = () => {
       if (document.visibilityState === 'hidden') {
         recordAppHidden();
-      } else if (document.visibilityState === 'visible' && shouldAutoLockAfterBackground(60_000)) {
+      } else if (document.visibilityState === 'visible' && shouldAutoLockAfterBackground()) {
         setAppLocked(true);
       }
     };
+    const bump = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const idleTimer = window.setInterval(() => {
+      if (!hasAppPasscode()) return;
+      const timeoutMs = getAppPasscodeTimeoutMs();
+      if (timeoutMs < 60_000) return;
+      if (Date.now() - lastActivityRef.current >= timeoutMs) {
+        setAppLocked(true);
+      }
+    }, 15_000);
     document.addEventListener('visibilitychange', onVisChange);
-    return () => document.removeEventListener('visibilitychange', onVisChange);
+    window.addEventListener('pointerdown', bump, { passive: true });
+    window.addEventListener('keydown', bump, { passive: true });
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('pointerdown', bump);
+      window.removeEventListener('keydown', bump);
+      window.clearInterval(idleTimer);
+    };
   }, []);
 
   const [activePeer, setActivePeer] = useState<{

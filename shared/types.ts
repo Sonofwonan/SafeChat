@@ -77,7 +77,7 @@ export interface PlanTermPrices {
 
 export type PrivacyAudience = 'everyone' | 'contacts' | 'nobody';
 export type GroupInviteAudience = 'everyone' | 'contacts';
-export type DisappearingTimer = 'off' | '24h' | '7d' | '90d';
+export type DisappearingTimer = 'off' | '1h' | '24h' | '7d' | '90d';
 
 export interface UserPrivacySettings {
   lastSeenAndOnline: PrivacyAudience;
@@ -122,7 +122,7 @@ function isGroupInviteAudience(v: unknown): v is GroupInviteAudience {
 }
 
 function isDisappearingTimer(v: unknown): v is DisappearingTimer {
-  return v === 'off' || v === '24h' || v === '7d' || v === '90d';
+  return v === 'off' || v === '1h' || v === '24h' || v === '7d' || v === '90d';
 }
 
 export function normalizePrivacySettings(raw: unknown): UserPrivacySettings {
@@ -171,10 +171,30 @@ export function canViewByAudience(audience: PrivacyAudience, viewerIsContact: bo
 }
 
 export function getDisappearingTimerMs(timer: DisappearingTimer): number {
+  if (timer === '1h') return 60 * 60 * 1000;
   if (timer === '24h') return 24 * 60 * 60 * 1000;
   if (timer === '7d') return 7 * 24 * 60 * 60 * 1000;
   if (timer === '90d') return 90 * 24 * 60 * 60 * 1000;
   return 0;
+}
+
+export interface SyncedStarredMessage {
+  id: string;
+  roomId: string;
+  peerName: string;
+  peerNumber: string;
+  senderName: string;
+  preview: string;
+  createdAt: number;
+}
+
+export interface SyncedChatPrefs {
+  pinnedRooms: string[];
+  mutedRooms: string[];
+  archivedRooms: string[];
+  nicknames: Record<string, string>;
+  starredMessages: SyncedStarredMessage[];
+  updatedAt: number;
 }
 
 export interface UserProfile {
@@ -663,7 +683,7 @@ export interface BroadcastBanner {
   createdAt: number;
 }
 
-export type MessageKind = 'text' | 'image' | 'audio' | 'video' | 'file' | 'like' | 'system';
+export type MessageKind = 'text' | 'image' | 'audio' | 'video' | 'file' | 'like' | 'system' | 'call';
 
 export interface ReplyRef {
   id: string;
@@ -681,6 +701,9 @@ export interface ChatMessage {
   kind: MessageKind;
   text: string;
   imageData?: string;
+  extraImages?: string[];
+  viewOnce?: boolean;
+  viewedBy?: string[];
   audioData?: string;
   audioDuration?: number;
   videoData?: string;
@@ -698,6 +721,9 @@ export interface ChatMessage {
   deletedAt?: number;
   pinnedAt?: number;
   pinnedBy?: string;
+  callKind?: 'voice' | 'video';
+  callStatus?: 'missed' | 'declined' | 'ended';
+  callDuration?: number;
   moderated?: boolean;
 }
 
@@ -743,6 +769,7 @@ export interface RoomPublicState {
   typingUserIds: string[];
   pinnedMessageId?: string | null;
   defaultMessageTimer?: DisappearingTimer;
+  announcementOnly?: boolean;
   broadcast: BroadcastBanner | null;
   createdAt: number;
 }
@@ -891,6 +918,8 @@ export interface AdminRoomSummary {
   memberIds?: string[];
   theme: ThemeId;
   locked: boolean;
+  announcementOnly?: boolean;
+  defaultMessageTimer?: DisappearingTimer;
   planId: PlanId;
   onlineCount: number;
   totalMembers: number;
@@ -967,4 +996,44 @@ export interface PublicAppConfig {
     maxGroupMembers: number;
   };
   broadcast: BroadcastBanner | null;
+}
+
+export interface StatusViewer {
+  userId: string;
+  name: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  viewedAt: number;
+}
+
+export interface StatusUpdate {
+  id: string;
+  userId: string;
+  userName: string;
+  userAvatarColor: string;
+  userAvatarUrl?: string;
+  kind: 'text' | 'image';
+  text: string;
+  imageData?: string;
+  bgColor?: string;
+  createdAt: number;
+  expiresAt: number;
+  viewedByMe?: boolean;
+  viewerCount?: number;
+  viewers?: StatusViewer[];
+}
+
+export interface GlobalSearchResult {
+  roomId: string;
+  roomTitle: string;
+  roomKind: ConversationKind;
+  peerName?: string;
+  peerNumber?: string;
+  peerAvatarColor?: string;
+  peerAvatarUrl?: string;
+  messageId: string;
+  senderName: string;
+  text: string;
+  kind: MessageKind;
+  createdAt: number;
 }

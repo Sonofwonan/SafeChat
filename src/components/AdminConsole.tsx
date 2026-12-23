@@ -165,6 +165,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   // Audit & System state
   const [auditSearch, setAuditSearch] = useState('');
   const [auditCat, setAuditCat] = useState<string>('all');
+  const [reportFilter, setReportFilter] = useState<'all' | 'open' | 'resolved'>('open');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [proofPreview, setProofPreview] = useState<{ src: string; label: string } | null>(null);
 
@@ -1470,6 +1471,10 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                             <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
                               {r.onlineCount} online · {r.messageCount} msgs ·{' '}
                               {r.planId === 'business' ? 'PLUS' : r.planId === 'pro' ? 'STANDARD' : 'FREE'}
+                              {r.announcementOnly ? ' · Announcements' : ''}
+                              {r.defaultMessageTimer && r.defaultMessageTimer !== 'off'
+                                ? ` · ${r.defaultMessageTimer}`
+                                : ''}
                             </p>
                           </div>
                           <span
@@ -3005,65 +3010,149 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                         Safety reports ({(snapshot.spamReports ?? []).filter((r) => r.status === 'open').length} open)
                       </h2>
                       <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                        Reports submitted by users from contact profiles.
+                        Review user reports and take quick safety actions.
                       </p>
                     </div>
-                  </div>
-                  {(snapshot.spamReports ?? []).length === 0 ? (
-                    <p className="mt-3 text-xs text-[#65676B] dark:text-[#A0A6AE]">No safety reports yet.</p>
-                  ) : (
-                    <div className="mt-3 space-y-2">
-                      {(snapshot.spamReports ?? []).slice(0, 40).map((rpt) => (
-                        <div
-                          key={rpt.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2.5 text-xs dark:border-[#2A2E35] dark:bg-[#191C23]"
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(['open', 'all', 'resolved'] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setReportFilter(f)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors ${
+                            reportFilter === f
+                              ? 'bg-[#0084FF]/15 text-[#0084FF]'
+                              : 'text-[#65676B] hover:bg-slate-100 dark:text-[#A0A6AE] dark:hover:bg-[#1E2430]'
+                          }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-semibold text-[#1C1E21] dark:text-white">
-                              {rpt.reportedName} ({rpt.reportedSafeNumber || 'unknown'}) ·{' '}
-                              <span className={rpt.status === 'open' ? 'text-amber-600' : rpt.status === 'resolved' ? 'text-emerald-600' : 'text-[#65676B]'}>
-                                {rpt.status}
-                              </span>
-                            </p>
-                            <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                              {rpt.reason} · reported by {rpt.reporterName} on {new Date(rpt.createdAt).toLocaleString()}
-                            </p>
-                            {rpt.note && (
-                              <p className="mt-0.5 text-[11px] text-[#1C1E21] dark:text-slate-300">{rpt.note}</p>
+                          {f}
+                        </button>
+                      ))}
+                      {(snapshot.spamReports ?? []).some((r) => r.status !== 'open') && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await adminFetch('/api/admin/reports/clear-resolved', { method: 'POST' });
+                            showToast('Cleared resolved reports.');
+                          }}
+                          className="rounded-lg border border-[#E4E6EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#65676B] hover:bg-slate-100 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-slate-200"
+                        >
+                          Clear resolved
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {(() => {
+                    const filteredReports = (snapshot.spamReports ?? []).filter((r) =>
+                      reportFilter === 'all' ? true : reportFilter === 'open' ? r.status === 'open' : r.status !== 'open'
+                    );
+                    if (filteredReports.length === 0) {
+                      return (
+                        <p className="mt-3 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                          {reportFilter === 'open' ? 'No open safety reports.' : 'No reports match this filter.'}
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="mt-3 space-y-2">
+                        {filteredReports.slice(0, 40).map((rpt) => (
+                          <div
+                            key={rpt.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2.5 text-xs dark:border-[#2A2E35] dark:bg-[#191C23]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-[#1C1E21] dark:text-white">
+                                {rpt.reportedName} ({rpt.reportedSafeNumber || 'unknown'}) ·{' '}
+                                <span
+                                  className={
+                                    rpt.status === 'open'
+                                      ? 'text-amber-600'
+                                      : rpt.status === 'resolved'
+                                      ? 'text-emerald-600'
+                                      : 'text-[#65676B]'
+                                  }
+                                >
+                                  {rpt.status}
+                                </span>
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                                {rpt.reason} · reported by {rpt.reporterName} on {new Date(rpt.createdAt).toLocaleString()}
+                              </p>
+                              {rpt.note && (
+                                <p className="mt-0.5 text-[11px] text-[#1C1E21] dark:text-slate-300">{rpt.note}</p>
+                              )}
+                            </div>
+                            {rpt.status === 'open' && (
+                              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                {rpt.reportedUserId && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await adminFetch(`/api/admin/users/${encodeURIComponent(rpt.reportedUserId)}/mute`, {
+                                          method: 'POST',
+                                          body: JSON.stringify({ minutes: 60 }),
+                                        });
+                                        await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
+                                          method: 'POST',
+                                          body: JSON.stringify({ status: 'resolved' }),
+                                        });
+                                        showToast(`Muted ${rpt.reportedName} for 1 hour.`);
+                                      }}
+                                      className="rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                                    >
+                                      Mute 1h
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await adminFetch(`/api/admin/users/${encodeURIComponent(rpt.reportedUserId)}/ban`, {
+                                          method: 'POST',
+                                          body: JSON.stringify({ reason: rpt.reason || 'Safety report' }),
+                                        });
+                                        await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
+                                          method: 'POST',
+                                          body: JSON.stringify({ status: 'resolved' }),
+                                        });
+                                        showToast(`Banned ${rpt.reportedName}.`);
+                                      }}
+                                      className="rounded-lg bg-rose-600/15 px-2.5 py-1 text-[11px] font-semibold text-[#DC2626] hover:bg-rose-600/25 dark:text-rose-400"
+                                    >
+                                      Ban
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
+                                      method: 'POST',
+                                      body: JSON.stringify({ status: 'resolved' }),
+                                    });
+                                  }}
+                                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                                >
+                                  Resolve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
+                                      method: 'POST',
+                                      body: JSON.stringify({ status: 'dismissed' }),
+                                    });
+                                  }}
+                                  className="rounded-lg border border-[#E4E6EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#65676B] hover:bg-slate-100 dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-slate-200"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
                             )}
                           </div>
-                          {rpt.status === 'open' && (
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({ status: 'resolved' }),
-                                  });
-                                }}
-                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
-                              >
-                                Resolve
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({ status: 'dismissed' }),
-                                  });
-                                }}
-                                className="rounded-lg border border-[#E4E6EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#65676B] hover:bg-slate-100 dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-slate-200"
-                              >
-                                Dismiss
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Admin System Security Controls */}

@@ -12,6 +12,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type {
   BillingDurationMonths,
   ChatMessage,
+  DisappearingTimer,
   GeoLocationInfo,
   GeoRegionGroup,
   PaymentMethodType,
@@ -468,6 +469,50 @@ function notifyRoomParticipantsInbox(roomId: string): void {
   if (uidA) targets.push(uidA);
   if (uidB) targets.push(uidB);
   pushConversationsToUsers(targets);
+}
+
+function notifyRoomMessageInbox(message: ChatMessage): void {
+  const room = store.rooms.get(message.roomId);
+  if (!room) return;
+  let targets: string[] = [];
+  if (room.kind === 'group') {
+    targets = Array.from(room.memberIds).filter((uid) => uid !== message.senderId);
+  } else {
+    const pair = getDirectNumbersFromId(message.roomId);
+    if (pair) {
+      const uidA = store.userIdBySafeNumber.get(pair[0]);
+      const uidB = store.userIdBySafeNumber.get(pair[1]);
+      if (uidA && uidA !== message.senderId) targets.push(uidA);
+      if (uidB && uidB !== message.senderId) targets.push(uidB);
+    }
+  }
+  const preview = message.viewOnce
+    ? 'Sent a view once photo'
+    : message.kind === 'image'
+    ? message.text || (message.extraImages?.length ? `Sent ${message.extraImages.length + 1} photos` : 'Sent a photo')
+    : message.kind === 'audio'
+    ? 'Sent a voice note'
+    : message.kind === 'video'
+    ? 'Sent a video'
+    : message.kind === 'file'
+    ? message.fileName ? `Sent a file: ${message.fileName}` : 'Sent a file'
+    : message.text || 'New message';
+  for (const uid of targets) {
+    const sockets = inboxSockets.get(uid);
+    if (!sockets || sockets.size === 0) continue;
+    const payload = {
+      type: 'inbox:message',
+      roomId: message.roomId,
+      roomTitle: room.kind === 'group' ? room.title || 'Group' : message.senderName,
+      senderId: message.senderId,
+      senderName: message.senderName,
+      preview: preview.slice(0, 120),
+      createdAt: message.createdAt,
+    };
+    for (const sock of sockets) {
+      safeSend(sock, payload);
+    }
+  }
 }
 
 function notifyRoomTypingInbox(
@@ -1565,7 +1610,11 @@ app.patch('/api/groups/:id', requireUser, (req: Request, res: Response) => {
   }
   const result = store.updateGroupDetails(
     group,
-    { title: req.body?.title ?? req.body?.name, description: req.body?.description },
+    {
+      title: req.body?.title ?? req.body?.name,
+      description: req.body?.description,
+      avatarUrl: req.body?.avatarUrl,
+    },
     user.username
   );
   if (!result.ok) {
@@ -1575,6 +1624,146 @@ app.patch('/api/groups/:id', requireUser, (req: Request, res: Response) => {
   pushRoomState(group.id);
   pushConversationsToUsers(group.memberIds);
   res.json({ group: store.getRoomPublicState(group.id) });
+});
+
+app.post('/api/groups/:id/members/role', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string };
+  const groupId = normalizeConversationId(req.params.id);
+  const group = store.rooms.get(groupId);
+  if (!group || group.kind !== 'group') {
+    res.status(404).json({ error: 'Group not found.' });
+    return;
+  }
+  if (!isGroupAdminOrCreator(group, user.userId)) {
+    res.status(403).json({ error: 'Only group admins can change member roles.' });
+    return;
+  }
+  const targetUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+  const makeAdmin = Boolean(req.body?.isAdmin);
+  if (!targetUserId) {
+    res.status(400).json({ error: 'Target member ID is required.' });
+    return;
+  }
+  const result = store.setGroupMemberAdmin(group, targetUserId, makeAdmin, user.username);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  broadcastToRoom(group.id, { type: 'message:new', message: result.message });
+  pushRoomState(group.id);
+  pushConversationsToUsers(group.memberIds);
+  res.json({ ok: true, group: store.getRoomPublicState(group.id) });
+});
+
+app.post('/api/groups/:id/announcement', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string };
+  const groupId = normalizeConversationId(req.params.id);
+  const group = store.rooms.get(groupId);
+  if (!group || group.kind !== 'group') {
+    res.status(404).json({ error: 'Group not found.' });
+    return;
+  }
+  if (!isGroupAdminOrCreator(group, user.userId)) {
+    res.status(403).json({ error: 'Only group admins can change announcement mode.' });
+    return;
+  }
+  const msg = store.setGroupAnnouncementOnly(group, Boolean(req.body?.enabled), user.username);
+  broadcastToRoom(group.id, { type: 'message:new', message: msg });
+  pushRoomState(group.id);
+  scheduleAdminSnapshot();
+  res.json({ ok: true, announcementOnly: Boolean(req.body?.enabled), group: store.getRoomPublicState(group.id) });
+});
+
+app.post('/api/rooms/:id/timer', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string; safeNumber: string };
+  const roomId = normalizeConversationId(req.params.id);
+  const room = store.rooms.get(roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Conversation not found.' });
+    return;
+  }
+  if (room.kind === 'group') {
+    if (!isGroupAdminOrCreator(room, user.userId)) {
+      res.status(403).json({ error: 'Only group admins can change disappearing messages.' });
+      return;
+    }
+  } else {
+    const nums = getDirectNumbersFromId(room.id);
+    if (!nums || (nums[0] !== user.safeNumber && nums[1] !== user.safeNumber)) {
+      res.status(403).json({ error: 'You are not part of this conversation.' });
+      return;
+    }
+  }
+  const rawTimer = String(req.body?.timer ?? 'off');
+  const validTimer: DisappearingTimer =
+    rawTimer === '1h' || rawTimer === '24h' || rawTimer === '7d' || rawTimer === '90d' ? rawTimer : 'off';
+  const msg = store.setRoomDisappearingTimer(room, validTimer, user.username);
+  broadcastToRoom(room.id, { type: 'message:new', message: msg });
+  pushRoomState(room.id);
+  scheduleAdminSnapshot();
+  res.json({ ok: true, timer: validTimer, room: store.getRoomPublicState(room.id) });
+});
+
+app.get('/api/prefs', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({ prefs: store.getUserChatPrefs(user.userId) });
+});
+
+app.put('/api/prefs', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const saved = store.saveUserChatPrefs(user.userId, body);
+  res.json({ prefs: saved });
+});
+
+app.get('/api/messages/search', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  res.json({ results: store.searchMessagesForUser(user.userId, q, 30) });
+});
+
+app.get('/api/status', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({ updates: store.listStatusUpdatesForUser(user.userId) });
+});
+
+app.post('/api/status', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const kind = body.kind === 'image' ? 'image' : 'text';
+  const result = store.createStatusUpdate(user.userId, {
+    kind,
+    text: typeof body.text === 'string' ? body.text : '',
+    imageData: typeof body.imageData === 'string' ? body.imageData : undefined,
+    bgColor: typeof body.bgColor === 'string' ? body.bgColor : undefined,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ status: result.status });
+});
+
+app.post('/api/status/:id/view', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const statusId = String(req.params.id || '').slice(0, 64);
+  if (!statusId) {
+    res.status(400).json({ error: 'Missing status id.' });
+    return;
+  }
+  store.markStatusViewed(user.userId, statusId);
+  res.json({ ok: true });
+});
+
+app.delete('/api/status/:id', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const statusId = String(req.params.id || '').slice(0, 64);
+  const removed = store.deleteStatusUpdate(user.userId, statusId);
+  if (!removed) {
+    res.status(404).json({ error: 'Status not found.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/groups/:id/invite/rotate', requireUser, (req: Request, res: Response) => {
@@ -2473,6 +2662,12 @@ app.post('/api/admin/reports/:id/status', requireAdmin, (req: Request, res: Resp
   res.json({ ok: true, report: result.report });
 });
 
+app.post('/api/admin/reports/clear-resolved', requireAdmin, (_req: Request, res: Response) => {
+  const cleared = store.clearResolvedSpamReports();
+  scheduleAdminSnapshot();
+  res.json({ ok: true, cleared });
+});
+
 // Admin System Controls
 app.post('/api/admin/system/force-logout-all', requireAdmin, (_req: Request, res: Response) => {
   const count = store.adminForceLogoutAllUsers();
@@ -3055,6 +3250,16 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           ? sanitizeText(data.text, 120)
           : sanitizeText(data.text, store.rateLimits.maxMessageLength + 10);
       const imageData = kind === 'image' && typeof data.imageData === 'string' ? data.imageData : undefined;
+      const viewOnce = kind === 'image' && data.viewOnce === true ? true : undefined;
+      const extraImages =
+        kind === 'image' && Array.isArray(data.extraImages)
+          ? data.extraImages
+              .filter(
+                (u): u is string =>
+                  typeof u === 'string' && u.startsWith('data:image/') && u.length <= 900_000
+              )
+              .slice(0, 5)
+          : undefined;
       const audioData = kind === 'audio' && typeof data.audioData === 'string' ? data.audioData : undefined;
       const audioDuration =
         kind === 'audio' && typeof data.audioDuration === 'number' && Number.isFinite(data.audioDuration)
@@ -3103,9 +3308,19 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         }
       }
 
+      if (room.kind === 'group' && store.getRoomPolicy(room.id).announcementOnly && !isGroupAdminOrCreator(room, member.id)) {
+        safeSend(ws, {
+          type: 'user:error',
+          code: 'ANNOUNCEMENT_ONLY',
+          message: 'Only group admins can send messages in announcement mode.',
+          clientTempId: typeof data.clientTempId === 'string' ? data.clientTempId : undefined,
+        });
+        return;
+      }
+
       const clientId = typeof data.id === 'string' && data.id.length > 0 && data.id.length <= 80 ? data.id : store.makeMessageId();
       const createdAt = Date.now();
-      const timerMs = room.kind === 'direct' ? getDisappearingTimerMs(store.getDirectRoomTimer(room.id)) : 0;
+      const timerMs = getDisappearingTimerMs(store.getEffectiveRoomTimer(room.id));
       const message: ChatMessage = {
         id: clientId,
         roomId: room.id,
@@ -3116,6 +3331,9 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         kind,
         text: check.finalText,
         imageData,
+        extraImages: extraImages && extraImages.length > 0 ? extraImages : undefined,
+        viewOnce,
+        viewedBy: viewOnce ? [] : undefined,
         audioData,
         audioDuration,
         videoData,
@@ -3141,6 +3359,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         notifyRoomTypingInbox(room.id, member.id, member.name, false);
         broadcastToAdmins({ type: 'admin:room_message', message });
         notifyRoomParticipantsInbox(room.id);
+        notifyRoomMessageInbox(message);
         const nowReplyUnlocked = store.getRoomPublicState(room.id)?.paidReplyUnlocked ?? false;
         if (!wasReplyUnlocked && nowReplyUnlocked) {
           pushRoomState(room.id);
@@ -3148,6 +3367,39 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           scheduleAdminSnapshot();
         }
       }
+      return;
+    }
+
+    if (type === 'message:view-once') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      if (!messageId) return;
+      const result = store.markMessageViewOnceOpened(room, messageId, member.id);
+      if (!result.ok) return;
+      broadcastToRoom(room.id, {
+        type: 'message:view-once-opened',
+        messageId,
+        viewerId: member.id,
+        viewedBy: result.viewedBy,
+        cleared: result.cleared,
+      });
+      return;
+    }
+
+    if (type === 'message:edit') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      const nextText = sanitizeText(data.text, store.rateLimits.maxMessageLength);
+      if (!messageId || !nextText) return;
+      const msg = room.messages.find((m) => m.id === messageId);
+      if (!msg || msg.kind !== 'text' || msg.deleted || msg.senderId !== member.id) {
+        safeSend(ws, { type: 'user:error', code: 'FORBIDDEN', message: 'You can only edit your own text messages.' });
+        return;
+      }
+      if (msg.text === nextText) return;
+      msg.text = nextText;
+      msg.editedAt = Date.now();
+      persistence.saveMessage(msg);
+      broadcastToRoom(room.id, { type: 'message:edited', message: msg });
+      notifyRoomParticipantsInbox(room.id);
       return;
     }
 
@@ -3437,6 +3689,25 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         const timer = setTimeout(() => {
           const expired = clearPendingCall(room.id, true);
           if (expired) {
+            const missedMsg: ChatMessage = {
+              id: store.makeMessageId(),
+              roomId: room.id,
+              senderId: expired.fromUserId,
+              senderName: expired.fromName,
+              senderColor: expired.fromColor,
+              senderPlan: store.getEffectivePlan(room.id, expired.fromUserId).id,
+              kind: 'call',
+              text: expired.callKind === 'video' ? 'Missed video call' : 'Missed voice call',
+              callKind: expired.callKind,
+              callStatus: 'missed',
+              callDuration: 0,
+              reactions: {},
+              createdAt: Date.now(),
+            };
+            if (store.addMessageToRoom(room, missedMsg)) {
+              broadcastToRoom(room.id, { type: 'message:new', message: missedMsg });
+              notifyRoomParticipantsInbox(room.id);
+            }
             const rSet = roomSockets.get(room.id);
             if (rSet) {
               for (const sock of rSet) {
@@ -3510,7 +3781,50 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
       }
 
       if (type === 'call:answer' || type === 'call:reject' || type === 'call:end') {
-        clearPendingCall(room.id, true);
+        const cleared = clearPendingCall(room.id, true);
+        if (type === 'call:reject' || type === 'call:end') {
+          const callKind = data.callKind === 'video' || cleared?.callKind === 'video' ? 'video' : 'voice';
+          const durationSec =
+            typeof data.durationSec === 'number' && Number.isFinite(data.durationSec)
+              ? Math.max(0, Math.round(data.durationSec))
+              : 0;
+          const status: 'missed' | 'declined' | 'ended' =
+            type === 'call:reject' ? 'declined' : durationSec > 0 ? 'ended' : 'missed';
+          const shouldLog = type === 'call:reject' || durationSec > 0 || Boolean(cleared);
+          if (shouldLog && room.kind === 'direct') {
+            const label =
+              status === 'declined'
+                ? callKind === 'video'
+                  ? 'Declined video call'
+                  : 'Declined voice call'
+                : status === 'missed'
+                ? callKind === 'video'
+                  ? 'Missed video call'
+                  : 'Missed voice call'
+                : callKind === 'video'
+                ? 'Video call'
+                : 'Voice call';
+            const callMsg: ChatMessage = {
+              id: store.makeMessageId(),
+              roomId: room.id,
+              senderId: member.id,
+              senderName: member.name,
+              senderColor: member.avatarColor,
+              senderPlan: store.getEffectivePlan(room.id, member.id).id,
+              kind: 'call',
+              text: label,
+              callKind,
+              callStatus: status,
+              callDuration: durationSec,
+              reactions: {},
+              createdAt: Date.now(),
+            };
+            if (store.addMessageToRoom(room, callMsg)) {
+              broadcastToRoom(room.id, { type: 'message:new', message: callMsg });
+              notifyRoomParticipantsInbox(room.id);
+            }
+          }
+        }
       }
 
       const relayPayload: Record<string, unknown> = {
