@@ -32,6 +32,7 @@ import {
   UserPlus,
   AlertTriangle,
   Camera,
+  Clock,
   Film,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -51,8 +52,12 @@ import type {
 } from '../../shared/types';
 import {
   BILLING_DURATIONS,
+  DEFAULT_IDLE_TIMEOUT_MINUTES,
+  MAX_IDLE_TIMEOUT_MINUTES,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
+  formatIdleTimeoutLabel,
+  formatIdleTimeoutShort,
   formatSafeNumber,
   getPlanTermQuote,
 } from '../../shared/types';
@@ -154,8 +159,11 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     cameraObsEnabled: true,
     uploadedVideoEnabled: true,
     resolutionToggleEnabled: true,
+    idleTimeoutMinutes: DEFAULT_IDLE_TIMEOUT_MINUTES,
   });
   const [featureBusyKey, setFeatureBusyKey] = useState<string | null>(null);
+  const [timeoutBusy, setTimeoutBusy] = useState(false);
+  const [customTimeoutInput, setCustomTimeoutInput] = useState('');
   const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminAccountSummary | null>(null);
   const [resetPasswordValue, setResetPasswordValue] = useState('');
 
@@ -783,12 +791,47 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       cameraObsEnabled: acc.cameraObsEnabled !== false,
       uploadedVideoEnabled: acc.uploadedVideoEnabled !== false,
       resolutionToggleEnabled: acc.resolutionToggleEnabled !== false,
+      idleTimeoutMinutes: acc.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES,
     });
+    setCustomTimeoutInput(String(acc.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES));
   }
 
   function openClientProfileByUserId(userId: string) {
     const found = snapshot?.accounts.find((a) => a.userId === userId);
     if (found) openAccountEditor(found);
+  }
+
+  async function handleSetAccountIdleTimeout(acc: AdminAccountSummary, minutes: number) {
+    if (!Number.isFinite(minutes) || minutes < 0 || minutes > MAX_IDLE_TIMEOUT_MINUTES) {
+      showToast(`Enter 0 for Never, or 1 to ${MAX_IDLE_TIMEOUT_MINUTES} minutes.`, 'error');
+      return;
+    }
+    const cleanMinutes = Math.round(minutes);
+    const prevMinutes = accountEditDraft.idleTimeoutMinutes;
+    setTimeoutBusy(true);
+    setAccountEditDraft((prev) => ({ ...prev, idleTimeoutMinutes: cleanMinutes }));
+    setCustomTimeoutInput(String(cleanMinutes));
+    try {
+      await adminFetch(`/api/admin/accounts/${encodeURIComponent(acc.userId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ idleTimeoutMinutes: cleanMinutes }),
+      });
+      await refreshSnapshot();
+      setEditingAccount((prev) =>
+        prev && prev.userId === acc.userId ? { ...prev, idleTimeoutMinutes: cleanMinutes } : prev
+      );
+      showToast(
+        cleanMinutes === 0
+          ? `Inactivity timeout disabled for ${acc.username}.`
+          : `Inactivity timeout set to ${formatIdleTimeoutLabel(cleanMinutes)} for ${acc.username}.`
+      );
+    } catch (err) {
+      setAccountEditDraft((prev) => ({ ...prev, idleTimeoutMinutes: prevMinutes }));
+      setCustomTimeoutInput(String(prevMinutes));
+      showToast(err instanceof Error ? err.message : 'Could not update inactivity timeout.', 'error');
+    } finally {
+      setTimeoutBusy(false);
+    }
   }
 
   async function handleToggleAccountFeature(
@@ -2885,6 +2928,10 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                     <p className="truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
                                       {acc.fullName}
                                       {acc.cameraObsEnabled === false ? ' · OBS off' : ''}
+                                      {acc.idleTimeoutMinutes !== undefined &&
+                                      acc.idleTimeoutMinutes !== DEFAULT_IDLE_TIMEOUT_MINUTES
+                                        ? ` · Idle ${formatIdleTimeoutShort(acc.idleTimeoutMinutes)}`
+                                        : ''}
                                     </p>
                                   </div>
                                 </button>
@@ -3369,7 +3416,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                         <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
                           <p className="text-[#65676B] dark:text-[#A0A6AE]">User sessions</p>
                           <p className="mt-0.5 font-semibold text-[#1C1E21] dark:text-white">
-                            HttpOnly cookie · {snapshot.userSessionIdleMinutes ?? 20}m idle logout
+                            HttpOnly cookie · {snapshot.userSessionIdleMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES}m default · per account override
                           </p>
                         </div>
                         <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
@@ -3730,6 +3777,98 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                       </span>
                     </button>
                   ))}
+                </div>
+
+                {/* Individual Inactivity Timeout Control (pushes live to client session) */}
+                <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#0084FF]" />
+                      <div>
+                        <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#1C1E21] dark:text-white">
+                          Inactivity timeout
+                        </h4>
+                        <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          Sign out this account after being idle. Applies immediately.
+                        </p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-[#0084FF]/10 px-2 py-0.5 text-[10.5px] font-semibold text-[#0084FF]">
+                      {accountEditDraft.idleTimeoutMinutes === 0
+                        ? 'Never'
+                        : accountEditDraft.idleTimeoutMinutes === DEFAULT_IDLE_TIMEOUT_MINUTES
+                        ? `${DEFAULT_IDLE_TIMEOUT_MINUTES}m default`
+                        : formatIdleTimeoutShort(accountEditDraft.idleTimeoutMinutes)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      { label: '5m', value: 5 },
+                      { label: '10m', value: 10 },
+                      { label: '20m', value: 20 },
+                      { label: '30m', value: 30 },
+                      { label: '1h', value: 60 },
+                      { label: '6h', value: 360 },
+                      { label: '24h', value: 1440 },
+                      { label: 'Never', value: 0 },
+                    ].map((opt) => {
+                      const active = accountEditDraft.idleTimeoutMinutes === opt.value;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          disabled={timeoutBusy}
+                          onClick={() => void handleSetAccountIdleTimeout(liveAcc, opt.value)}
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                            active
+                              ? 'border-[#0084FF] bg-[#0084FF] text-white'
+                              : 'border-[#E4E6EB] bg-[#F8F9FB] text-[#1C1E21] hover:border-[#0084FF]/50 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E4E6EB]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <div className="relative flex-1">
+                      <input
+                        type="number"
+                        min={0}
+                        max={MAX_IDLE_TIMEOUT_MINUTES}
+                        step={1}
+                        value={customTimeoutInput}
+                        onChange={(e) => setCustomTimeoutInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const parsed = Number(customTimeoutInput);
+                            void handleSetAccountIdleTimeout(liveAcc, parsed);
+                          }
+                        }}
+                        placeholder="Custom minutes (0 = Never)"
+                        aria-label="Custom inactivity timeout in minutes"
+                        className="w-full rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-1.5 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={timeoutBusy || customTimeoutInput.trim() === ''}
+                      onClick={() => void handleSetAccountIdleTimeout(liveAcc, Number(customTimeoutInput))}
+                      className="shrink-0 rounded-lg border border-[#0084FF] bg-[#0084FF]/10 px-3 py-1.5 text-[11px] font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF] hover:text-white disabled:opacity-50"
+                    >
+                      Apply min
+                    </button>
+                  </div>
+                  <p className="text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">
+                    Current setting: {formatIdleTimeoutLabel(accountEditDraft.idleTimeoutMinutes)}
+                    {accountEditDraft.idleTimeoutMinutes === 0
+                      ? ' (stays signed in until manual sign out).'
+                      : ' of inactivity.'}{' '}
+                    Enter 0 for Never or 1 to {MAX_IDLE_TIMEOUT_MINUTES} minutes.
+                  </p>
                 </div>
 
                 {/* Editable Profile Details Form */}

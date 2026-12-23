@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LogOut, Moon, Sun } from 'lucide-react';
 import type { ConversationItem, ConversationKind, GeoLocationInfo, PlanId, PublicAppConfig, UserProfile } from '../shared/types';
-import { DEFAULT_GEO_INFO, THEME_PRESETS, normalizeSafeNumber } from '../shared/types';
+import {
+  DEFAULT_GEO_INFO,
+  DEFAULT_IDLE_TIMEOUT_MINUTES,
+  THEME_PRESETS,
+  formatIdleTimeoutLabel,
+  normalizeIdleTimeoutMinutes,
+  normalizeSafeNumber,
+} from '../shared/types';
 import { HomePage } from './components/HomePage';
 import { RoomEntry } from './components/RoomEntry';
 import { WhatsAppShell } from './components/WhatsAppShell';
@@ -109,7 +116,6 @@ const FALLBACK_CONFIG: PublicAppConfig = {
   broadcast: null,
 };
 
-const IDLE_TIMEOUT_MS = 20 * 60 * 1000; // 20 minutes of inactivity
 const HEARTBEAT_INTERVAL_MS = 60 * 1000; // Refresh server session at most once per minute while active
 
 function loadLastSafeNumber(): string {
@@ -298,6 +304,7 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [appLocked, setAppLocked] = useState<boolean>(() => hasAppPasscode());
   const lastActivityRef = useRef<number>(Date.now());
+  const lastActivityUserIdRef = useRef<string | null>(null);
   const lastHeartbeatRef = useRef<number>(0);
 
   useEffect(() => {
@@ -548,11 +555,33 @@ export default function App() {
     }
   }, [profile, showReveal, pendingOpenRoomId, conversations]);
 
-  // Track user activity and auto-logout after 20 minutes of inactivity
+  // Track user activity and auto-logout after the account's admin-controlled inactivity timeout
+  const activeUserId = profile?.userId ?? null;
+  const idleTimeoutMinutes = profile?.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES;
+
   useEffect(() => {
-    if (!profile) return;
-    lastActivityRef.current = Date.now();
-    lastHeartbeatRef.current = Date.now();
+    if (!activeUserId) {
+      lastActivityUserIdRef.current = null;
+      return;
+    }
+    if (lastActivityUserIdRef.current !== activeUserId) {
+      lastActivityUserIdRef.current = activeUserId;
+      lastActivityRef.current = Date.now();
+      lastHeartbeatRef.current = Date.now();
+    }
+
+    const idleTimeoutMs = idleTimeoutMinutes > 0 ? idleTimeoutMinutes * 60 * 1000 : 0;
+    const timeoutMsg =
+      idleTimeoutMinutes > 0
+        ? `You were signed out after ${formatIdleTimeoutLabel(idleTimeoutMinutes)} of inactivity.`
+        : 'Your session ended. Please sign in again.';
+
+    const isExpired = () => idleTimeoutMs > 0 && Date.now() - lastActivityRef.current >= idleTimeoutMs;
+
+    if (isExpired()) {
+      performSignOut(timeoutMsg);
+      return;
+    }
 
     const sendHeartbeat = () => {
       const now = Date.now();
@@ -566,9 +595,19 @@ export default function App() {
           ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
         },
       })
-        .then((r) => {
+        .then(async (r) => {
           if (r.status === 401) {
-            performSignOut('You were signed out after 20 minutes of inactivity.');
+            performSignOut(timeoutMsg);
+            return;
+          }
+          if (r.ok) {
+            const data = await r.json().catch(() => null);
+            const nextMin = normalizeIdleTimeoutMinutes(data?.idleTimeoutMinutes);
+            if (nextMin !== null) {
+              setProfile((prev) =>
+                prev && prev.idleTimeoutMinutes !== nextMin ? { ...prev, idleTimeoutMinutes: nextMin } : prev
+              );
+            }
           }
         })
         .catch(() => {});
@@ -576,8 +615,8 @@ export default function App() {
 
     const onActivity = () => {
       const now = Date.now();
-      if (now - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
-        performSignOut('You were signed out after 20 minutes of inactivity.');
+      if (isExpired()) {
+        performSignOut(timeoutMsg);
         return;
       }
       lastActivityRef.current = now;
@@ -586,8 +625,8 @@ export default function App() {
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
-          performSignOut('You were signed out after 20 minutes of inactivity.');
+        if (isExpired()) {
+          performSignOut(timeoutMsg);
         } else {
           sendHeartbeat();
         }
@@ -601,8 +640,8 @@ export default function App() {
     document.addEventListener('visibilitychange', onVisibility);
 
     const timer = window.setInterval(() => {
-      if (Date.now() - lastActivityRef.current >= IDLE_TIMEOUT_MS) {
-        performSignOut('You were signed out after 20 minutes of inactivity.');
+      if (isExpired()) {
+        performSignOut(timeoutMsg);
       }
     }, 15_000);
 
@@ -613,7 +652,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
-  }, [profile, sessionToken, performSignOut]);
+  }, [activeUserId, idleTimeoutMinutes, sessionToken, performSignOut]);
 
   // Allow Escape key to cancel the sign-out confirmation dialog
   useEffect(() => {

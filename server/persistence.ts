@@ -652,6 +652,7 @@ export const persistence = {
       | 'pushSubscriptions'
       | 'vapidKeys'
       | 'userFeatureFlags'
+      | 'userIdleTimeouts'
       | 'userPrivacySettings'
       | 'userSecurityMeta'
       | 'spamReports'

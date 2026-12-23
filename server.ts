@@ -101,10 +101,16 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
   return null;
 }
 
-function setSessionCookie(res: Response, token: string): void {
+function getSessionCookieMaxAgeSeconds(userId: string): number {
+  const minutes = store.getUserIdleTimeoutMinutes(userId);
+  if (minutes === 0) return 365 * 24 * 60 * 60; // 1 year cookie when inactivity logout is disabled
+  return Math.max(minutes * 60, 60);
+}
+
+function setSessionCookie(res: Response, token: string, maxAgeSeconds = SESSION_MAX_AGE_SECONDS): void {
   res.append(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SECONDS}`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`
   );
 }
 
@@ -935,7 +941,7 @@ function requireUser(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   if (viaCookie) {
-    setSessionCookie(res, token);
+    setSessionCookie(res, token, getSessionCookieMaxAgeSeconds(user.userId));
   }
   res.locals.user = user;
   res.locals.token = token;
@@ -975,7 +981,7 @@ app.post('/api/account/register', (req: Request, res: Response) => {
   store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
   scheduleAdminSnapshot();
   res.setHeader('Cache-Control', 'no-store');
-  setSessionCookie(res, result.token);
+  setSessionCookie(res, result.token, getSessionCookieMaxAgeSeconds(result.profile.userId));
   res.status(201).json({
     profile: result.profile,
     token: result.token,
@@ -999,7 +1005,7 @@ app.post('/api/account/login', (req: Request, res: Response) => {
   }
   store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
   res.setHeader('Cache-Control', 'no-store');
-  setSessionCookie(res, result.token);
+  setSessionCookie(res, result.token, getSessionCookieMaxAgeSeconds(result.profile.userId));
   res.json({
     profile: result.profile,
     token: result.token,
@@ -1022,12 +1028,14 @@ app.post('/api/account/logout', (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-// Extend active user session on real client activity (20-minute sliding inactivity timeout)
+// Extend active user session on real client activity using the account's inactivity timeout
 app.post('/api/account/heartbeat', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
   const token = String(res.locals.token ?? '');
   res.json({
     ok: true,
     expiresAt: store.getSessionExpiry(token),
+    idleTimeoutMinutes: store.getUserIdleTimeoutMinutes(user.userId),
   });
 });
 
@@ -1040,6 +1048,7 @@ app.get('/api/account/me', requireUser, (_req: Request, res: Response) => {
     conversations: store.getUserConversations(user.userId),
     planId: store.getUserPlanId(user.userId),
     expiresAt: store.getSessionExpiry(token),
+    idleTimeoutMinutes: store.getUserIdleTimeoutMinutes(user.userId),
   });
 });
 

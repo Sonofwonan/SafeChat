@@ -39,17 +39,21 @@ import type {
 } from '../shared/types.ts';
 import {
   AVATAR_COLORS,
+  DEFAULT_IDLE_TIMEOUT_MINUTES,
   DEFAULT_PRIVACY_SETTINGS,
   GIFT_CARD_BRAND_IDS,
+  MAX_IDLE_TIMEOUT_MINUTES,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
   canViewByAudience,
+  formatIdleTimeoutLabel,
   getDirectNumbersFromId,
   getDisappearingTimerMs,
   getPlanTermQuote,
   isDirectConversationId,
   isGroupConversationId,
   makeDirectRoomId,
+  normalizeIdleTimeoutMinutes,
   normalizePrivacySettings,
   normalizeSafeNumber,
 } from '../shared/types.ts';
@@ -82,7 +86,8 @@ export interface InternalRoom {
 const MAX_ROOM_MESSAGES = 200;
 const MAX_AUDIT_ENTRIES = 300;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const USER_SESSION_IDLE_MS = 20 * 60 * 1000; // 20-minute inactivity timeout
+const USER_SESSION_IDLE_MS = DEFAULT_IDLE_TIMEOUT_MINUTES * 60 * 1000; // 20-minute default inactivity timeout
+const NEVER_EXPIRE_SESSION_MS = 365 * 24 * 60 * 60 * 1000; // 1 year rolling TTL when admin sets Never (0)
 const SESSION_PERSIST_INTERVAL_MS = 30 * 1000;
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_LOCKOUT_MS = 2 * 60 * 1000;
@@ -366,6 +371,7 @@ function toOwnerProfile(
     cameraObsEnabled: account.cameraObsEnabled !== false,
     uploadedVideoEnabled: account.uploadedVideoEnabled !== false,
     resolutionToggleEnabled: account.resolutionToggleEnabled !== false,
+    idleTimeoutMinutes: account.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES,
     privacy: normalizePrivacySettings(account.privacy),
     hasRecoveryKey: Boolean(extra?.hasRecoveryKey),
     blockedUserIds: extra?.blockedUserIds ?? [],
@@ -420,6 +426,7 @@ export class SafeChatStore {
     string,
     { cameraObsEnabled: boolean; uploadedVideoEnabled: boolean; resolutionToggleEnabled: boolean }
   >();
+  private userIdleTimeouts = new Map<string, number>(); // userId -> minutes (0 = never expire)
   private userPrivacySettings = new Map<string, UserPrivacySettings>();
   private userSecurityMeta = new Map<
     string,
@@ -594,6 +601,17 @@ export class SafeChatStore {
         }
       }
     }
+    this.userIdleTimeouts.clear();
+    if (data.settingsMap.userIdleTimeouts && typeof data.settingsMap.userIdleTimeouts === 'object') {
+      const rawTimeouts = data.settingsMap.userIdleTimeouts as Record<string, unknown>;
+      for (const [uid, entry] of Object.entries(rawTimeouts)) {
+        const minutes = normalizeIdleTimeoutMinutes(entry);
+        if (minutes === null) continue;
+        this.userIdleTimeouts.set(uid, minutes);
+        const acc = this.accountsByUserId.get(uid);
+        if (acc) acc.idleTimeoutMinutes = minutes;
+      }
+    }
     this.userPrivacySettings.clear();
     if (data.settingsMap.userPrivacySettings && typeof data.settingsMap.userPrivacySettings === 'object') {
       const rawPrivacy = data.settingsMap.userPrivacySettings as Record<string, unknown>;
@@ -753,11 +771,36 @@ export class SafeChatStore {
     return String(Date.now()).slice(-9);
   }
 
+  public getUserIdleTimeoutMinutes(userId: string): number {
+    const stored = this.userIdleTimeouts.get(userId);
+    if (stored !== undefined) return stored;
+    const acc = this.accountsByUserId.get(userId);
+    if (acc?.idleTimeoutMinutes !== undefined) return acc.idleTimeoutMinutes;
+    return DEFAULT_IDLE_TIMEOUT_MINUTES;
+  }
+
+  public getUserIdleTimeoutMs(userId: string): number {
+    const minutes = this.getUserIdleTimeoutMinutes(userId);
+    if (minutes === 0) return NEVER_EXPIRE_SESSION_MS;
+    if (minutes > 0) return minutes * 60 * 1000;
+    return USER_SESSION_IDLE_MS;
+  }
+
+  private persistUserIdleTimeouts(): void {
+    const out: Record<string, number> = {};
+    for (const [uid, minutes] of this.userIdleTimeouts.entries()) {
+      if (this.accountsByUserId.has(uid)) {
+        out[uid] = minutes;
+      }
+    }
+    persistence.saveSetting('userIdleTimeouts', out);
+  }
+
   private issueUserSession(userId: string, deviceLabel?: string): string {
     const now = Date.now();
     const token = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(token);
-    const expiresAt = now + USER_SESSION_IDLE_MS;
+    const expiresAt = now + this.getUserIdleTimeoutMs(userId);
     this.userSessions.set(tokenHash, {
       userId,
       expiresAt,
@@ -1434,7 +1477,8 @@ export class SafeChatStore {
     const tokenHash = hashToken(token);
     const sess = this.userSessions.get(tokenHash);
     if (!sess) return null;
-    if (Date.now() > sess.expiresAt) {
+    const timeoutMin = this.getUserIdleTimeoutMinutes(sess.userId);
+    if (timeoutMin > 0 && Date.now() > sess.expiresAt) {
       this.userSessions.delete(tokenHash);
       persistence.deleteSession(tokenHash);
       return null;
@@ -1448,12 +1492,13 @@ export class SafeChatStore {
     const sess = this.userSessions.get(tokenHash);
     if (!sess) return null;
     const now = Date.now();
-    if (now > sess.expiresAt) {
+    const timeoutMin = this.getUserIdleTimeoutMinutes(sess.userId);
+    if (timeoutMin > 0 && now > sess.expiresAt) {
       this.userSessions.delete(tokenHash);
       persistence.deleteSession(tokenHash);
       return null;
     }
-    sess.expiresAt = now + USER_SESSION_IDLE_MS;
+    sess.expiresAt = now + this.getUserIdleTimeoutMs(sess.userId);
     if (!sess.lastPersistedAt || now - sess.lastPersistedAt >= SESSION_PERSIST_INTERVAL_MS) {
       sess.lastPersistedAt = now;
       persistence.saveSession({
@@ -1472,7 +1517,8 @@ export class SafeChatStore {
     const sess = this.userSessions.get(tokenHash);
     if (!sess) return null;
     const now = Date.now();
-    if (now > sess.expiresAt) {
+    const timeoutMin = this.getUserIdleTimeoutMinutes(sess.userId);
+    if (timeoutMin > 0 && now > sess.expiresAt) {
       this.userSessions.delete(tokenHash);
       persistence.deleteSession(tokenHash);
       return null;
@@ -1480,7 +1526,7 @@ export class SafeChatStore {
     const account = this.accountsByUserId.get(sess.userId);
     if (!account) return null;
     if (touch) {
-      sess.expiresAt = now + USER_SESSION_IDLE_MS;
+      sess.expiresAt = now + this.getUserIdleTimeoutMs(sess.userId);
       if (!sess.lastPersistedAt || now - sess.lastPersistedAt >= SESSION_PERSIST_INTERVAL_MS) {
         sess.lastPersistedAt = now;
         persistence.saveSession({
@@ -2755,6 +2801,40 @@ export class SafeChatStore {
       this.userFeatureFlags.set(userId, currentFlags);
       this.persistUserFeatureFlags();
     }
+    let timeoutChanged = false;
+    let nextTimeoutMinutes: number | undefined;
+    if (patch.idleTimeoutMinutes !== undefined) {
+      const normalized = normalizeIdleTimeoutMinutes(patch.idleTimeoutMinutes);
+      if (normalized === null) {
+        return {
+          ok: false,
+          error: `Inactivity timeout must be 0 (Never) or between 1 and ${MAX_IDLE_TIMEOUT_MINUTES} minutes.`,
+        };
+      }
+      nextTimeoutMinutes = normalized;
+      account.idleTimeoutMinutes = normalized;
+      if (normalized === DEFAULT_IDLE_TIMEOUT_MINUTES) {
+        this.userIdleTimeouts.delete(userId);
+      } else {
+        this.userIdleTimeouts.set(userId, normalized);
+      }
+      this.persistUserIdleTimeouts();
+      const now = Date.now();
+      const nextTtlMs = this.getUserIdleTimeoutMs(userId);
+      for (const [th, sess] of this.userSessions.entries()) {
+        if (sess.userId === userId) {
+          sess.expiresAt = now + nextTtlMs;
+          sess.lastPersistedAt = now;
+          persistence.saveSession({
+            tokenHash: th,
+            userId,
+            expiresAt: sess.expiresAt,
+            createdAt: sess.createdAt,
+          });
+        }
+      }
+      timeoutChanged = true;
+    }
     account.updatedAt = Date.now();
     persistence.saveAccount(account);
     for (const room of this.rooms.values()) {
@@ -2770,7 +2850,9 @@ export class SafeChatStore {
       'account',
       'info',
       'Admin',
-      featureChanged
+      timeoutChanged && nextTimeoutMinutes !== undefined
+        ? `Set inactivity timeout to ${formatIdleTimeoutLabel(nextTimeoutMinutes)} for ${account.username} (${account.safeNumber}).`
+        : featureChanged
         ? `Updated profile & feature controls for ${account.username} (${account.safeNumber}).`
         : `Updated account ${account.username} (${account.safeNumber}).`
     );
@@ -2856,6 +2938,9 @@ export class SafeChatStore {
     this.conversationsByUserId.delete(userId);
     if (this.userFeatureFlags.delete(userId)) {
       this.persistUserFeatureFlags();
+    }
+    if (this.userIdleTimeouts.delete(userId)) {
+      this.persistUserIdleTimeouts();
     }
     if (this.userPrivacySettings.delete(userId)) {
       this.persistUserPrivacySettings();
@@ -3377,6 +3462,7 @@ export class SafeChatStore {
         cameraObsEnabled: this.getUserFeatureFlags(acc.userId).cameraObsEnabled,
         uploadedVideoEnabled: this.getUserFeatureFlags(acc.userId).uploadedVideoEnabled,
         resolutionToggleEnabled: this.getUserFeatureFlags(acc.userId).resolutionToggleEnabled,
+        idleTimeoutMinutes: this.getUserIdleTimeoutMinutes(acc.userId),
         mutedUntil: mutedUntilByUser.get(acc.userId) ?? null,
         banned: Boolean(ban),
         banReason: ban?.reason,

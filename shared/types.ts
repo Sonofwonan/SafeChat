@@ -211,11 +211,47 @@ export interface UserProfile {
   cameraObsEnabled?: boolean;
   uploadedVideoEnabled?: boolean;
   resolutionToggleEnabled?: boolean;
+  idleTimeoutMinutes?: number; // 0 = never expire due to inactivity, 1..10080 = minutes
   privacy?: UserPrivacySettings;
   hasRecoveryKey?: boolean;
   blockedUserIds?: string[];
   createdAt: number;
   updatedAt?: number;
+}
+
+export const DEFAULT_IDLE_TIMEOUT_MINUTES = 20;
+export const MAX_IDLE_TIMEOUT_MINUTES = 10080; // 7 days
+
+export function normalizeIdleTimeoutMinutes(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) return null;
+  const rounded = Math.round(num);
+  if (rounded === 0) return 0;
+  if (rounded < 1 || rounded > MAX_IDLE_TIMEOUT_MINUTES) return null;
+  return rounded;
+}
+
+export function formatIdleTimeoutLabel(minutes?: number): string {
+  const m = minutes === undefined ? DEFAULT_IDLE_TIMEOUT_MINUTES : minutes;
+  if (m === 0) return 'Never';
+  if (m % 1440 === 0) {
+    const days = m / 1440;
+    return days === 1 ? '1 day' : `${days} days`;
+  }
+  if (m % 60 === 0) {
+    const hours = m / 60;
+    return hours === 1 ? '1 hour' : `${hours} hours`;
+  }
+  return m === 1 ? '1 minute' : `${m} minutes`;
+}
+
+export function formatIdleTimeoutShort(minutes?: number): string {
+  const m = minutes === undefined ? DEFAULT_IDLE_TIMEOUT_MINUTES : minutes;
+  if (m === 0) return 'Never';
+  if (m % 1440 === 0) return `${m / 1440}d`;
+  if (m % 60 === 0) return `${m / 60}h`;
+  return `${m}m`;
 }
 
 export interface PublicUserProfile {
@@ -911,6 +947,7 @@ export interface AdminAccountSummary {
   cameraObsEnabled?: boolean;
   uploadedVideoEnabled?: boolean;
   resolutionToggleEnabled?: boolean;
+  idleTimeoutMinutes?: number;
   mutedUntil: number | null;
   banned: boolean;
   banReason?: string;
