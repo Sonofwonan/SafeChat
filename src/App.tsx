@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LogOut, Moon, Sun } from 'lucide-react';
-import type { ConversationItem, ConversationKind, GeoLocationInfo, PlanId, PublicAppConfig, UserProfile } from '../shared/types';
+import type {
+  ConversationItem,
+  ConversationKind,
+  GeoLocationInfo,
+  PlanId,
+  PublicAppConfig,
+  SupportMessage,
+  UserProfile,
+  UserUpgradeHistoryItem,
+} from '../shared/types';
 import {
   DEFAULT_GEO_INFO,
   DEFAULT_IDLE_TIMEOUT_MINUTES,
@@ -13,6 +22,7 @@ import { HomePage } from './components/HomePage';
 import { RoomEntry } from './components/RoomEntry';
 import { WhatsAppShell } from './components/WhatsAppShell';
 import { UpgradeModal } from './components/UpgradeModal';
+import { SupportChannelModal } from './components/SupportChannelModal';
 import { AccountModal } from './components/AccountModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
@@ -302,6 +312,11 @@ export default function App() {
   const [lastSafeNumber, setLastSafeNumber] = useState<string>(() => loadLastSafeNumber());
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [unreadSupportCount, setUnreadSupportCount] = useState(0);
+  const [incomingSupportMsg, setIncomingSupportMsg] = useState<SupportMessage | null>(null);
+  const [upgradeRefreshKey, setUpgradeRefreshKey] = useState(0);
+  const [hasUpgradeNotice, setHasUpgradeNotice] = useState(false);
   const [appLocked, setAppLocked] = useState<boolean>(() => hasAppPasscode());
   const lastActivityRef = useRef<number>(Date.now());
   const lastActivityUserIdRef = useRef<string | null>(null);
@@ -383,7 +398,44 @@ export default function App() {
   const [upgradeMeta, setUpgradeMeta] = useState<{
     suggestedPlan: PlanId;
     reason?: string;
-  }>({ suggestedPlan: 'pro' });
+    initialTab?: 'plan' | 'pay' | 'status';
+  }>({ suggestedPlan: 'pro', initialTab: 'plan' });
+
+  const computeUpgradeNotice = useCallback((items: UserUpgradeHistoryItem[]) => {
+    const hasPending = items.some((r) => r.status === 'pending');
+    const hasExpiring = items.some(
+      (r) =>
+        r.status === 'approved' &&
+        r.planExpiresAt &&
+        r.planExpiresAt > Date.now() &&
+        r.planExpiresAt - Date.now() <= 7 * 24 * 60 * 60 * 1000
+    );
+    setHasUpgradeNotice(hasPending || hasExpiring);
+  }, []);
+
+  useEffect(() => {
+    if (!profile || !sessionToken) {
+      setUnreadSupportCount(0);
+      setHasUpgradeNotice(false);
+      return;
+    }
+    const headers = {
+      'X-Requested-With': 'SafeChat',
+      Authorization: `Bearer ${sessionToken}`,
+    };
+    fetch('/api/support/unread', { credentials: 'same-origin', headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { unreadCount?: number } | null) => {
+        if (typeof d?.unreadCount === 'number') setUnreadSupportCount(d.unreadCount);
+      })
+      .catch(() => {});
+    fetch('/api/upgrades/mine', { credentials: 'same-origin', headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { requests?: UserUpgradeHistoryItem[] } | null) => {
+        if (Array.isArray(d?.requests)) computeUpgradeNotice(d.requests);
+      })
+      .catch(() => {});
+  }, [profile?.userId, sessionToken, upgradeRefreshKey, computeUpgradeNotice]);
 
   // Sync Tailwind v4 dark mode class on <html>
   useEffect(() => {
@@ -789,8 +841,32 @@ export default function App() {
           initialAutoAcceptRoomId={initialAutoAcceptRoomId}
           onClearInitialAutoAccept={() => setInitialAutoAcceptRoomId('')}
           onOpenSetup={() => setSetupModalOpen(true)}
+          currentPlanId={currentPlanId}
+          hasUpgradeNotice={hasUpgradeNotice}
+          unreadSupportCount={unreadSupportCount}
+          onOpenSupport={() => {
+            setUnreadSupportCount(0);
+            setSupportOpen(true);
+          }}
+          onSupportMessage={(msg, serverUnread) => {
+            setIncomingSupportMsg(msg);
+            if (!supportOpen) {
+              if (typeof serverUnread === 'number') setUnreadSupportCount(serverUnread);
+              else setUnreadSupportCount((c) => c + 1);
+            }
+          }}
+          onUpgradeUpdated={() => {
+            setUpgradeRefreshKey((k) => k + 1);
+          }}
           onRequestUpgrade={(suggestedPlan, reason) => {
-            setUpgradeMeta({ suggestedPlan, reason });
+            setUpgradeMeta({ suggestedPlan, reason, initialTab: 'plan' });
+            setUpgradeOpen(true);
+          }}
+          onOpenPlanStatus={(tab) => {
+            setUpgradeMeta({
+              suggestedPlan: currentPlanId === 'pro' ? 'business' : 'pro',
+              initialTab: tab,
+            });
             setUpgradeOpen(true);
           }}
         />
@@ -881,6 +957,14 @@ export default function App() {
           open={accountOpen}
           profile={profile}
           settings={config.settings}
+          currentPlanId={currentPlanId}
+          onOpenPlan={(tab) => {
+            setUpgradeMeta({
+              suggestedPlan: currentPlanId === 'pro' ? 'business' : 'pro',
+              initialTab: tab,
+            });
+            setUpgradeOpen(true);
+          }}
           sessionToken={sessionToken ?? ''}
           onClose={() => setAccountOpen(false)}
           onProfileUpdated={(updated) => setProfile(updated)}
@@ -949,12 +1033,38 @@ export default function App() {
         geo={geo}
         currentPlanId={currentPlanId}
         suggestedPlanId={upgradeMeta.suggestedPlan}
+        initialTab={upgradeMeta.initialTab || 'plan'}
+        sessionToken={sessionToken ?? ''}
+        upgradeRefreshKey={upgradeRefreshKey}
         userId={profile?.userId || ''}
         userName={profile?.username || 'Guest'}
         roomId={roomId}
         reason={upgradeMeta.reason}
+        onHistorySync={computeUpgradeNotice}
         onClose={() => setUpgradeOpen(false)}
+        onOpenSupport={
+          profile
+            ? () => {
+                setUnreadSupportCount(0);
+                setSupportOpen(true);
+              }
+            : undefined
+        }
       />
+
+      {profile && (
+        <SupportChannelModal
+          open={supportOpen}
+          sessionToken={sessionToken ?? ''}
+          incomingMessage={incomingSupportMsg}
+          onUnreadCleared={() => setUnreadSupportCount(0)}
+          onOpenUpgradeStatus={() => {
+            setUpgradeMeta({ suggestedPlan: currentPlanId === 'pro' ? 'business' : 'pro', initialTab: 'status' });
+            setUpgradeOpen(true);
+          }}
+          onClose={() => setSupportOpen(false)}
+        />
+      )}
 
       <AppReadinessGate
         sessionToken={sessionToken ?? undefined}

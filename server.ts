@@ -71,6 +71,26 @@ function parseAllowedRegions(raw: unknown): GeoRegionGroup[] | undefined {
   return filtered;
 }
 
+function parseAllowedCountries(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+    ? raw.split(/[,\s;]+/)
+    : [];
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const code = item.trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(code) && !seen.has(code)) {
+      seen.add(code);
+      cleaned.push(code);
+    }
+  }
+  return cleaned.slice(0, 120);
+}
+
 const SESSION_COOKIE_NAME = 'safechat_session';
 const SESSION_MAX_AGE_SECONDS = 20 * 60; // 20 minutes inactivity timeout
 const ADMIN_COOKIE_NAME = 'safechat_admin_session';
@@ -767,6 +787,8 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use('/api/upgrades/request', express.json({ limit: '6mb' }));
+app.use('/api/support/message', express.json({ limit: '2mb' }));
+app.use('/api/admin/support', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // Health check for Render / Cloud Run
@@ -2023,7 +2045,8 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
   if (geo.detectedFromIp) {
     const allowedForRegion = filterPaymentMethodsForRegion(
       store.getPublicConfig().paymentMethods,
-      geo.regionGroup
+      geo.regionGroup,
+      geo.countryCode
     );
     if (allowedForRegion.length > 0 && !allowedForRegion.some((m) => m.id === cleanMethodId)) {
       res.status(400).json({ error: 'That payment method is not available in your region.' });
@@ -2065,6 +2088,59 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
       createdAt: result.request.createdAt,
     },
   });
+});
+
+// Authenticated user's sanitized payment history and live approval status
+app.get('/api/upgrades/mine', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({ requests: store.getUserUpgradeHistory(user.userId) });
+});
+
+// Lightweight cached USD rates for crypto checkout estimates
+const FALLBACK_CRYPTO_RATES: Record<string, number> = {
+  BTC: 95000,
+  ETH: 3200,
+  SOL: 190,
+  USDT: 1,
+  USDC: 1,
+};
+let cachedCryptoRates: { rates: Record<string, number>; updatedAt: number; source: 'live' | 'fallback' } | null = null;
+const CRYPTO_RATES_TTL_MS = 5 * 60 * 1000;
+
+app.get('/api/crypto-rates', async (_req: Request, res: Response) => {
+  const now = Date.now();
+  if (cachedCryptoRates && now - cachedCryptoRates.updatedAt < CRYPTO_RATES_TTL_MS) {
+    res.json(cachedCryptoRates);
+    return;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const response = await fetch(
+      'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,tether,usd-coin&vs_currencies=usd',
+      { signal: controller.signal, headers: { Accept: 'application/json' } }
+    );
+    clearTimeout(timer);
+    if (!response.ok) throw new Error('rate fetch failed');
+    const json = (await response.json()) as Record<string, { usd?: number }>;
+    const rates: Record<string, number> = {
+      BTC: typeof json.bitcoin?.usd === 'number' && json.bitcoin.usd > 0 ? json.bitcoin.usd : FALLBACK_CRYPTO_RATES.BTC,
+      ETH: typeof json.ethereum?.usd === 'number' && json.ethereum.usd > 0 ? json.ethereum.usd : FALLBACK_CRYPTO_RATES.ETH,
+      SOL: typeof json.solana?.usd === 'number' && json.solana.usd > 0 ? json.solana.usd : FALLBACK_CRYPTO_RATES.SOL,
+      USDT: typeof json.tether?.usd === 'number' && json.tether.usd > 0 ? json.tether.usd : 1,
+      USDC: typeof json['usd-coin']?.usd === 'number' && json['usd-coin'].usd > 0 ? json['usd-coin'].usd : 1,
+    };
+    cachedCryptoRates = { rates, updatedAt: now, source: 'live' };
+    res.json(cachedCryptoRates);
+  } catch {
+    const fallback = {
+      rates: { ...FALLBACK_CRYPTO_RATES },
+      updatedAt: now,
+      source: 'fallback' as const,
+    };
+    cachedCryptoRates = cachedCryptoRates ?? fallback;
+    res.json(cachedCryptoRates);
+  }
 });
 
 // --- Admin Authentication Routes ---
@@ -2284,6 +2360,16 @@ app.post('/api/admin/payment-methods', requireAdmin, (req: Request, res: Respons
   }
   const type: PaymentMethodType = validTypes.includes(body.type) ? body.type : 'custom';
   const allowedRegions = parseAllowedRegions(body.allowedRegions);
+  const allowedCountries = parseAllowedCountries(body.allowedCountries);
+  const cryptoSymbol =
+    typeof body.cryptoSymbol === 'string'
+      ? body.cryptoSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10)
+      : '';
+  const currencyHint =
+    typeof body.currencyHint === 'string'
+      ? body.currencyHint.trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6)
+      : '';
+  const badgeText = sanitizeText(body.badgeText, 24);
   const method = {
     id: store.makeSimpleId('pm'),
     type,
@@ -2298,6 +2384,10 @@ app.post('/api/admin/payment-methods', requireAdmin, (req: Request, res: Respons
         ? 'Scanned Card & Receipt Photos'
         : sanitizeText(body.proofLabel, 60) || 'Payment Reference / Code',
     ...(allowedRegions !== undefined ? { allowedRegions } : {}),
+    ...(allowedCountries !== undefined && allowedCountries.length > 0 ? { allowedCountries } : {}),
+    ...(cryptoSymbol ? { cryptoSymbol } : {}),
+    ...(currencyHint ? { currencyHint } : {}),
+    ...(badgeText ? { badgeText } : {}),
   };
   store.paymentMethods.push(method);
   persistence.saveSetting('paymentMethods', store.paymentMethods);
@@ -2305,6 +2395,33 @@ app.post('/api/admin/payment-methods', requireAdmin, (req: Request, res: Respons
   broadcastPublicConfig();
   scheduleAdminSnapshot();
   res.status(201).json({ paymentMethod: method });
+});
+
+app.post('/api/admin/payment-methods/reorder', requireAdmin, (req: Request, res: Response) => {
+  const orderedIds = Array.isArray(req.body?.orderedIds)
+    ? req.body.orderedIds.filter((x: unknown): x is string => typeof x === 'string')
+    : [];
+  if (orderedIds.length === 0) {
+    res.status(400).json({ error: 'Order list is required.' });
+    return;
+  }
+  const byId = new Map(store.paymentMethods.map((pm) => [pm.id, pm]));
+  const next: typeof store.paymentMethods = [];
+  for (const id of orderedIds) {
+    const item = byId.get(id);
+    if (item) {
+      next.push(item);
+      byId.delete(id);
+    }
+  }
+  for (const leftover of byId.values()) {
+    next.push(leftover);
+  }
+  store.paymentMethods = next;
+  persistence.saveSetting('paymentMethods', store.paymentMethods);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ paymentMethods: store.paymentMethods });
 });
 
 app.put('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Response) => {
@@ -2320,6 +2437,24 @@ app.put('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Resp
   if (typeof body.enabled === 'boolean') target.enabled = body.enabled;
   if (typeof body.networkOrRegion === 'string') target.networkOrRegion = sanitizeText(body.networkOrRegion, 80);
   if (typeof body.instructions === 'string') target.instructions = sanitizeText(body.instructions, 400);
+  if (body.cryptoSymbol !== undefined) {
+    const sym =
+      typeof body.cryptoSymbol === 'string'
+        ? body.cryptoSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10)
+        : '';
+    target.cryptoSymbol = sym || undefined;
+  }
+  if (body.currencyHint !== undefined) {
+    const cur =
+      typeof body.currencyHint === 'string'
+        ? body.currencyHint.trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 6)
+        : '';
+    target.currencyHint = cur || undefined;
+  }
+  if (body.badgeText !== undefined) {
+    const badge = sanitizeText(body.badgeText, 24);
+    target.badgeText = badge || undefined;
+  }
   if (target.type === 'gift_card') {
     target.requiresProofCode = false;
     target.proofLabel = 'Scanned Card & Receipt Photos';
@@ -2330,6 +2465,10 @@ app.put('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: Resp
   }
   const allowedRegions = parseAllowedRegions(body.allowedRegions);
   if (allowedRegions !== undefined) target.allowedRegions = allowedRegions;
+  const allowedCountries = parseAllowedCountries(body.allowedCountries);
+  if (allowedCountries !== undefined) {
+    target.allowedCountries = allowedCountries.length > 0 ? allowedCountries : undefined;
+  }
   store.addAudit('settings', 'info', 'Admin', `Updated payment method: ${target.label} (${target.enabled ? 'enabled' : 'disabled'}).`);
   persistence.saveSetting('paymentMethods', store.paymentMethods);
   broadcastPublicConfig();
@@ -2349,6 +2488,236 @@ app.delete('/api/admin/payment-methods/:id', requireAdmin, (req: Request, res: R
   broadcastPublicConfig();
   scheduleAdminSnapshot();
   res.json({ ok: true });
+});
+
+// --- Crypto Exchange Guides (Admin-editable per region/country) ---
+function normalizeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().slice(0, 260);
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/admin/crypto-exchanges', requireAdmin, (req: Request, res: Response) => {
+  const { name, url, note, enabled, allowedRegions, allowedCountries } = req.body ?? {};
+  const cleanName = sanitizeText(name, 48);
+  const cleanUrl = normalizeHttpsUrl(url);
+  if (!cleanName || !cleanUrl) {
+    res.status(400).json({ error: 'Exchange name and a valid https:// URL are required.' });
+    return;
+  }
+  const defaultRegions: GeoRegionGroup[] = ['europe', 'africa', 'other'];
+  const regions: GeoRegionGroup[] = Array.isArray(allowedRegions)
+    ? allowedRegions.filter((r): r is GeoRegionGroup =>
+        r === 'us' || r === 'europe' || r === 'africa' || r === 'asia' || r === 'russia' || r === 'other'
+      )
+    : defaultRegions;
+  const guide = {
+    id: store.makeSimpleId('ex'),
+    name: cleanName,
+    url: cleanUrl,
+    note: sanitizeText(note, 120),
+    enabled: enabled !== false,
+    allowedRegions: regions.length > 0 ? regions : defaultRegions,
+    allowedCountries: parseAllowedCountries(allowedCountries),
+  };
+  store.cryptoExchangeGuides.push(guide);
+  persistence.saveSetting('cryptoExchangeGuides', store.cryptoExchangeGuides);
+  store.addAudit('settings', 'info', 'Admin', `Added crypto exchange link: ${guide.name}.`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.status(201).json({ guide });
+});
+
+app.put('/api/admin/crypto-exchanges/:id', requireAdmin, (req: Request, res: Response) => {
+  const target = store.cryptoExchangeGuides.find((g) => g.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: 'Crypto exchange link not found.' });
+    return;
+  }
+  const { name, url, note, enabled, allowedRegions, allowedCountries } = req.body ?? {};
+  if (typeof name === 'string') {
+    const clean = sanitizeText(name, 48);
+    if (clean) target.name = clean;
+  }
+  if (url !== undefined) {
+    const cleanUrl = normalizeHttpsUrl(url);
+    if (!cleanUrl) {
+      res.status(400).json({ error: 'URL must start with https://.' });
+      return;
+    }
+    target.url = cleanUrl;
+  }
+  if (typeof note === 'string') target.note = sanitizeText(note, 120);
+  if (typeof enabled === 'boolean') target.enabled = enabled;
+  if (Array.isArray(allowedRegions)) {
+    const valid = allowedRegions.filter((r): r is GeoRegionGroup =>
+      r === 'us' || r === 'europe' || r === 'africa' || r === 'asia' || r === 'russia' || r === 'other'
+    );
+    target.allowedRegions = valid.length > 0 ? valid : ['europe', 'africa', 'other'];
+  }
+  if (allowedCountries !== undefined) {
+    target.allowedCountries = parseAllowedCountries(allowedCountries);
+  }
+  persistence.saveSetting('cryptoExchangeGuides', store.cryptoExchangeGuides);
+  store.addAudit('settings', 'info', 'Admin', `Updated crypto exchange link: ${target.name}.`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ guide: target });
+});
+
+app.delete('/api/admin/crypto-exchanges/:id', requireAdmin, (req: Request, res: Response) => {
+  const idx = store.cryptoExchangeGuides.findIndex((g) => g.id === req.params.id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Crypto exchange link not found.' });
+    return;
+  }
+  const [removed] = store.cryptoExchangeGuides.splice(idx, 1);
+  persistence.saveSetting('cryptoExchangeGuides', store.cryptoExchangeGuides);
+  store.addAudit('settings', 'warning', 'Admin', `Removed crypto exchange link: ${removed.name}.`);
+  broadcastPublicConfig();
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+// --- Support Channel (User <-> Admin Live Support) ---
+const SUPPORT_TOPIC_REPLIES: Record<string, string> = {
+  gift_card:
+    'Gift card tips: We accept brand new Apple, Razer Gold, and Steam cards. Upload the front, the scratched back showing the full code, and a clear purchase receipt from the last 12 hours. Keep the lighting bright and all 4 corners inside the frame.',
+  crypto:
+    'Crypto payment tips: Select the coin shown for your country, scan the QR code or copy the wallet address, send the estimated coin amount shown in checkout, then paste your transaction hash (TXID).',
+  upgrade:
+    'Upgrade help: Plans start from 3 months and turn on right after we verify your payment proof. Open the Status tab inside Upgrade anytime to check pending or approved payments live.',
+  account:
+    'Account help: Let us know if you need help with sign in, profile details, privacy settings, or session timeouts. Our team can adjust your account settings right away.',
+  technical:
+    'Technical help: Describe the issue you ran into (photos, voice calls, video calls, or notifications) and attach a screenshot using the image button below so we can help faster.',
+};
+
+function getKeywordSupportReply(text: string): string {
+  const lower = text.toLowerCase();
+  if (/(apple|razer|steam|gift\s*card|scratch|receipt)/.test(lower)) return SUPPORT_TOPIC_REPLIES.gift_card;
+  if (/(crypto|bitcoin|btc|eth|ethereum|solana|sol|usdt|usdc|wallet|qr|txid|hash)/.test(lower)) {
+    return SUPPORT_TOPIC_REPLIES.crypto;
+  }
+  if (/(pending|upgrade|status|approv|declin|payment|pay|plan|expire)/.test(lower)) {
+    return SUPPORT_TOPIC_REPLIES.upgrade;
+  }
+  if (/(password|login|sign\s*in|timeout|number|profile|account)/.test(lower)) {
+    return SUPPORT_TOPIC_REPLIES.account;
+  }
+  return '';
+}
+
+app.get('/api/support/unread', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({ unreadCount: store.getUserUnreadSupportCount(user.userId) });
+});
+
+app.get('/api/support/thread', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const thread = store.getOrCreateSupportThread(user.userId);
+  if (!thread) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  store.markSupportThreadReadForUser(user.userId);
+  res.json({ thread });
+});
+
+app.post('/api/support/message', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string };
+  const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+  const imageData = typeof req.body?.imageData === 'string' ? req.body.imageData : undefined;
+  const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';
+  const added = store.addSupportMessage({
+    userId: user.userId,
+    sender: 'user',
+    senderName: user.username || 'User',
+    text: rawText,
+    imageData,
+  });
+  if (!added) {
+    res.status(400).json({ error: 'Please enter a message or attach a valid screenshot.' });
+    return;
+  }
+  const autoReply = (topic && SUPPORT_TOPIC_REPLIES[topic]) || getKeywordSupportReply(rawText);
+  if (autoReply) {
+    store.addSupportMessage({
+      userId: user.userId,
+      sender: 'assistant',
+      senderName: 'Quick Help',
+      text: autoReply,
+    });
+  }
+  scheduleAdminSnapshot();
+  broadcastToAdmins({ type: 'support:updated', userId: user.userId });
+  res.status(201).json({ thread: store.getOrCreateSupportThread(user.userId) });
+});
+
+app.get('/api/admin/support/threads', requireAdmin, (_req: Request, res: Response) => {
+  res.json({ threads: store.listSupportThreadSummaries() });
+});
+
+app.get('/api/admin/support/:userId', requireAdmin, (req: Request, res: Response) => {
+  const thread = store.supportThreads.get(String(req.params.userId));
+  if (!thread) {
+    res.status(404).json({ error: 'Support conversation not found.' });
+    return;
+  }
+  if (thread.unreadForAdmin > 0) {
+    thread.unreadForAdmin = 0;
+    scheduleAdminSnapshot();
+  }
+  res.json({ thread });
+});
+
+app.post('/api/admin/support/:userId/reply', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const text = typeof req.body?.text === 'string' ? req.body.text : '';
+  const imageData = typeof req.body?.imageData === 'string' ? req.body.imageData : undefined;
+  const added = store.addSupportMessage({
+    userId,
+    sender: 'admin',
+    senderName: 'Support Team',
+    text,
+    imageData,
+  });
+  if (!added) {
+    res.status(400).json({ error: 'Reply text or image is required and account must exist.' });
+    return;
+  }
+  const unreadForUser = store.getUserUnreadSupportCount(userId);
+  sendInboxEvent(userId, { type: 'support:message', message: added.message, unreadForUser });
+  const sockets = userSockets.get(userId);
+  if (sockets) {
+    for (const s of sockets) {
+      safeSend(s.ws, { type: 'support:message', message: added.message, unreadForUser });
+    }
+  }
+  scheduleAdminSnapshot();
+  res.status(201).json({ thread: added.thread, message: added.message });
+});
+
+app.post('/api/admin/support/:userId/status', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const thread = store.supportThreads.get(userId);
+  if (!thread) {
+    res.status(404).json({ error: 'Support conversation not found.' });
+    return;
+  }
+  const status = req.body?.status === 'resolved' ? 'resolved' : 'open';
+  thread.status = status;
+  if (status === 'resolved') thread.unreadForAdmin = 0;
+  thread.updatedAt = Date.now();
+  store.addAudit('account', 'info', 'Admin', `Marked support chat for ${thread.username} as ${status}.`);
+  scheduleAdminSnapshot();
+  res.json({ thread });
 });
 
 app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Response) => {
@@ -2417,6 +2786,23 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
   }
 
   persistence.saveUpgradeRequest(target);
+  sendInboxEvent(target.userId, {
+    type: 'upgrade:updated',
+    requestId: target.id,
+    status: target.status,
+    planId: store.getUserPlanId(target.userId),
+  });
+  const notifySockets = userSockets.get(target.userId);
+  if (notifySockets) {
+    for (const s of notifySockets) {
+      safeSend(s.ws, {
+        type: 'upgrade:updated',
+        requestId: target.id,
+        status: target.status,
+        planId: store.getUserPlanId(target.userId),
+      });
+    }
+  }
   scheduleAdminSnapshot();
   res.json({ request: target });
 });

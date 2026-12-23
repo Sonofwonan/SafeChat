@@ -13,6 +13,7 @@ import type {
   ChatMessage,
   ConversationItem,
   ConversationKind,
+  CryptoExchangeGuide,
   DisappearingTimer,
   GiftCardBrand,
   GlobalSearchResult,
@@ -30,15 +31,21 @@ import type {
   StatusUpdate,
   StatusViewer,
   SubscriptionPlan,
+  SupportMessage,
+  SupportSenderRole,
+  SupportThread,
+  SupportThreadSummary,
   SyncedChatPrefs,
   SyncedStarredMessage,
   ThemeId,
   UpgradeRequest,
   UserPrivacySettings,
   UserProfile,
+  UserUpgradeHistoryItem,
 } from '../shared/types.ts';
 import {
   AVATAR_COLORS,
+  DEFAULT_CRYPTO_EXCHANGE_GUIDES,
   DEFAULT_IDLE_TIMEOUT_MINUTES,
   DEFAULT_PRIVACY_SETTINGS,
   GIFT_CARD_BRAND_IDS,
@@ -189,8 +196,9 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     id: 'btc',
     type: 'crypto',
     label: 'Bitcoin (BTC)',
+    cryptoSymbol: 'BTC',
     enabled: true,
-    networkOrRegion: 'BTC Network',
+    networkOrRegion: 'Bitcoin Network',
     instructions: 'Configure your BTC wallet address in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transaction Hash (TXID)',
@@ -200,6 +208,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     id: 'usdt-trc20',
     type: 'crypto',
     label: 'USDT (TRC20)',
+    cryptoSymbol: 'USDT',
     enabled: true,
     networkOrRegion: 'Tron (TRC20)',
     instructions: 'Configure your USDT TRC20 wallet address in Admin → Subscriptions → Payment Methods.',
@@ -208,15 +217,51 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     allowedRegions: ['europe', 'africa', 'other'],
   },
   {
+    id: 'eth',
+    type: 'crypto',
+    label: 'Ethereum (ETH)',
+    cryptoSymbol: 'ETH',
+    enabled: true,
+    networkOrRegion: 'Ethereum (ERC20)',
+    instructions: 'Configure your ETH wallet address in Admin → Subscriptions → Payment Methods.',
+    requiresProofCode: true,
+    proofLabel: 'Transaction Hash (TXID)',
+    allowedRegions: ['europe', 'africa', 'other'],
+  },
+  {
+    id: 'sol',
+    type: 'crypto',
+    label: 'Solana (SOL)',
+    cryptoSymbol: 'SOL',
+    enabled: true,
+    networkOrRegion: 'Solana Network',
+    instructions: 'Configure your Solana wallet address in Admin → Subscriptions → Payment Methods.',
+    requiresProofCode: true,
+    proofLabel: 'Transaction Signature',
+    allowedRegions: ['europe', 'africa', 'other'],
+  },
+  {
+    id: 'usdc',
+    type: 'crypto',
+    label: 'USD Coin (USDC)',
+    cryptoSymbol: 'USDC',
+    enabled: true,
+    networkOrRegion: 'USDC (ERC20 / Solana / Base)',
+    instructions: 'Configure your USDC wallet address in Admin → Subscriptions → Payment Methods.',
+    requiresProofCode: true,
+    proofLabel: 'Transaction Hash (TXID)',
+    allowedRegions: ['europe', 'africa', 'other'],
+  },
+  {
     id: 'bank-transfer',
     type: 'bank_transfer',
     label: 'Bank Transfer',
-    enabled: true,
+    enabled: false,
     networkOrRegion: 'Wire / Local Transfer',
     instructions: 'Configure your bank transfer details in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transfer Reference Number',
-    allowedRegions: ['europe', 'africa', 'other'],
+    allowedRegions: [],
   },
   {
     id: 'mobile-money',
@@ -227,7 +272,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your wallet handle or phone tag in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Payment Tag or Receipt ID',
-    allowedRegions: ['africa', 'other'],
+    allowedRegions: [],
   },
 ];
 
@@ -393,6 +438,11 @@ export class SafeChatStore {
   };
   public settings: GlobalSettings = { ...DEFAULT_SETTINGS };
   public paymentMethods: PaymentMethodConfig[] = DEFAULT_PAYMENT_METHODS.map((pm) => ({ ...pm }));
+  public cryptoExchangeGuides: CryptoExchangeGuide[] = DEFAULT_CRYPTO_EXCHANGE_GUIDES.map((g) => ({
+    ...g,
+    allowedRegions: g.allowedRegions ? [...g.allowedRegions] : undefined,
+    allowedCountries: g.allowedCountries ? [...g.allowedCountries] : undefined,
+  }));
   public upgradeRequests: UpgradeRequest[] = [];
   public bans = new Map<string, BanEntry>();
   public broadcast: BroadcastBanner | null = null;
@@ -436,6 +486,7 @@ export class SafeChatStore {
   private roomPolicies = new Map<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }>();
   public statusUpdates: StatusUpdate[] = [];
   public spamReports: SpamReportEntry[] = [];
+  public supportThreads = new Map<string, SupportThread>();
   public persistenceReady = false;
 
   public async hydrateFromPersistence(): Promise<void> {
@@ -548,6 +599,9 @@ export class SafeChatStore {
     if (Array.isArray(data.settingsMap.paymentMethods)) {
       this.paymentMethods = data.settingsMap.paymentMethods as PaymentMethodConfig[];
     }
+    if (Array.isArray(data.settingsMap.cryptoExchangeGuides)) {
+      this.cryptoExchangeGuides = data.settingsMap.cryptoExchangeGuides as CryptoExchangeGuide[];
+    }
     if (data.settingsMap.vapidKeys && typeof data.settingsMap.vapidKeys === 'object') {
       const vk = data.settingsMap.vapidKeys as { publicKey?: unknown; privateKey?: unknown };
       if (typeof vk.publicKey === 'string' && vk.publicKey && typeof vk.privateKey === 'string' && vk.privateKey) {
@@ -610,6 +664,42 @@ export class SafeChatStore {
         this.userIdleTimeouts.set(uid, minutes);
         const acc = this.accountsByUserId.get(uid);
         if (acc) acc.idleTimeoutMinutes = minutes;
+      }
+    }
+    this.supportThreads.clear();
+    if (data.settingsMap.supportThreads && typeof data.settingsMap.supportThreads === 'object') {
+      const rawThreads = data.settingsMap.supportThreads as Record<string, unknown>;
+      for (const [uid, entry] of Object.entries(rawThreads)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Partial<SupportThread>;
+        if (!Array.isArray(obj.messages)) continue;
+        this.supportThreads.set(uid, {
+          userId: uid,
+          username: typeof obj.username === 'string' ? obj.username : 'User',
+          safeNumber: typeof obj.safeNumber === 'string' ? obj.safeNumber : '',
+          country: typeof obj.country === 'string' ? obj.country : '',
+          avatarColor: typeof obj.avatarColor === 'string' ? obj.avatarColor : '#0084FF',
+          avatarUrl: typeof obj.avatarUrl === 'string' ? obj.avatarUrl : '',
+          status: obj.status === 'resolved' ? 'resolved' : 'open',
+          unreadForAdmin: Number(obj.unreadForAdmin) || 0,
+          unreadForUser: Number(obj.unreadForUser) || 0,
+          updatedAt: Number(obj.updatedAt) || Date.now(),
+          messages: obj.messages
+            .filter((m): m is SupportMessage => Boolean(m && typeof m.id === 'string' && typeof m.text === 'string'))
+            .map((m) => ({
+              id: m.id,
+              sender: m.sender,
+              senderName: m.senderName,
+              text: m.text,
+              createdAt: m.createdAt,
+              ...(typeof m.imageData === 'string' &&
+              /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(m.imageData) &&
+              m.imageData.length <= 950_000
+                ? { imageData: m.imageData }
+                : {}),
+            }))
+            .slice(-120),
+        });
       }
     }
     this.userPrivacySettings.clear();
@@ -893,6 +983,175 @@ export class SafeChatStore {
 
   private persistSpamReports(): void {
     persistence.saveSetting('spamReports', this.spamReports.slice(0, 200));
+  }
+
+  private persistSupportThreads(): void {
+    const out: Record<string, SupportThread> = {};
+    for (const [uid, thread] of this.supportThreads.entries()) {
+      out[uid] = { ...thread, messages: thread.messages.slice(-120) };
+    }
+    persistence.saveSetting('supportThreads', out);
+  }
+
+  public getOrCreateSupportThread(userId: string): SupportThread | null {
+    const acc = this.accountsByUserId.get(userId);
+    if (!acc) return null;
+    let thread = this.supportThreads.get(userId);
+    if (!thread) {
+      thread = {
+        userId,
+        username: acc.username,
+        safeNumber: acc.safeNumber,
+        country: acc.country || '',
+        avatarColor: acc.avatarColor || '#0084FF',
+        avatarUrl: acc.avatarUrl || '',
+        status: 'open',
+        unreadForAdmin: 0,
+        unreadForUser: 0,
+        updatedAt: Date.now(),
+        messages: [
+          {
+            id: this.makeSimpleId('sup'),
+            sender: 'assistant',
+            senderName: 'SafeChat Support',
+            text: `Hi ${acc.username}, welcome to SafeChat Support. Pick a quick topic below or send us a message and our team will reply right here.`,
+            createdAt: Date.now(),
+          },
+        ],
+      };
+      this.supportThreads.set(userId, thread);
+      this.persistSupportThreads();
+    } else {
+      thread.username = acc.username;
+      thread.safeNumber = acc.safeNumber;
+      thread.country = acc.country || thread.country;
+      thread.avatarColor = acc.avatarColor || thread.avatarColor;
+      thread.avatarUrl = acc.avatarUrl || '';
+    }
+    return thread;
+  }
+
+  public addSupportMessage(params: {
+    userId: string;
+    sender: SupportSenderRole;
+    senderName: string;
+    text: string;
+    imageData?: unknown;
+  }): { thread: SupportThread; message: SupportMessage } | null {
+    const thread = this.getOrCreateSupportThread(params.userId);
+    if (!thread) return null;
+    let validImage: string | undefined;
+    if (typeof params.imageData === 'string') {
+      const trimmed = params.imageData.trim();
+      if (
+        trimmed &&
+        trimmed.length <= 950_000 &&
+        /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+      ) {
+        validImage = trimmed;
+      }
+    }
+    const cleanText = sanitizeText(params.text, 1000);
+    if (!cleanText && !validImage) return null;
+    const message: SupportMessage = {
+      id: this.makeSimpleId('sup'),
+      sender: params.sender,
+      senderName: sanitizeText(params.senderName, 48) || (params.sender === 'admin' ? 'Support Team' : 'SafeChat Support'),
+      text: cleanText || 'Screenshot attached',
+      ...(validImage ? { imageData: validImage } : {}),
+      createdAt: Date.now(),
+    };
+    thread.messages.push(message);
+    if (thread.messages.length > 120) {
+      thread.messages = thread.messages.slice(-120);
+    }
+    thread.updatedAt = message.createdAt;
+    if (params.sender === 'user') {
+      thread.status = 'open';
+      thread.unreadForAdmin = (thread.unreadForAdmin || 0) + 1;
+    } else if (params.sender === 'admin') {
+      thread.unreadForUser = (thread.unreadForUser || 0) + 1;
+      thread.unreadForAdmin = 0;
+    }
+    this.persistSupportThreads();
+    return { thread, message };
+  }
+
+  public markSupportThreadReadForUser(userId: string): boolean {
+    const thread = this.supportThreads.get(userId);
+    if (!thread || !thread.unreadForUser) return false;
+    thread.unreadForUser = 0;
+    this.persistSupportThreads();
+    return true;
+  }
+
+  public getUserUnreadSupportCount(userId: string): number {
+    const thread = this.supportThreads.get(userId);
+    return thread ? Number(thread.unreadForUser) || 0 : 0;
+  }
+
+  public listSupportThreadSummaries(): SupportThreadSummary[] {
+    const list: SupportThreadSummary[] = [];
+    for (const t of this.supportThreads.values()) {
+      const last = t.messages[t.messages.length - 1];
+      list.push({
+        userId: t.userId,
+        username: t.username,
+        safeNumber: t.safeNumber,
+        country: t.country,
+        avatarColor: t.avatarColor,
+        avatarUrl: t.avatarUrl,
+        status: t.status,
+        unreadForAdmin: t.unreadForAdmin || 0,
+        updatedAt: t.updatedAt,
+        lastMessagePreview: last
+          ? last.imageData && last.text === 'Screenshot attached'
+            ? 'Screenshot attached'
+            : last.text.slice(0, 90)
+          : '',
+        messageCount: t.messages.length,
+      });
+    }
+    list.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.updatedAt - a.updatedAt);
+    return list;
+  }
+
+  public getUnreadSupportCount(): number {
+    let total = 0;
+    for (const t of this.supportThreads.values()) {
+      if (t.unreadForAdmin > 0) total += 1;
+    }
+    return total;
+  }
+
+  public getUserUpgradeHistory(userId: string): UserUpgradeHistoryItem[] {
+    if (!userId) return [];
+    const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    return this.upgradeRequests
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 20)
+      .map((r) => ({
+        id: r.id,
+        requestedPlan: r.requestedPlan,
+        durationMonths: r.durationMonths,
+        quotedTotalUsd: r.quotedTotalUsd,
+        paymentMethodLabel: r.paymentMethodLabel,
+        paymentMethodType: r.paymentMethodType,
+        giftCardBrand: r.giftCardBrand,
+        status: r.status,
+        createdAt: r.createdAt,
+        resolvedAt: r.resolvedAt,
+        receiptExpiresAt:
+          r.paymentMethodType === 'gift_card' && r.status === 'pending'
+            ? r.createdAt + TWELVE_HOURS_MS
+            : undefined,
+        planExpiresAt:
+          r.status === 'approved' && r.resolvedAt
+            ? r.resolvedAt + r.durationMonths * THIRTY_DAYS_MS
+            : undefined,
+      }));
   }
 
   public generateRecoveryKey(userId: string): { ok: true; recoveryKey: string; profile: UserProfile } | { ok: false; error: string } {
@@ -3359,6 +3618,13 @@ export class SafeChatStore {
     return {
       plans: [this.plans.free, this.plans.pro, this.plans.business],
       paymentMethods: this.paymentMethods.filter((pm) => pm.enabled).map((pm) => ({ ...pm })),
+      cryptoExchangeGuides: this.cryptoExchangeGuides
+        .filter((g) => g.enabled)
+        .map((g) => ({
+          ...g,
+          allowedRegions: g.allowedRegions ? [...g.allowedRegions] : undefined,
+          allowedCountries: g.allowedCountries ? [...g.allowedCountries] : undefined,
+        })),
       themes: THEME_PRESETS,
       settings: { ...this.settings },
       rateLimits: {
@@ -3525,6 +3791,12 @@ export class SafeChatStore {
         business: { ...this.plans.business },
       },
       paymentMethods: this.paymentMethods.map((pm) => ({ ...pm })),
+      cryptoExchangeGuides: this.cryptoExchangeGuides.map((g) => ({
+        ...g,
+        allowedRegions: g.allowedRegions ? [...g.allowedRegions] : undefined,
+        allowedCountries: g.allowedCountries ? [...g.allowedCountries] : undefined,
+      })),
+      unreadSupportCount: this.getUnreadSupportCount(),
       rateLimits: {
         ...this.rateLimits,
         blockedWords: [...this.rateLimits.blockedWords],

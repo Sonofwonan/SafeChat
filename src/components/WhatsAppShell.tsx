@@ -3,7 +3,9 @@ import {
   Archive,
   Bell,
   BellOff,
+  Crown,
   Download,
+  Headphones,
   Lock,
   MessageSquarePlus,
   Moon,
@@ -33,6 +35,7 @@ import type {
   GroupInvitePreview,
   PlanId,
   PublicAppConfig,
+  SupportMessage,
   UserProfile,
 } from '../../shared/types';
 import { AVATAR_COLORS, formatSafeNumber, normalizeSafeNumber } from '../../shared/types';
@@ -110,6 +113,13 @@ interface WhatsAppShellProps {
   onCloseChat: () => void;
   onPlanChange: (planId: PlanId) => void;
   onRequestUpgrade: (suggestedPlan: PlanId, reason?: string) => void;
+  onOpenPlanStatus?: (tab: 'plan' | 'status') => void;
+  currentPlanId?: PlanId;
+  hasUpgradeNotice?: boolean;
+  unreadSupportCount?: number;
+  onOpenSupport?: () => void;
+  onSupportMessage?: (message: SupportMessage, unreadForUser?: number) => void;
+  onUpgradeUpdated?: (planId?: PlanId) => void;
   initialAutoAcceptRoomId?: string;
   onClearInitialAutoAccept?: () => void;
   onOpenSetup?: () => void;
@@ -136,6 +146,13 @@ export function WhatsAppShell({
   onCloseChat,
   onPlanChange,
   onRequestUpgrade,
+  onOpenPlanStatus,
+  currentPlanId = 'free',
+  hasUpgradeNotice = false,
+  unreadSupportCount = 0,
+  onOpenSupport,
+  onSupportMessage,
+  onUpgradeUpdated,
   initialAutoAcceptRoomId = '',
   onClearInitialAutoAccept,
   onOpenSetup,
@@ -468,6 +485,17 @@ export function WhatsAppShell({
           }
           if (data.type === 'conversations:updated' && Array.isArray(data.conversations)) {
             onConversationsSync?.(data.conversations);
+            return;
+          }
+          if (data.type === 'support:message' && (data as unknown as { message?: SupportMessage }).message) {
+            const payload = data as unknown as { message: SupportMessage; unreadForUser?: number };
+            onSupportMessage?.(payload.message, payload.unreadForUser);
+            return;
+          }
+          if (data.type === 'upgrade:updated') {
+            const payload = data as unknown as { planId?: PlanId };
+            if (payload.planId) onPlanChange(payload.planId);
+            onUpgradeUpdated?.(payload.planId);
             return;
           }
           if (
@@ -862,9 +890,41 @@ export function WhatsAppShell({
                 size="md"
               />
             </button>
-            <h1 className="truncate font-display text-base font-bold tracking-tight text-[#0F172A] sm:text-lg dark:text-white">
-              Chats
-            </h1>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h1 className="truncate font-display text-base font-bold tracking-tight text-[#0F172A] sm:text-lg dark:text-white">
+                  Chats
+                </h1>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenPlanStatus) {
+                      onOpenPlanStatus(currentPlanId === 'free' ? 'plan' : 'status');
+                    } else {
+                      onRequestUpgrade(currentPlanId === 'pro' ? 'business' : 'pro');
+                    }
+                  }}
+                  title={
+                    currentPlanId === 'free'
+                      ? 'Your plan is Free. Tap to upgrade.'
+                      : `Your plan is ${currentPlanId === 'business' ? 'Plus' : 'Standard'}. Tap to manage.`
+                  }
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none transition-colors ${
+                    currentPlanId === 'free'
+                      ? 'bg-[#E2E8F0] text-[#475569] hover:bg-[#0084FF] hover:text-white dark:bg-[#1E2430] dark:text-[#CBD5E1]'
+                      : currentPlanId === 'business'
+                      ? 'bg-[#16A34A]/15 text-[#15803D] hover:bg-[#16A34A]/25 dark:text-[#4ADE80]'
+                      : 'bg-[#0084FF]/15 text-[#0084FF] hover:bg-[#0084FF]/25'
+                  }`}
+                >
+                  {currentPlanId === 'free'
+                    ? 'Free'
+                    : currentPlanId === 'business'
+                    ? 'Plus'
+                    : 'Standard'}
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
@@ -942,6 +1002,49 @@ export function WhatsAppShell({
             </button>
           </div>
         </header>
+
+        {/* Quick touch screen bar for Upgrade and live Support */}
+        <div className="flex shrink-0 items-center gap-2 border-b border-[#E2E6EC] bg-white px-3 py-2 dark:border-[#1E2430] dark:bg-[#0F131A]">
+          <button
+            type="button"
+            onClick={() => onRequestUpgrade(currentPlanId === 'pro' ? 'business' : 'pro')}
+            className={`relative flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold transition-colors active:scale-[0.99] ${
+              currentPlanId === 'free'
+                ? 'bg-[#0084FF] text-white shadow-xs hover:bg-[#0073E0]'
+                : 'border border-[#0084FF]/30 bg-[#0084FF]/10 text-[#0084FF] hover:bg-[#0084FF]/15'
+            }`}
+          >
+            <Crown className="h-4 w-4 shrink-0" />
+            <span>
+              {currentPlanId === 'free'
+                ? 'Upgrade plan'
+                : currentPlanId === 'business'
+                ? 'Plus plan'
+                : 'Standard plan'}
+            </span>
+            {hasUpgradeNotice && (
+              <span
+                aria-label="Payment status update"
+                className="absolute right-2.5 top-2 h-2 w-2 rounded-full bg-[#F59E0B] ring-2 ring-white dark:ring-[#0F131A]"
+              />
+            )}
+          </button>
+          {onOpenSupport && (
+            <button
+              type="button"
+              onClick={onOpenSupport}
+              className="relative flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F7] active:scale-[0.99] dark:border-[#242C3A] dark:bg-[#161C27] dark:text-[#E2E8F0] dark:hover:bg-[#1E2634]"
+            >
+              <Headphones className="h-4 w-4 shrink-0 text-[#0084FF]" />
+              <span>Support</span>
+              {unreadSupportCount > 0 && (
+                <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                  {unreadSupportCount > 9 ? '9+' : unreadSupportCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
 
         {/* Maintenance notice */}
         {config.settings.maintenanceMode && (

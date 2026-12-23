@@ -293,56 +293,114 @@ export interface GroupInvitePreview {
 }
 
 export const COUNTRY_OPTIONS: string[] = [
-  'United States',
-  'United Kingdom',
-  'Canada',
-  'Australia',
-  'Ghana',
-  'Nigeria',
-  'Kenya',
-  'South Africa',
-  'Uganda',
-  'Tanzania',
-  'Rwanda',
-  'Cameroon',
-  'Senegal',
-  'Egypt',
-  'Morocco',
-  'India',
-  'Pakistan',
-  'Bangladesh',
-  'China',
-  'Japan',
-  'South Korea',
-  'Philippines',
-  'Indonesia',
-  'Malaysia',
-  'Singapore',
-  'Thailand',
-  'Vietnam',
-  'UAE',
-  'Saudi Arabia',
-  'Turkey',
-  'Russia',
-  'Kazakhstan',
-  'Ukraine',
-  'Belarus',
-  'Germany',
-  'France',
-  'Spain',
-  'Italy',
-  'Netherlands',
-  'Sweden',
-  'Norway',
-  'Ireland',
-  'Poland',
-  'Brazil',
-  'Mexico',
-  'Colombia',
+  'Algeria',
+  'Andorra',
+  'Angola',
   'Argentina',
+  'Australia',
+  'Austria',
+  'Bahamas',
+  'Bahrain',
+  'Bangladesh',
+  'Barbados',
+  'Belarus',
+  'Belgium',
+  'Bermuda',
+  'Botswana',
+  'Brazil',
+  'Bulgaria',
+  'Cameroon',
+  'Canada',
+  'Cayman Islands',
+  'Chile',
+  'China',
+  'Colombia',
+  'Costa Rica',
+  'Croatia',
+  'Cyprus',
+  'Czechia',
+  'Denmark',
+  'Dominican Republic',
+  'Ecuador',
+  'Egypt',
+  'Estonia',
+  'Ethiopia',
+  'Finland',
+  'France',
+  'Germany',
+  'Ghana',
+  'Greece',
+  'Hong Kong',
+  'Hungary',
+  'Iceland',
+  'India',
+  'Indonesia',
+  'Ireland',
+  'Israel',
+  'Italy',
+  'Ivory Coast',
   'Jamaica',
-  'Trinidad and Tobago',
+  'Japan',
+  'Jordan',
+  'Kazakhstan',
+  'Kenya',
+  'Kuwait',
+  'Latvia',
+  'Liechtenstein',
+  'Lithuania',
+  'Luxembourg',
+  'Malaysia',
+  'Malta',
+  'Mauritius',
+  'Mexico',
+  'Monaco',
+  'Morocco',
+  'Mozambique',
+  'Namibia',
+  'Nepal',
+  'Netherlands',
   'New Zealand',
+  'Nigeria',
+  'Norway',
+  'Oman',
+  'Pakistan',
+  'Panama',
+  'Peru',
+  'Philippines',
+  'Poland',
+  'Portugal',
+  'Qatar',
+  'Romania',
+  'Russia',
+  'Rwanda',
+  'San Marino',
+  'Saudi Arabia',
+  'Senegal',
+  'Serbia',
+  'Singapore',
+  'Slovakia',
+  'Slovenia',
+  'South Africa',
+  'South Korea',
+  'Spain',
+  'Sri Lanka',
+  'Sweden',
+  'Switzerland',
+  'Taiwan',
+  'Tanzania',
+  'Thailand',
+  'Trinidad and Tobago',
+  'Tunisia',
+  'Turkey',
+  'UAE',
+  'Uganda',
+  'Ukraine',
+  'United Kingdom',
+  'United States',
+  'Uruguay',
+  'Vietnam',
+  'Zambia',
+  'Zimbabwe',
   'Other',
 ];
 
@@ -451,6 +509,10 @@ export interface PaymentMethodConfig {
   requiresProofCode: boolean;
   proofLabel: string;
   allowedRegions?: GeoRegionGroup[];
+  allowedCountries?: string[]; // Optional ISO 2-letter country codes (e.g. ['MC', 'FR'])
+  cryptoSymbol?: string; // Optional ticker e.g. 'BTC', 'USDT', 'ETH', 'SOL', 'USDC'
+  currencyHint?: string; // Optional currency label override e.g. 'EUR', 'GBP'
+  badgeText?: string; // Optional badge shown on checkout button e.g. 'Fastest'
 }
 
 const ASIA_CODES = new Set([
@@ -483,34 +545,19 @@ const CURRENCY_BY_COUNTRY_CODE: Record<string, { code: string; symbol: string; r
   GB: { code: 'GBP', symbol: '£', rate: 0.79 },
   AU: { code: 'AUD', symbol: 'A$', rate: 1.52 },
   NZ: { code: 'NZD', symbol: 'NZ$', rate: 1.66 },
-  RU: { code: 'RUB', symbol: '₽', rate: 95 },
-  BY: { code: 'BYN', symbol: 'Br', rate: 3.27 },
-  UA: { code: 'UAH', symbol: '₴', rate: 41.5 },
-  KZ: { code: 'KZT', symbol: '₸', rate: 490 },
-  CN: { code: 'CNY', symbol: '¥', rate: 7.25 },
-  JP: { code: 'JPY', symbol: '¥', rate: 152 },
-  KR: { code: 'KRW', symbol: '₩', rate: 1380 },
-  IN: { code: 'INR', symbol: '₹', rate: 84 },
-  PK: { code: 'PKR', symbol: '₨', rate: 278 },
-  BD: { code: 'BDT', symbol: '৳', rate: 119 },
-  PH: { code: 'PHP', symbol: '₱', rate: 58 },
-  ID: { code: 'IDR', symbol: 'Rp', rate: 15800 },
-  MY: { code: 'MYR', symbol: 'RM', rate: 4.45 },
-  SG: { code: 'SGD', symbol: 'S$', rate: 1.34 },
-  TH: { code: 'THB', symbol: '฿', rate: 34.5 },
-  VN: { code: 'VND', symbol: '₫', rate: 25300 },
-  AE: { code: 'AED', symbol: 'AED ', rate: 3.67 },
-  SA: { code: 'SAR', symbol: 'SAR ', rate: 3.75 },
-  TR: { code: 'TRY', symbol: '₺', rate: 34.5 },
-  GH: { code: 'GHS', symbol: 'GH₵', rate: 15.5 },
-  NG: { code: 'NGN', symbol: '₦', rate: 1600 },
-  KE: { code: 'KES', symbol: 'KSh', rate: 129 },
-  ZA: { code: 'ZAR', symbol: 'R', rate: 18 },
-  EG: { code: 'EGP', symbol: 'E£', rate: 49 },
-  UG: { code: 'UGX', symbol: 'USh', rate: 3700 },
-  TZ: { code: 'TZS', symbol: 'TSh', rate: 2700 },
-  RW: { code: 'RWF', symbol: 'RF', rate: 1350 },
-  MA: { code: 'MAD', symbol: 'MAD ', rate: 10 },
+  MC: { code: 'EUR', symbol: '€', rate: 0.92 },
+  AD: { code: 'EUR', symbol: '€', rate: 0.92 },
+  SM: { code: 'EUR', symbol: '€', rate: 0.92 },
+  VA: { code: 'EUR', symbol: '€', rate: 0.92 },
+  LU: { code: 'EUR', symbol: '€', rate: 0.92 },
+  MT: { code: 'EUR', symbol: '€', rate: 0.92 },
+  CY: { code: 'EUR', symbol: '€', rate: 0.92 },
+  EE: { code: 'EUR', symbol: '€', rate: 0.92 },
+  LV: { code: 'EUR', symbol: '€', rate: 0.92 },
+  LT: { code: 'EUR', symbol: '€', rate: 0.92 },
+  SK: { code: 'EUR', symbol: '€', rate: 0.92 },
+  SI: { code: 'EUR', symbol: '€', rate: 0.92 },
+  HR: { code: 'EUR', symbol: '€', rate: 0.92 },
   DE: { code: 'EUR', symbol: '€', rate: 0.92 },
   FR: { code: 'EUR', symbol: '€', rate: 0.92 },
   ES: { code: 'EUR', symbol: '€', rate: 0.92 },
@@ -522,14 +569,84 @@ const CURRENCY_BY_COUNTRY_CODE: Record<string, { code: string; symbol: string; r
   AT: { code: 'EUR', symbol: '€', rate: 0.92 },
   FI: { code: 'EUR', symbol: '€', rate: 0.92 },
   GR: { code: 'EUR', symbol: '€', rate: 0.92 },
+  LI: { code: 'CHF', symbol: 'CHF ', rate: 0.88 },
+  CH: { code: 'CHF', symbol: 'CHF ', rate: 0.88 },
   SE: { code: 'SEK', symbol: 'kr ', rate: 10.6 },
   NO: { code: 'NOK', symbol: 'kr ', rate: 10.9 },
+  DK: { code: 'DKK', symbol: 'kr ', rate: 6.86 },
+  IS: { code: 'ISK', symbol: 'kr ', rate: 138 },
   PL: { code: 'PLN', symbol: 'zł', rate: 4.0 },
-  CH: { code: 'CHF', symbol: 'CHF ', rate: 0.88 },
+  CZ: { code: 'CZK', symbol: 'Kč ', rate: 23.2 },
+  HU: { code: 'HUF', symbol: 'Ft ', rate: 375 },
+  RO: { code: 'RON', symbol: 'lei ', rate: 4.58 },
+  BG: { code: 'BGN', symbol: 'лв ', rate: 1.8 },
+  RS: { code: 'RSD', symbol: 'din ', rate: 108 },
+  RU: { code: 'RUB', symbol: '₽', rate: 95 },
+  BY: { code: 'BYN', symbol: 'Br', rate: 3.27 },
+  UA: { code: 'UAH', symbol: '₴', rate: 41.5 },
+  KZ: { code: 'KZT', symbol: '₸', rate: 490 },
+  CN: { code: 'CNY', symbol: '¥', rate: 7.25 },
+  HK: { code: 'HKD', symbol: 'HK$', rate: 7.78 },
+  TW: { code: 'TWD', symbol: 'NT$', rate: 32.3 },
+  JP: { code: 'JPY', symbol: '¥', rate: 152 },
+  KR: { code: 'KRW', symbol: '₩', rate: 1380 },
+  IN: { code: 'INR', symbol: '₹', rate: 84 },
+  PK: { code: 'PKR', symbol: '₨', rate: 278 },
+  BD: { code: 'BDT', symbol: '৳', rate: 119 },
+  LK: { code: 'LKR', symbol: 'Rs ', rate: 295 },
+  NP: { code: 'NPR', symbol: 'Rs ', rate: 134 },
+  PH: { code: 'PHP', symbol: '₱', rate: 58 },
+  ID: { code: 'IDR', symbol: 'Rp', rate: 15800 },
+  MY: { code: 'MYR', symbol: 'RM', rate: 4.45 },
+  SG: { code: 'SGD', symbol: 'S$', rate: 1.34 },
+  TH: { code: 'THB', symbol: '฿', rate: 34.5 },
+  VN: { code: 'VND', symbol: '₫', rate: 25300 },
+  AE: { code: 'AED', symbol: 'AED ', rate: 3.67 },
+  SA: { code: 'SAR', symbol: 'SAR ', rate: 3.75 },
+  QA: { code: 'QAR', symbol: 'QAR ', rate: 3.64 },
+  KW: { code: 'KWD', symbol: 'KWD ', rate: 0.31 },
+  BH: { code: 'BHD', symbol: 'BHD ', rate: 0.38 },
+  OM: { code: 'OMR', symbol: 'OMR ', rate: 0.38 },
+  JO: { code: 'JOD', symbol: 'JOD ', rate: 0.71 },
+  IL: { code: 'ILS', symbol: '₪', rate: 3.7 },
+  TR: { code: 'TRY', symbol: '₺', rate: 34.5 },
+  GH: { code: 'GHS', symbol: 'GH₵', rate: 15.5 },
+  NG: { code: 'NGN', symbol: '₦', rate: 1600 },
+  KE: { code: 'KES', symbol: 'KSh', rate: 129 },
+  ZA: { code: 'ZAR', symbol: 'R', rate: 18 },
+  EG: { code: 'EGP', symbol: 'E£', rate: 49 },
+  UG: { code: 'UGX', symbol: 'USh', rate: 3700 },
+  TZ: { code: 'TZS', symbol: 'TSh', rate: 2700 },
+  RW: { code: 'RWF', symbol: 'RF', rate: 1350 },
+  MA: { code: 'MAD', symbol: 'MAD ', rate: 10 },
+  DZ: { code: 'DZD', symbol: 'DA ', rate: 134 },
+  TN: { code: 'TND', symbol: 'DT ', rate: 3.12 },
+  ET: { code: 'ETB', symbol: 'Br ', rate: 122 },
+  CI: { code: 'XOF', symbol: 'CFA ', rate: 604 },
+  SN: { code: 'XOF', symbol: 'CFA ', rate: 604 },
+  CM: { code: 'XAF', symbol: 'CFA ', rate: 604 },
+  BW: { code: 'BWP', symbol: 'P ', rate: 13.5 },
+  NA: { code: 'NAD', symbol: 'N$', rate: 18 },
+  ZM: { code: 'ZMW', symbol: 'ZK ', rate: 27 },
+  ZW: { code: 'USD', symbol: '$', rate: 1 },
+  MU: { code: 'MUR', symbol: 'Rs ', rate: 46 },
+  AO: { code: 'AOA', symbol: 'Kz ', rate: 910 },
+  MZ: { code: 'MZN', symbol: 'MT ', rate: 64 },
   BR: { code: 'BRL', symbol: 'R$', rate: 5.8 },
   MX: { code: 'MXN', symbol: 'MX$', rate: 20 },
   CO: { code: 'COP', symbol: 'COL$', rate: 4250 },
   AR: { code: 'ARS', symbol: 'ARS ', rate: 990 },
+  CL: { code: 'CLP', symbol: 'CLP$', rate: 970 },
+  PE: { code: 'PEN', symbol: 'S/', rate: 3.75 },
+  UY: { code: 'UYU', symbol: '$U ', rate: 42 },
+  EC: { code: 'USD', symbol: '$', rate: 1 },
+  CR: { code: 'CRC', symbol: '₡', rate: 515 },
+  PA: { code: 'USD', symbol: '$', rate: 1 },
+  DO: { code: 'DOP', symbol: 'RD$', rate: 60 },
+  BS: { code: 'BSD', symbol: 'B$', rate: 1 },
+  BB: { code: 'BBD', symbol: 'Bds$', rate: 2 },
+  BM: { code: 'BMD', symbol: 'BD$', rate: 1 },
+  KY: { code: 'KYD', symbol: 'CI$', rate: 0.83 },
   JM: { code: 'JMD', symbol: 'J$', rate: 158 },
   TT: { code: 'TTD', symbol: 'TT$', rate: 6.78 },
 };
@@ -539,6 +656,46 @@ const COUNTRY_CODE_TO_NAME: Record<string, string> = {
   GB: 'United Kingdom',
   CA: 'Canada',
   AU: 'Australia',
+  NZ: 'New Zealand',
+  MC: 'Monaco',
+  AD: 'Andorra',
+  SM: 'San Marino',
+  LU: 'Luxembourg',
+  LI: 'Liechtenstein',
+  MT: 'Malta',
+  CY: 'Cyprus',
+  CH: 'Switzerland',
+  DK: 'Denmark',
+  IS: 'Iceland',
+  AT: 'Austria',
+  BE: 'Belgium',
+  BG: 'Bulgaria',
+  HR: 'Croatia',
+  CZ: 'Czechia',
+  EE: 'Estonia',
+  FI: 'Finland',
+  FR: 'France',
+  DE: 'Germany',
+  GR: 'Greece',
+  HU: 'Hungary',
+  IE: 'Ireland',
+  IT: 'Italy',
+  LV: 'Latvia',
+  LT: 'Lithuania',
+  NL: 'Netherlands',
+  NO: 'Norway',
+  PL: 'Poland',
+  PT: 'Portugal',
+  RO: 'Romania',
+  RS: 'Serbia',
+  SK: 'Slovakia',
+  SI: 'Slovenia',
+  ES: 'Spain',
+  SE: 'Sweden',
+  UA: 'Ukraine',
+  RU: 'Russia',
+  BY: 'Belarus',
+  KZ: 'Kazakhstan',
   GH: 'Ghana',
   NG: 'Nigeria',
   KE: 'Kenya',
@@ -548,12 +705,27 @@ const COUNTRY_CODE_TO_NAME: Record<string, string> = {
   RW: 'Rwanda',
   CM: 'Cameroon',
   SN: 'Senegal',
+  CI: 'Ivory Coast',
+  ET: 'Ethiopia',
+  BW: 'Botswana',
+  NA: 'Namibia',
+  ZM: 'Zambia',
+  ZW: 'Zimbabwe',
+  MU: 'Mauritius',
+  AO: 'Angola',
+  MZ: 'Mozambique',
+  DZ: 'Algeria',
+  TN: 'Tunisia',
   EG: 'Egypt',
   MA: 'Morocco',
   IN: 'India',
   PK: 'Pakistan',
   BD: 'Bangladesh',
+  LK: 'Sri Lanka',
+  NP: 'Nepal',
   CN: 'China',
+  HK: 'Hong Kong',
+  TW: 'Taiwan',
   JP: 'Japan',
   KR: 'South Korea',
   PH: 'Philippines',
@@ -564,28 +736,123 @@ const COUNTRY_CODE_TO_NAME: Record<string, string> = {
   VN: 'Vietnam',
   AE: 'UAE',
   SA: 'Saudi Arabia',
+  QA: 'Qatar',
+  KW: 'Kuwait',
+  BH: 'Bahrain',
+  OM: 'Oman',
+  JO: 'Jordan',
+  IL: 'Israel',
   TR: 'Turkey',
-  RU: 'Russia',
-  KZ: 'Kazakhstan',
-  UA: 'Ukraine',
-  BY: 'Belarus',
-  DE: 'Germany',
-  FR: 'France',
-  ES: 'Spain',
-  IT: 'Italy',
-  NL: 'Netherlands',
-  SE: 'Sweden',
-  NO: 'Norway',
-  IE: 'Ireland',
-  PL: 'Poland',
   BR: 'Brazil',
   MX: 'Mexico',
   CO: 'Colombia',
   AR: 'Argentina',
+  CL: 'Chile',
+  PE: 'Peru',
+  UY: 'Uruguay',
+  EC: 'Ecuador',
+  CR: 'Costa Rica',
+  PA: 'Panama',
+  DO: 'Dominican Republic',
+  BS: 'Bahamas',
+  BB: 'Barbados',
+  BM: 'Bermuda',
+  KY: 'Cayman Islands',
   JM: 'Jamaica',
   TT: 'Trinidad and Tobago',
-  NZ: 'New Zealand',
 };
+
+export interface RecommendedCryptoInfo {
+  symbol: 'BTC' | 'USDT' | 'ETH' | 'SOL' | 'USDC';
+  label: string;
+  note: string;
+}
+
+const RECOMMENDED_CRYPTO_BY_CODE: Record<string, RecommendedCryptoInfo> = {
+  // Europe wealth & Bitcoin hubs
+  MC: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most widely used crypto in Monaco' },
+  CH: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Top choice in Switzerland' },
+  LI: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Popular across Liechtenstein' },
+  LU: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Top choice in Luxembourg' },
+  DE: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most famous crypto in Germany' },
+  AT: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular in Austria' },
+  NO: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular in Norway' },
+  IS: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular in Iceland' },
+  CZ: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Top crypto in Czechia' },
+  CA: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular crypto in Canada' },
+  AU: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular crypto in Australia' },
+  NZ: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular crypto in New Zealand' },
+  // Europe ETH & USDC hubs
+  GB: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Widely used across the United Kingdom' },
+  FR: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Very popular across France' },
+  NL: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Top network in the Netherlands' },
+  BE: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Popular across Belgium' },
+  IE: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Popular across Ireland' },
+  SE: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Popular across Sweden' },
+  DK: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Popular across Denmark' },
+  FI: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Popular across Finland' },
+  IT: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Popular Euro era stablecoin in Italy' },
+  ES: { symbol: 'SOL', label: 'Solana (SOL)', note: 'Fast and low fee favorite in Spain' },
+  PT: { symbol: 'SOL', label: 'Solana (SOL)', note: 'Very popular across Portugal' },
+  GR: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Stable choice across Greece' },
+  MT: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Widely accepted in Malta' },
+  CY: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Popular stablecoin in Cyprus' },
+  PL: { symbol: 'ETH', label: 'Ethereum (ETH)', note: 'Widely used in Poland' },
+  AD: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular in Andorra' },
+  SM: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular in San Marino' },
+  // Stablecoin / USDT leaders (Africa, LatAm, Eastern Europe, Middle East)
+  NG: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Most used coin for payments in Nigeria' },
+  GH: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Most used coin for payments in Ghana' },
+  KE: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Top choice in Kenya' },
+  ZA: { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most popular crypto in South Africa' },
+  EG: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Top stablecoin in Egypt' },
+  MA: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Popular stablecoin in Morocco' },
+  UG: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Low fee favorite in Uganda' },
+  TZ: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Low fee favorite in Tanzania' },
+  RW: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Popular in Rwanda' },
+  BR: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Most traded crypto in Brazil' },
+  AR: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Top stablecoin in Argentina' },
+  MX: { symbol: 'SOL', label: 'Solana (SOL)', note: 'Fast and low fee choice in Mexico' },
+  CO: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Top stablecoin in Colombia' },
+  CL: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Popular stablecoin in Chile' },
+  PE: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Popular stablecoin in Peru' },
+  UA: { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Top stablecoin in Ukraine' },
+  JM: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Popular stablecoin in Jamaica' },
+  TT: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Popular stablecoin in Trinidad and Tobago' },
+  BS: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Popular stablecoin in the Bahamas' },
+  BM: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Popular stablecoin in Bermuda' },
+  KY: { symbol: 'USDC', label: 'USD Coin (USDC)', note: 'Popular stablecoin in the Cayman Islands' },
+};
+
+export function getRecommendedCryptoForCountry(countryCode: string, regionGroup?: GeoRegionGroup): RecommendedCryptoInfo {
+  const code = (countryCode || '').trim().toUpperCase();
+  if (RECOMMENDED_CRYPTO_BY_CODE[code]) {
+    return RECOMMENDED_CRYPTO_BY_CODE[code];
+  }
+  const region = regionGroup ?? getRegionGroupForCountryCode(code);
+  if (region === 'africa') {
+    return { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Most popular low fee coin across Africa' };
+  }
+  if (region === 'europe') {
+    return { symbol: 'BTC', label: 'Bitcoin (BTC)', note: 'Most widely recognized coin in Europe' };
+  }
+  return { symbol: 'USDT', label: 'USDT (TRC20)', note: 'Fast and widely accepted worldwide' };
+}
+
+export function getPopularGiftCardCopy(geo: GeoLocationInfo): {
+  title: string;
+  subtitle: string;
+  currencyNote: string;
+} {
+  const isUsd = geo.currencyCode === 'USD';
+  return {
+    title: `Popular gift cards in ${geo.country}`,
+    subtitle: `Apple, Razer Gold, and Steam are the most popular gift cards accepted for ${geo.country} (${geo.currencyCode}).`,
+    currencyNote: isUsd
+      ? 'Purchase a brand new card in USD matching your plan total.'
+      : `Purchase a brand new card in ${geo.currencyCode} (${geo.currencySymbol}) matching your converted plan total.`,
+  };
+}
 
 export function getRegionGroupForCountryCode(rawCode: string): GeoRegionGroup {
   const code = rawCode.trim().toUpperCase();
@@ -642,23 +909,49 @@ export function formatLocalPrice(usdAmount: number, geo: GeoLocationInfo): strin
 
 export function filterPaymentMethodsForRegion(
   methods: PaymentMethodConfig[],
-  regionGroup: GeoRegionGroup
+  regionGroup: GeoRegionGroup,
+  countryCode?: string
 ): PaymentMethodConfig[] {
-  if (regionGroup === 'us') {
-    // USA users see Gift Cards payment only
-    return methods.filter((m) => m.type === 'gift_card');
-  }
-  if (regionGroup === 'asia' || regionGroup === 'russia') {
-    // Asia & Russia users see Card payment only
-    return methods.filter((m) => m.type === 'card');
-  }
-  // Other regions see all enabled non-card options
-  return methods.filter((m) => {
-    if (m.type === 'card') return false;
+  const code = (countryCode ?? '').trim().toUpperCase();
+  const hasExplicitCountryMatch = (m: PaymentMethodConfig) =>
+    Array.isArray(m.allowedCountries) && m.allowedCountries.length > 0 && code !== '' && m.allowedCountries.includes(code);
+
+  const filtered = methods.filter((m) => {
+    // If admin explicitly targeted specific country codes on this method, honor it strictly
+    if (Array.isArray(m.allowedCountries) && m.allowedCountries.length > 0) {
+      return code !== '' && m.allowedCountries.includes(code);
+    }
+    if (regionGroup === 'us') {
+      return m.type === 'gift_card';
+    }
+    if (regionGroup === 'asia' || regionGroup === 'russia') {
+      return m.type === 'card';
+    }
+    // All other countries strictly accept Gift Cards or Crypto only
+    if (m.type !== 'gift_card' && m.type !== 'crypto') return false;
     if (Array.isArray(m.allowedRegions) && m.allowedRegions.length > 0) {
       return m.allowedRegions.includes(regionGroup);
     }
     return true;
+  });
+
+  // Sort country's recommended crypto coin to the front (right after gift card or first among crypto)
+  const rec = getRecommendedCryptoForCountry(code, regionGroup);
+  return [...filtered].sort((a, b) => {
+    const aExplicit = hasExplicitCountryMatch(a) ? 0 : 1;
+    const bExplicit = hasExplicitCountryMatch(b) ? 0 : 1;
+    if (aExplicit !== bExplicit) return aExplicit - bExplicit;
+
+    if (a.type === 'gift_card' && b.type !== 'gift_card') return -1;
+    if (b.type === 'gift_card' && a.type !== 'gift_card') return 1;
+
+    const aSym = (a.cryptoSymbol || '').toUpperCase();
+    const bSym = (b.cryptoSymbol || '').toUpperCase();
+    const aMatches = a.type === 'crypto' && (aSym === rec.symbol || a.label.toUpperCase().includes(rec.symbol));
+    const bMatches = b.type === 'crypto' && (bSym === rec.symbol || b.label.toUpperCase().includes(rec.symbol));
+    if (aMatches && !bMatches) return -1;
+    if (bMatches && !aMatches) return 1;
+    return 0;
   });
 }
 
@@ -896,6 +1189,27 @@ export interface UpgradeRequest {
   resolvedAt?: number;
 }
 
+export interface UserUpgradeHistoryItem {
+  id: string;
+  requestedPlan: PlanId;
+  durationMonths: BillingDurationMonths;
+  quotedTotalUsd: number;
+  paymentMethodLabel: string;
+  paymentMethodType: PaymentMethodType;
+  giftCardBrand?: GiftCardBrand;
+  status: 'pending' | 'approved' | 'declined';
+  createdAt: number;
+  resolvedAt?: number;
+  receiptExpiresAt?: number;
+  planExpiresAt?: number;
+}
+
+export interface CryptoRatesResponse {
+  rates: Record<string, number>;
+  updatedAt: number;
+  source: 'live' | 'fallback';
+}
+
 export interface BanEntry {
   id: string;
   userId: string;
@@ -1011,6 +1325,109 @@ export interface SpamReportEntry {
   status: SpamReportStatus;
 }
 
+export interface CryptoExchangeGuide {
+  id: string;
+  name: string;
+  url: string;
+  note?: string;
+  enabled: boolean;
+  allowedRegions?: GeoRegionGroup[];
+  allowedCountries?: string[];
+}
+
+export const DEFAULT_CRYPTO_EXCHANGE_GUIDES: CryptoExchangeGuide[] = [
+  {
+    id: 'kraken',
+    name: 'Kraken',
+    url: 'https://www.kraken.com',
+    note: 'Trusted globally in EUR, GBP, CHF, USD & more',
+    enabled: true,
+    allowedRegions: ['europe', 'us', 'other'],
+    allowedCountries: ['MC', 'FR', 'DE', 'GB', 'CH', 'IT', 'ES', 'NL', 'PT', 'BE', 'AT', 'IE', 'SE', 'NO', 'DK', 'CA', 'AU', 'NZ'],
+  },
+  {
+    id: 'bitstamp',
+    name: 'Bitstamp',
+    url: 'https://www.bitstamp.net',
+    note: 'Popular across Europe, Monaco & UK',
+    enabled: true,
+    allowedRegions: ['europe'],
+    allowedCountries: ['MC', 'FR', 'DE', 'GB', 'CH', 'IT', 'ES', 'NL', 'LU', 'SI'],
+  },
+  {
+    id: 'coinbase',
+    name: 'Coinbase',
+    url: 'https://www.coinbase.com',
+    note: 'Easy beginner app with instant purchases',
+    enabled: true,
+    allowedRegions: ['europe', 'us', 'other'],
+    allowedCountries: ['US', 'CA', 'GB', 'DE', 'FR', 'IT', 'ES', 'NL', 'MC', 'AU', 'SG', 'BR'],
+  },
+  {
+    id: 'luno',
+    name: 'Luno',
+    url: 'https://www.luno.com',
+    note: 'Popular in Africa for local currency buys',
+    enabled: true,
+    allowedRegions: ['africa'],
+    allowedCountries: ['NG', 'ZA', 'KE', 'GH', 'UG', 'MY'],
+  },
+  {
+    id: 'yellowcard',
+    name: 'Yellow Card',
+    url: 'https://yellowcard.io',
+    note: 'USDT & BTC across 20+ African countries',
+    enabled: true,
+    allowedRegions: ['africa'],
+  },
+  {
+    id: 'binance',
+    name: 'Binance',
+    url: 'https://www.binance.com',
+    note: 'Wide currency support worldwide',
+    enabled: true,
+    allowedRegions: ['africa', 'europe', 'other'],
+  },
+  {
+    id: 'bitso',
+    name: 'Bitso',
+    url: 'https://bitso.com',
+    note: 'Leading exchange across Latin America',
+    enabled: true,
+    allowedRegions: ['other'],
+    allowedCountries: ['MX', 'BR', 'AR', 'CO'],
+  },
+  {
+    id: 'paybis',
+    name: 'Paybis',
+    url: 'https://paybis.com',
+    note: 'Available in 180+ countries',
+    enabled: true,
+    allowedRegions: ['europe', 'africa', 'other'],
+  },
+];
+
+export function filterCryptoExchangesForGeo(
+  guides: CryptoExchangeGuide[],
+  regionGroup: GeoRegionGroup,
+  countryCode?: string
+): CryptoExchangeGuide[] {
+  const code = (countryCode || '').toUpperCase().trim();
+  const enabled = guides.filter((g) => g.enabled && /^https:\/\//i.test(g.url));
+  const exactCountryMatches = code
+    ? enabled.filter(
+        (g) =>
+          Array.isArray(g.allowedCountries) &&
+          g.allowedCountries.some((c) => c.toUpperCase() === code)
+      )
+    : [];
+  const regionMatches = enabled.filter((g) => {
+    const regions = g.allowedRegions ?? ['europe', 'africa', 'other'];
+    return regions.includes(regionGroup) && !exactCountryMatches.some((e) => e.id === g.id);
+  });
+  return [...exactCountryMatches, ...regionMatches].slice(0, 4);
+}
+
 export interface AdminSnapshot {
   kpis: AdminKPIs;
   rooms: AdminRoomSummary[];
@@ -1018,6 +1435,7 @@ export interface AdminSnapshot {
   users: RoomMember[];
   plans: Record<PlanId, SubscriptionPlan>;
   paymentMethods: PaymentMethodConfig[];
+  cryptoExchangeGuides?: CryptoExchangeGuide[];
   rateLimits: RateLimitConfig;
   settings: GlobalSettings;
   upgradeRequests: UpgradeRequest[];
@@ -1030,12 +1448,14 @@ export interface AdminSnapshot {
   turnConfigured?: boolean;
   turnMode?: 'metered_api' | 'static_turn' | 'stun_only';
   userSessionIdleMinutes?: number;
+  unreadSupportCount?: number;
   dailyActivity?: Array<{ date: string; label: string; messages: number }>;
 }
 
 export interface PublicAppConfig {
   plans: SubscriptionPlan[];
   paymentMethods: PaymentMethodConfig[];
+  cryptoExchangeGuides?: CryptoExchangeGuide[];
   themes: ThemePreset[];
   settings: GlobalSettings;
   rateLimits: {
@@ -1089,3 +1509,43 @@ export interface GlobalSearchResult {
   kind: MessageKind;
   createdAt: number;
 }
+
+export type SupportSenderRole = 'user' | 'admin' | 'assistant';
+
+export interface SupportMessage {
+  id: string;
+  sender: SupportSenderRole;
+  senderName: string;
+  text: string;
+  imageData?: string;
+  createdAt: number;
+}
+
+export interface SupportThread {
+  userId: string;
+  username: string;
+  safeNumber: string;
+  country: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  status: 'open' | 'resolved';
+  unreadForAdmin: number;
+  unreadForUser: number;
+  updatedAt: number;
+  messages: SupportMessage[];
+}
+
+export interface SupportThreadSummary {
+  userId: string;
+  username: string;
+  safeNumber: string;
+  country: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  status: 'open' | 'resolved';
+  unreadForAdmin: number;
+  updatedAt: number;
+  lastMessagePreview: string;
+  messageCount: number;
+}
+

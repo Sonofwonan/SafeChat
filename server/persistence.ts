@@ -658,7 +658,9 @@ export const persistence = {
       | 'spamReports'
       | 'userChatPrefs'
       | 'roomPolicies'
-      | 'statusUpdates',
+      | 'statusUpdates'
+      | 'supportThreads'
+      | 'cryptoExchangeGuides',
     value:
       | GlobalSettings
       | RateLimitConfig

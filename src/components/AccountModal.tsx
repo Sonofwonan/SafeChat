@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Bell, Ban, Camera, Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Lock, LogOut, MonitorSmartphone, QrCode, RefreshCw, Save, Shield, ShieldAlert, Trash2, UserCircle2, X } from 'lucide-react';
-import type { ActiveSessionInfo, BlockedContactEntry, GlobalSettings, UserProfile } from '../../shared/types';
+import type { ActiveSessionInfo, BlockedContactEntry, GlobalSettings, PlanId, UserProfile } from '../../shared/types';
 import { COUNTRY_OPTIONS, formatSafeNumber, getEffectiveMediaPermissions } from '../../shared/types';
 import { compressAvatarFile } from '../lib/ws';
 import {
@@ -27,6 +27,8 @@ interface AccountModalProps {
   open: boolean;
   profile: UserProfile;
   settings?: GlobalSettings;
+  currentPlanId?: PlanId;
+  onOpenPlan?: (tab: 'plan' | 'status') => void;
   sessionToken: string;
   onClose: () => void;
   onProfileUpdated: (profile: UserProfile) => void;
@@ -38,6 +40,8 @@ export function AccountModal({
   open,
   profile,
   settings,
+  currentPlanId = 'free',
+  onOpenPlan,
   sessionToken,
   onClose,
   onProfileUpdated,
@@ -364,12 +368,41 @@ export function AccountModal({
                     size="md"
                   />
                   <div className="min-w-0">
-                    <p className="truncate font-display text-sm font-bold text-[#0F172A] dark:text-white">
-                      {profile.fullName}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                        {profile.fullName}
+                      </p>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none ${
+                          currentPlanId === 'free'
+                            ? 'bg-[#E2E8F0] text-[#475569] dark:bg-[#1E2430] dark:text-[#CBD5E1]'
+                            : currentPlanId === 'business'
+                            ? 'bg-[#16A34A]/15 text-[#15803D] dark:text-[#4ADE80]'
+                            : 'bg-[#0084FF]/15 text-[#0084FF]'
+                        }`}
+                      >
+                        {currentPlanId === 'free'
+                          ? 'Free'
+                          : currentPlanId === 'business'
+                          ? 'Plus'
+                          : 'Standard'}
+                      </span>
+                    </div>
                     <p className="font-mono text-xs font-semibold tabular-nums text-[#0084FF]">
                       {formatSafeNumber(profile.safeNumber)}
                     </p>
+                    {onOpenPlan && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenPlan(currentPlanId === 'free' ? 'plan' : 'status');
+                        }}
+                        className="mt-1 text-[11px] font-semibold text-[#0084FF] hover:underline"
+                      >
+                        {currentPlanId === 'free' ? 'Upgrade plan' : 'View plan and payment status'}
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">

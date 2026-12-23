@@ -31,15 +31,19 @@ import {
   Link2,
   UserPlus,
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Camera,
   Clock,
   Film,
+  Headphones,
   SlidersHorizontal,
 } from 'lucide-react';
 import type {
   AdminAccountSummary,
   AdminSnapshot,
   ChatMessage,
+  CryptoExchangeGuide,
   GeoRegionGroup,
   GlobalSettings,
   PaymentMethodConfig,
@@ -48,6 +52,8 @@ import type {
   RateLimitConfig,
   RoomPublicState,
   SubscriptionPlan,
+  SupportThread,
+  SupportThreadSummary,
   ThemeId,
 } from '../../shared/types';
 import {
@@ -67,6 +73,7 @@ import { Avatar } from './Avatar';
 type AdminTab =
   | 'overview'
   | 'monitor'
+  | 'support'
   | 'rate_limits'
   | 'subscriptions'
   | 'users'
@@ -92,6 +99,7 @@ const REGION_OPTIONS: Array<{ id: GeoRegionGroup; label: string }> = [
 const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'monitor', label: 'Conversations', icon: MessageSquare },
+  { id: 'support', label: 'Support', icon: Headphones },
   { id: 'rate_limits', label: 'Limits & Safety', icon: Gauge },
   { id: 'subscriptions', label: 'Subscriptions', icon: CreditCard },
   { id: 'users', label: 'Accounts & Bans', icon: Users },
@@ -179,8 +187,27 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [proofPreview, setProofPreview] = useState<{ src: string; label: string } | null>(null);
 
+  // Support Inbox state
+  const [supportThreads, setSupportThreads] = useState<SupportThreadSummary[]>([]);
+  const [activeSupportUserId, setActiveSupportUserId] = useState<string | null>(null);
+  const [activeSupportThread, setActiveSupportThread] = useState<SupportThread | null>(null);
+  const [supportReplyDraft, setSupportReplyDraft] = useState('');
+  const [supportBusy, setSupportBusy] = useState(false);
+
+  // Crypto Exchange Guides state
+  const [exchangesDraft, setExchangesDraft] = useState<CryptoExchangeGuide[] | null>(null);
+  const [newExchange, setNewExchange] = useState({
+    name: '',
+    url: '',
+    note: '',
+    allowedCountries: '',
+    allowedRegions: ['europe', 'africa', 'other'] as GeoRegionGroup[],
+  });
+
   const selectedRoomRef = useRef<string | null>(null);
   selectedRoomRef.current = selectedRoomId;
+  const activeSupportUserRef = useRef<string | null>(null);
+  activeSupportUserRef.current = activeSupportUserId;
   const refreshSnapshotRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
 
   function showToast(text: string, tone: 'success' | 'error' = 'success') {
@@ -226,6 +253,15 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     );
     setMethodsDraft((prev) =>
       force || !prev ? next.paymentMethods.map((pm) => ({ ...pm })) : prev
+    );
+    setExchangesDraft((prev) =>
+      force || !prev
+        ? (next.cryptoExchangeGuides ?? []).map((g) => ({
+            ...g,
+            allowedRegions: g.allowedRegions ? [...g.allowedRegions] : ['europe', 'africa', 'other'],
+            allowedCountries: g.allowedCountries ? [...g.allowedCountries] : [],
+          }))
+        : prev
     );
   }
 
@@ -287,6 +323,22 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               }
               return { ...prev, messages: [...prev.messages, msg] };
             });
+          }
+        } else if (data.type === 'support:updated') {
+          adminFetch('/api/admin/support/threads')
+            .then((d) => {
+              if (!closed && Array.isArray(d.threads)) {
+                setSupportThreads(d.threads as SupportThreadSummary[]);
+              }
+            })
+            .catch(() => {});
+          const updatedUid = typeof data.userId === 'string' ? data.userId : '';
+          if (updatedUid && activeSupportUserRef.current === updatedUid) {
+            adminFetch(`/api/admin/support/${encodeURIComponent(updatedUid)}`)
+              .then((d) => {
+                if (!closed && d.thread) setActiveSupportThread(d.thread as SupportThread);
+              })
+              .catch(() => {});
           }
         }
       };
@@ -515,6 +567,53 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     }
   }
 
+  async function movePaymentMethod(idx: number, direction: -1 | 1) {
+    if (!methodsDraft) return;
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= methodsDraft.length) return;
+    const next = [...methodsDraft];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    setMethodsDraft(next);
+    try {
+      await adminFetch('/api/admin/payment-methods/reorder', {
+        method: 'POST',
+        body: JSON.stringify({ orderedIds: next.map((m) => m.id) }),
+      });
+      await refreshSnapshot();
+      showToast('Payment method order updated.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not reorder payment methods.', 'error');
+    }
+  }
+
+  async function duplicatePaymentMethod(method: PaymentMethodConfig) {
+    try {
+      const data = await adminFetch('/api/admin/payment-methods', {
+        method: 'POST',
+        body: JSON.stringify({
+          label: `${method.label} Copy`,
+          type: method.type,
+          enabled: false,
+          networkOrRegion: method.networkOrRegion,
+          instructions: method.instructions,
+          requiresProofCode: method.requiresProofCode,
+          proofLabel: method.proofLabel,
+          allowedRegions: method.allowedRegions ?? [],
+          allowedCountries: method.allowedCountries ?? [],
+          cryptoSymbol: method.cryptoSymbol ?? '',
+          currencyHint: method.currencyHint ?? '',
+          badgeText: method.badgeText ?? '',
+        }),
+      });
+      setMethodsDraft((prev) => [...(prev ?? []), data.paymentMethod as PaymentMethodConfig]);
+      await refreshSnapshot();
+      showToast(`Duplicated ${method.label}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not duplicate payment method.', 'error');
+    }
+  }
+
   async function deletePaymentMethod(id: string) {
     try {
       await adminFetch(`/api/admin/payment-methods/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -523,6 +622,134 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       showToast('Payment method removed.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not remove payment method.', 'error');
+    }
+  }
+
+  async function saveExchangeGuide(guide: CryptoExchangeGuide) {
+    try {
+      await adminFetch(`/api/admin/crypto-exchanges/${encodeURIComponent(guide.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: guide.name,
+          url: guide.url,
+          note: guide.note ?? '',
+          enabled: guide.enabled,
+          allowedRegions: guide.allowedRegions ?? ['europe', 'africa', 'other'],
+          allowedCountries: guide.allowedCountries ?? [],
+        }),
+      });
+      await refreshSnapshot();
+      showToast(`Saved ${guide.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save exchange link.', 'error');
+    }
+  }
+
+  async function addExchangeGuide(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newExchange.name.trim() || !newExchange.url.trim()) {
+      showToast('Enter an exchange name and https:// URL.', 'error');
+      return;
+    }
+    try {
+      const codes = newExchange.allowedCountries
+        .split(/[,\s]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const data = await adminFetch('/api/admin/crypto-exchanges', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newExchange.name.trim(),
+          url: newExchange.url.trim(),
+          note: newExchange.note.trim(),
+          enabled: true,
+          allowedRegions: newExchange.allowedRegions,
+          allowedCountries: codes,
+        }),
+      });
+      setExchangesDraft((prev) => [...(prev ?? []), data.guide as CryptoExchangeGuide]);
+      setNewExchange({
+        name: '',
+        url: '',
+        note: '',
+        allowedCountries: '',
+        allowedRegions: ['europe', 'africa', 'other'],
+      });
+      await refreshSnapshot();
+      showToast('Added crypto exchange link.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not add exchange link.', 'error');
+    }
+  }
+
+  async function deleteExchangeGuide(id: string) {
+    try {
+      await adminFetch(`/api/admin/crypto-exchanges/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setExchangesDraft((prev) => (prev ? prev.filter((g) => g.id !== id) : prev));
+      await refreshSnapshot();
+      showToast('Exchange link removed.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove exchange link.', 'error');
+    }
+  }
+
+  async function loadSupportThreads() {
+    try {
+      const d = await adminFetch('/api/admin/support/threads');
+      if (Array.isArray(d.threads)) {
+        setSupportThreads(d.threads as SupportThreadSummary[]);
+      }
+    } catch {
+      // silent
+    }
+  }
+
+  async function openSupportThread(userId: string) {
+    setActiveSupportUserId(userId);
+    try {
+      const d = await adminFetch(`/api/admin/support/${encodeURIComponent(userId)}`);
+      if (d.thread) {
+        setActiveSupportThread(d.thread as SupportThread);
+        await loadSupportThreads();
+        await refreshSnapshot();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not open support chat.', 'error');
+    }
+  }
+
+  async function sendSupportReply(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeSupportUserId || !supportReplyDraft.trim() || supportBusy) return;
+    setSupportBusy(true);
+    try {
+      const d = await adminFetch(`/api/admin/support/${encodeURIComponent(activeSupportUserId)}/reply`, {
+        method: 'POST',
+        body: JSON.stringify({ text: supportReplyDraft.trim() }),
+      });
+      if (d.thread) setActiveSupportThread(d.thread as SupportThread);
+      setSupportReplyDraft('');
+      await loadSupportThreads();
+      showToast('Support reply sent live.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not send reply.', 'error');
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
+  async function setSupportThreadStatus(userId: string, status: 'open' | 'resolved') {
+    try {
+      const d = await adminFetch(`/api/admin/support/${encodeURIComponent(userId)}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      });
+      if (d.thread) setActiveSupportThread(d.thread as SupportThread);
+      await loadSupportThreads();
+      await refreshSnapshot();
+      showToast(`Support chat marked ${status}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update status.', 'error');
     }
   }
 
@@ -1151,7 +1378,10 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setTab(item.id);
+                  if (item.id === 'support') void loadSupportThreads();
+                }}
                 className={`flex shrink-0 items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium whitespace-nowrap transition-colors ${
                   active
                     ? 'bg-[#0084FF]/10 text-[#0084FF]'
@@ -1165,6 +1395,11 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                 {item.id === 'subscriptions' && pendingUpgrades > 0 && (
                   <span className="font-mono text-xs font-semibold tabular-nums text-[#D97706]">
                     {pendingUpgrades}
+                  </span>
+                )}
+                {item.id === 'support' && (snapshot?.unreadSupportCount ?? 0) > 0 && (
+                  <span className="rounded-full bg-[#0084FF] px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-white">
+                    {snapshot?.unreadSupportCount}
                   </span>
                 )}
               </button>
@@ -2382,9 +2617,9 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                   Accepted payment methods
                 </h2>
                 <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                  Only enabled methods appear to users. Live regional routing applies automatically:{' '}
+                  Only enabled methods appear to users. Regional routing applies automatically:{' '}
                   <span className="font-semibold text-[#1C1E21] dark:text-[#E5E7EB]">
-                    USA shows Gift Cards only · Asia &amp; Russia show Card only · Other regions show enabled non-card methods.
+                    USA shows Gift Cards only · Asia &amp; Russia show Card only · All other countries show Gift Cards and Crypto matched to their country and currency.
                   </span>
                 </p>
 
@@ -2443,7 +2678,36 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                           </select>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => void movePaymentMethod(idx, -1)}
+                            className="rounded-lg border border-[#E4E6EB] p-1.5 text-[#65676B] hover:bg-[#F0F2F5] disabled:opacity-35 dark:border-[#2A2E35] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26]"
+                            title="Move up"
+                            aria-label={`Move ${method.label} up`}
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === (methodsDraft?.length ?? 1) - 1}
+                            onClick={() => void movePaymentMethod(idx, 1)}
+                            className="rounded-lg border border-[#E4E6EB] p-1.5 text-[#65676B] hover:bg-[#F0F2F5] disabled:opacity-35 dark:border-[#2A2E35] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26]"
+                            title="Move down"
+                            aria-label={`Move ${method.label} down`}
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void duplicatePaymentMethod(method)}
+                            className="rounded-lg border border-[#E4E6EB] p-1.5 text-[#65676B] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26]"
+                            title="Duplicate method"
+                            aria-label={`Duplicate ${method.label}`}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -2529,6 +2793,93 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                         }
                         className="mt-2.5 w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] p-2.5 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                       />
+                      <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <input
+                          type="text"
+                          value={method.cryptoSymbol ?? ''}
+                          onChange={(e) =>
+                            setMethodsDraft((prev) =>
+                              prev
+                                ? prev.map((m, i) =>
+                                    i === idx ? { ...m, cryptoSymbol: e.target.value.toUpperCase() } : m
+                                  )
+                                : prev
+                            )
+                          }
+                          placeholder="Coin symbol (e.g. BTC, USDT, ETH)"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={method.currencyHint ?? ''}
+                          onChange={(e) =>
+                            setMethodsDraft((prev) =>
+                              prev
+                                ? prev.map((m, i) =>
+                                    i === idx ? { ...m, currencyHint: e.target.value.toUpperCase() } : m
+                                  )
+                                : prev
+                            )
+                          }
+                          placeholder="Currency hint (e.g. EUR, GBP)"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={method.badgeText ?? ''}
+                          onChange={(e) =>
+                            setMethodsDraft((prev) =>
+                              prev
+                                ? prev.map((m, i) => (i === idx ? { ...m, badgeText: e.target.value } : m))
+                                : prev
+                            )
+                          }
+                          placeholder="Custom badge (e.g. Fastest)"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                        />
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                        <input
+                          type="text"
+                          value={(method.allowedCountries ?? []).join(', ')}
+                          onChange={(e) => {
+                            const codes = e.target.value
+                              .split(/[,\s]+/)
+                              .map((s) => s.trim().toUpperCase())
+                              .filter(Boolean);
+                            setMethodsDraft((prev) =>
+                              prev
+                                ? prev.map((m, i) => (i === idx ? { ...m, allowedCountries: codes } : m))
+                                : prev
+                            );
+                          }}
+                          placeholder="Specific countries ISO (e.g. MC, FR, GB) or blank for region"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                        />
+                        {!isGiftCard && (
+                          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 py-1.5 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26]">
+                            <input
+                              type="checkbox"
+                              checked={method.requiresProofCode}
+                              onChange={(e) =>
+                                setMethodsDraft((prev) =>
+                                  prev
+                                    ? prev.map((m, i) =>
+                                        i === idx ? { ...m, requiresProofCode: e.target.checked } : m
+                                      )
+                                    : prev
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-[#0084FF]"
+                            />
+                            <span className="text-[#1C1E21] dark:text-[#E5E7EB]">
+                              Require proof code / TXID on checkout
+                            </span>
+                          </label>
+                        )}
+                      </div>
+
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           {isGiftCard ? (
@@ -2537,7 +2888,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                             </span>
                           ) : isCard ? (
                             <span className="font-medium text-[#0084FF]">
-                              Routing override: shown only in Asia &amp; Russia (hidden in other regions)
+                              Shown in Asia &amp; Russia (or override with ISO country codes above)
                             </span>
                           ) : (
                             <>
@@ -2548,7 +2899,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                 (reg) => reg.id === 'europe' || reg.id === 'africa' || reg.id === 'other'
                               ).map((reg) => {
                                 const currentRegions =
-                                  method.allowedRegions ?? ['us', 'asia', 'russia', 'europe', 'africa', 'other'];
+                                  method.allowedRegions ?? ['europe', 'africa', 'other'];
                                 const checked = currentRegions.includes(reg.id);
                                 return (
                                   <label key={reg.id} className="inline-flex cursor-pointer items-center gap-1">
@@ -2651,6 +3002,191 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>Add Method</span>
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {/* Editable Crypto Exchange Buying Guides */}
+              <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[#1C1E21] dark:text-white">
+                      Crypto Exchange Buying Links (Shown on Checkout)
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                      Customize trusted crypto exchanges shown to users by region or ISO country code (for example MC, FR, NG, ZA, BR). All links must use https://.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-3">
+                  {(exchangesDraft ?? []).map((guide, idx) => (
+                    <div
+                      key={guide.id}
+                      className="rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3.5 dark:border-[#2A2E35] dark:bg-[#191C23]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#1C1E21] dark:text-white">
+                          <input
+                            type="checkbox"
+                            checked={guide.enabled}
+                            onChange={(e) =>
+                              setExchangesDraft((prev) =>
+                                prev ? prev.map((g, i) => (i === idx ? { ...g, enabled: e.target.checked } : g)) : prev
+                              )
+                            }
+                            className="h-3.5 w-3.5 accent-[#0084FF]"
+                          />
+                          <span>{guide.name || 'Exchange'}</span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void saveExchangeGuide(guide)}
+                            className="min-h-[30px] rounded-lg bg-[#0084FF] px-3 text-[11px] font-semibold text-white hover:bg-[#0073E0]"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteExchangeGuide(guide.id)}
+                            title="Delete exchange link"
+                            className="flex h-[30px] w-[30px] items-center justify-center rounded-lg border border-[#E4E6EB] text-[#65676B] hover:border-[#DC2626]/40 hover:text-[#DC2626] dark:border-[#2A2E35]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-2.5 grid grid-cols-1 gap-2 md:grid-cols-3">
+                        <input
+                          type="text"
+                          value={guide.name}
+                          onChange={(e) =>
+                            setExchangesDraft((prev) =>
+                              prev ? prev.map((g, i) => (i === idx ? { ...g, name: e.target.value } : g)) : prev
+                            )
+                          }
+                          placeholder="Exchange name"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-3 text-xs dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
+                        />
+                        <input
+                          type="url"
+                          value={guide.url}
+                          onChange={(e) =>
+                            setExchangesDraft((prev) =>
+                              prev ? prev.map((g, i) => (i === idx ? { ...g, url: e.target.value } : g)) : prev
+                            )
+                          }
+                          placeholder="https://example.com"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-3 font-mono text-xs md:col-span-2 dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
+                        />
+                      </div>
+                      <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
+                        <input
+                          type="text"
+                          value={guide.note ?? ''}
+                          onChange={(e) =>
+                            setExchangesDraft((prev) =>
+                              prev ? prev.map((g, i) => (i === idx ? { ...g, note: e.target.value } : g)) : prev
+                            )
+                          }
+                          placeholder="Short helper tooltip (optional)"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-3 text-xs dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={(guide.allowedCountries ?? []).join(', ')}
+                          onChange={(e) => {
+                            const codes = e.target.value
+                              .split(/[,\s]+/)
+                              .map((s) => s.trim().toUpperCase())
+                              .filter(Boolean);
+                            setExchangesDraft((prev) =>
+                              prev ? prev.map((g, i) => (i === idx ? { ...g, allowedCountries: codes } : g)) : prev
+                            );
+                          }}
+                          placeholder="Countries ISO (e.g. MC, FR, GB, NG)"
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-3 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
+                        />
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="font-semibold text-[#65676B] dark:text-[#A0A6AE]">Regions:</span>
+                        {REGION_OPTIONS.filter(
+                          (reg) => reg.id === 'europe' || reg.id === 'africa' || reg.id === 'other' || reg.id === 'us'
+                        ).map((reg) => {
+                          const currentRegions = guide.allowedRegions ?? ['europe', 'africa', 'other'];
+                          const checked = currentRegions.includes(reg.id);
+                          return (
+                            <label key={reg.id} className="inline-flex cursor-pointer items-center gap-1">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const nextRegions = e.target.checked
+                                    ? Array.from(new Set([...currentRegions, reg.id]))
+                                    : currentRegions.filter((r) => r !== reg.id);
+                                  setExchangesDraft((prev) =>
+                                    prev
+                                      ? prev.map((g, i) =>
+                                          i === idx ? { ...g, allowedRegions: nextRegions } : g
+                                        )
+                                      : prev
+                                  );
+                                }}
+                                className="h-3 w-3 accent-[#0084FF]"
+                              />
+                              <span className="text-[#1C1E21] dark:text-[#E5E7EB]">{reg.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <form
+                  onSubmit={(e) => void addExchangeGuide(e)}
+                  className="mt-4 rounded-xl border border-dashed border-[#E4E6EB] p-4 dark:border-[#2A2E35]"
+                >
+                  <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">Add crypto exchange link</p>
+                  <div className="mt-2.5 grid grid-cols-1 gap-2 md:grid-cols-3">
+                    <input
+                      type="text"
+                      value={newExchange.name}
+                      onChange={(e) => setNewExchange({ ...newExchange, name: e.target.value })}
+                      placeholder="Exchange name (e.g. Kraken)"
+                      className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    />
+                    <input
+                      type="url"
+                      value={newExchange.url}
+                      onChange={(e) => setNewExchange({ ...newExchange, url: e.target.value })}
+                      placeholder="https://www.kraken.com"
+                      className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs md:col-span-2 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    />
+                  </div>
+                  <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-3">
+                    <input
+                      type="text"
+                      value={newExchange.note}
+                      onChange={(e) => setNewExchange({ ...newExchange, note: e.target.value })}
+                      placeholder="Short tip (optional)"
+                      className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    />
+                    <input
+                      type="text"
+                      value={newExchange.allowedCountries}
+                      onChange={(e) => setNewExchange({ ...newExchange, allowedCountries: e.target.value })}
+                      placeholder="Countries ISO (e.g. MC, FR)"
+                      className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg bg-[#0084FF] px-4 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add Exchange</span>
                     </button>
                   </div>
                 </form>
@@ -3244,6 +3780,198 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     </button>
                   </div>
                 </div>
+              </div>
+            </div>
+          ) : tab === 'support' ? (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="rounded-xl border border-[#E4E6EB] bg-white lg:col-span-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                <div className="flex items-center justify-between border-b border-[#E4E6EB] px-4 py-3 dark:border-[#2A2E35]">
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                      Support inbox
+                    </h2>
+                    <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                      {supportThreads.length} conversation{supportThreads.length === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadSupportThreads()}
+                    className="rounded-lg border border-[#E4E6EB] p-1.5 text-[#65676B] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:text-[#A0A6AE]"
+                    title="Refresh inbox"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-[65vh] divide-y divide-[#E4E6EB] overflow-y-auto dark:divide-[#2A2E35]">
+                  {supportThreads.length === 0 ? (
+                    <p className="px-4 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                      No user support messages yet.
+                    </p>
+                  ) : (
+                    supportThreads.map((t) => {
+                      const active = activeSupportUserId === t.userId;
+                      return (
+                        <button
+                          key={t.userId}
+                          type="button"
+                          onClick={() => void openSupportThread(t.userId)}
+                          className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors ${
+                            active
+                              ? 'bg-[#0084FF]/10'
+                              : 'hover:bg-[#F8F9FB] dark:hover:bg-[#191C23]'
+                          }`}
+                        >
+                          <Avatar name={t.username} color={t.avatarColor} imageUrl={t.avatarUrl} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-xs font-semibold text-[#1C1E21] dark:text-white">
+                                {t.username}
+                              </span>
+                              {t.unreadForAdmin > 0 ? (
+                                <span className="rounded-full bg-[#0084FF] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                  {t.unreadForAdmin}
+                                </span>
+                              ) : (
+                                <span
+                                  className={`text-[10px] font-medium ${
+                                    t.status === 'resolved' ? 'text-[#16A34A]' : 'text-[#D97706]'
+                                  }`}
+                                >
+                                  {t.status}
+                                </span>
+                              )}
+                            </div>
+                            <p className="truncate text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">
+                              {formatSafeNumber(t.safeNumber)}
+                              {t.country ? ` · ${t.country}` : ''}
+                            </p>
+                            <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                              {t.lastMessagePreview}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="flex min-h-[480px] flex-col rounded-xl border border-[#E4E6EB] bg-white lg:col-span-8 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                {!activeSupportThread ? (
+                  <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                    <Headphones className="mb-2 h-8 w-8 text-[#0084FF]/60" />
+                    <p>Select a user conversation on the left to reply live.</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-4 py-3 dark:border-[#2A2E35]">
+                      <div className="flex items-center gap-2.5">
+                        <Avatar
+                          name={activeSupportThread.username}
+                          color={activeSupportThread.avatarColor}
+                          imageUrl={activeSupportThread.avatarUrl}
+                          size="sm"
+                        />
+                        <div>
+                          <p className="text-xs font-bold text-[#1C1E21] dark:text-white">
+                            {activeSupportThread.username}
+                          </p>
+                          <p className="font-mono text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">
+                            {formatSafeNumber(activeSupportThread.safeNumber)}
+                            {activeSupportThread.country ? ` · ${activeSupportThread.country}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void setSupportThreadStatus(
+                            activeSupportThread.userId,
+                            activeSupportThread.status === 'resolved' ? 'open' : 'resolved'
+                          )
+                        }
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                          activeSupportThread.status === 'resolved'
+                            ? 'border border-[#D97706]/40 bg-[#D97706]/10 text-[#D97706]'
+                            : 'bg-[#16A34A]/15 text-[#15803D] dark:text-[#4ADE80]'
+                        }`}
+                      >
+                        {activeSupportThread.status === 'resolved' ? 'Reopen chat' : 'Mark resolved'}
+                      </button>
+                    </div>
+                    <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+                      {activeSupportThread.messages.map((msg) => {
+                        const isUser = msg.sender === 'user';
+                        return (
+                          <div key={msg.id} className={`flex flex-col ${isUser ? 'items-start' : 'items-end'}`}>
+                            <span className="mb-0.5 px-1 text-[10px] font-semibold text-[#65676B] dark:text-[#8E95A0]">
+                              {msg.sender === 'admin'
+                                ? 'Support Team'
+                                : msg.sender === 'assistant'
+                                ? 'Quick Help'
+                                : activeSupportThread.username}
+                            </span>
+                            <div
+                              className={`max-w-[80%] overflow-hidden rounded-2xl text-xs leading-relaxed ${
+                                isUser
+                                  ? 'rounded-bl-md bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F242E] dark:text-[#F0F2F5]'
+                                  : msg.sender === 'admin'
+                                  ? 'rounded-br-md bg-[#0084FF] text-white'
+                                  : 'rounded-br-md border border-[#0084FF]/25 bg-[#0084FF]/10 text-[#1C1E21] dark:text-[#E5E7EB]'
+                              }`}
+                            >
+                              {msg.imageData && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setProofPreview({
+                                      src: msg.imageData || '',
+                                      label: `${activeSupportThread.username} screenshot`,
+                                    })
+                                  }
+                                  className="block w-full bg-black/10"
+                                >
+                                  <img
+                                    src={msg.imageData}
+                                    alt="User screenshot"
+                                    className="max-h-56 w-full object-cover"
+                                  />
+                                </button>
+                              )}
+                              {!(msg.imageData && msg.text === 'Screenshot attached') && (
+                                <div className="px-3.5 py-2">{msg.text}</div>
+                              )}
+                            </div>
+                            <span className="mt-0.5 px-1 text-[10px] text-[#8E95A0]">
+                              {formatTime(msg.createdAt)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <form
+                      onSubmit={sendSupportReply}
+                      className="flex items-center gap-2 border-t border-[#E4E6EB] p-3 dark:border-[#2A2E35]"
+                    >
+                      <input
+                        type="text"
+                        value={supportReplyDraft}
+                        onChange={(e) => setSupportReplyDraft(e.target.value)}
+                        placeholder="Write a reply as Support Team..."
+                        className="min-h-[38px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={supportBusy || !supportReplyDraft.trim()}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-4 text-xs font-semibold text-white hover:bg-[#0073E0] disabled:opacity-40"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>Send</span>
+                      </button>
+                    </form>
+                  </>
+                )}
               </div>
             </div>
           ) : tab === 'audit' ? (
