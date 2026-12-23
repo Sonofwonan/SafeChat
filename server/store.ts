@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type {
+  ActiveSessionInfo,
   AdminAccountSummary,
   AdminKPIs,
   AdminRoomSummary,
@@ -7,6 +8,7 @@ import type {
   AuditEntry,
   AuditSeverity,
   BanEntry,
+  BlockedContactEntry,
   BroadcastBanner,
   ChatMessage,
   ConversationItem,
@@ -21,6 +23,8 @@ import type {
   RateLimitConfig,
   RoomMember,
   RoomPublicState,
+  SpamReportEntry,
+  SpamReportStatus,
   SubscriptionPlan,
   ThemeId,
   UpgradeRequest,
@@ -236,7 +240,7 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   defaultTheme: 'messenger',
   upgradeHeadline: 'Unlock full private chat',
   upgradeSubtitle: 'Choose a plan starting from 3 months. Once one person subscribes, the other can reply and answer calls freely.',
-  welcomeNotice: 'Private 1-on-1 conversations and invite-only groups with your dedicated SafeChat number.',
+  welcomeNotice: 'Private one on one conversations and invite only groups with your dedicated SafeChat number.',
 };
 
 function makeId(prefix = 'id'): string {
@@ -338,7 +342,10 @@ function toPublicUser(account: StoredAccountRecord): PublicUserProfile {
   };
 }
 
-function toOwnerProfile(account: StoredAccountRecord): UserProfile {
+function toOwnerProfile(
+  account: StoredAccountRecord,
+  extra?: { hasRecoveryKey?: boolean; blockedUserIds?: string[] }
+): UserProfile {
   return {
     userId: account.userId,
     fullName: account.fullName,
@@ -354,6 +361,8 @@ function toOwnerProfile(account: StoredAccountRecord): UserProfile {
     uploadedVideoEnabled: account.uploadedVideoEnabled !== false,
     resolutionToggleEnabled: account.resolutionToggleEnabled !== false,
     privacy: normalizePrivacySettings(account.privacy),
+    hasRecoveryKey: Boolean(extra?.hasRecoveryKey),
+    blockedUserIds: extra?.blockedUserIds ?? [],
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   };
@@ -390,7 +399,10 @@ export class SafeChatStore {
   private restrictedUsers = new Set<string>();
   public accountsByUserId = new Map<string, StoredAccountRecord>();
   public userIdBySafeNumber = new Map<string, string>();
-  private userSessions = new Map<string, { userId: string; expiresAt: number; createdAt: number; lastPersistedAt?: number }>(); // tokenHash -> session
+  private userSessions = new Map<
+    string,
+    { userId: string; expiresAt: number; createdAt: number; lastPersistedAt?: number; lastActiveAt?: number; deviceLabel?: string }
+  >(); // tokenHash -> session
   private conversationsByUserId = new Map<string, Map<string, ConversationItem>>(); // userId -> (roomId -> item)
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>(); // safeNumber -> failure state
   private pushSubscriptionsByUser = new Map<
@@ -403,6 +415,11 @@ export class SafeChatStore {
     { cameraObsEnabled: boolean; uploadedVideoEnabled: boolean; resolutionToggleEnabled: boolean }
   >();
   private userPrivacySettings = new Map<string, UserPrivacySettings>();
+  private userSecurityMeta = new Map<
+    string,
+    { recoveryKeySalt?: string; recoveryKeyHash?: string; blockedUsers: BlockedContactEntry[] }
+  >();
+  public spamReports: SpamReportEntry[] = [];
   public persistenceReady = false;
 
   public async hydrateFromPersistence(): Promise<void> {
@@ -582,6 +599,49 @@ export class SafeChatStore {
       }
     }
 
+    this.userSecurityMeta.clear();
+    if (data.settingsMap.userSecurityMeta && typeof data.settingsMap.userSecurityMeta === 'object') {
+      const rawSec = data.settingsMap.userSecurityMeta as Record<string, unknown>;
+      for (const [uid, entry] of Object.entries(rawSec)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const blockedRaw = Array.isArray(obj.blockedUsers) ? obj.blockedUsers : [];
+        const blockedUsers: BlockedContactEntry[] = blockedRaw
+          .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+          .map((b) => ({
+            userId: String(b.userId ?? ''),
+            name: String(b.name ?? 'User'),
+            safeNumber: String(b.safeNumber ?? ''),
+            blockedAt: Number(b.blockedAt) || Date.now(),
+          }))
+          .filter((b) => Boolean(b.userId));
+        this.userSecurityMeta.set(uid, {
+          recoveryKeySalt: typeof obj.recoveryKeySalt === 'string' ? obj.recoveryKeySalt : undefined,
+          recoveryKeyHash: typeof obj.recoveryKeyHash === 'string' ? obj.recoveryKeyHash : undefined,
+          blockedUsers,
+        });
+      }
+    }
+    this.spamReports = [];
+    if (Array.isArray(data.settingsMap.spamReports)) {
+      this.spamReports = (data.settingsMap.spamReports as Array<Record<string, unknown>>)
+        .filter((r) => r && typeof r === 'object' && typeof r.id === 'string')
+        .map((r) => ({
+          id: String(r.id),
+          reporterUserId: String(r.reporterUserId ?? ''),
+          reporterName: String(r.reporterName ?? 'User'),
+          reportedUserId: String(r.reportedUserId ?? ''),
+          reportedName: String(r.reportedName ?? 'User'),
+          reportedSafeNumber: String(r.reportedSafeNumber ?? ''),
+          roomId: String(r.roomId ?? ''),
+          reason: String(r.reason ?? 'Spam'),
+          note: String(r.note ?? ''),
+          createdAt: Number(r.createdAt) || Date.now(),
+          status: (r.status === 'resolved' || r.status === 'dismissed' ? r.status : 'open') as SpamReportStatus,
+        }))
+        .slice(0, 200);
+    }
+
     this.persistenceReady = true;
     console.log(
       `[SafeChat] Synced from Supabase: ${this.accountsByUserId.size} accounts, ${this.rooms.size} rooms.`
@@ -601,14 +661,285 @@ export class SafeChatStore {
     return String(Date.now()).slice(-9);
   }
 
-  private issueUserSession(userId: string): string {
+  private issueUserSession(userId: string, deviceLabel?: string): string {
     const now = Date.now();
     const token = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashToken(token);
     const expiresAt = now + USER_SESSION_IDLE_MS;
-    this.userSessions.set(tokenHash, { userId, expiresAt, createdAt: now, lastPersistedAt: now });
+    this.userSessions.set(tokenHash, {
+      userId,
+      expiresAt,
+      createdAt: now,
+      lastPersistedAt: now,
+      lastActiveAt: now,
+      deviceLabel: deviceLabel || 'Web browser',
+    });
     persistence.saveSession({ tokenHash, userId, expiresAt, createdAt: now });
     return token;
+  }
+
+  public setSessionDeviceLabel(token: string | null | undefined, deviceLabel: string): void {
+    if (!token || token.length < 16) return;
+    const sess = this.userSessions.get(hashToken(token));
+    if (sess) {
+      sess.deviceLabel = sanitizeText(deviceLabel, 64) || 'Web browser';
+      sess.lastActiveAt = Date.now();
+    }
+  }
+
+  public listUserSessions(userId: string, currentToken?: string | null): ActiveSessionInfo[] {
+    const now = Date.now();
+    const currentHash = currentToken ? hashToken(currentToken) : '';
+    const out: ActiveSessionInfo[] = [];
+    for (const [th, sess] of this.userSessions.entries()) {
+      if (sess.userId !== userId) continue;
+      if (now > sess.expiresAt) {
+        this.userSessions.delete(th);
+        persistence.deleteSession(th);
+        continue;
+      }
+      out.push({
+        sessionId: th.slice(0, 16),
+        deviceLabel: sess.deviceLabel || 'Web browser',
+        createdAt: sess.createdAt,
+        lastActiveAt: sess.lastActiveAt ?? sess.createdAt,
+        current: Boolean(currentHash && th === currentHash),
+      });
+    }
+    out.sort((a, b) => Number(b.current) - Number(a.current) || b.lastActiveAt - a.lastActiveAt);
+    return out;
+  }
+
+  public revokeUserSessionById(userId: string, sessionId: string): { ok: true; tokenHash: string } | { ok: false; error: string } {
+    for (const [th, sess] of this.userSessions.entries()) {
+      if (sess.userId === userId && th.startsWith(sessionId) && sessionId.length >= 12) {
+        this.userSessions.delete(th);
+        persistence.deleteSession(th);
+        return { ok: true, tokenHash: th };
+      }
+    }
+    return { ok: false, error: 'Session not found.' };
+  }
+
+  public revokeOtherUserSessions(userId: string, keepToken: string): number {
+    const keepHash = hashToken(keepToken);
+    let count = 0;
+    for (const [th, sess] of this.userSessions.entries()) {
+      if (sess.userId === userId && th !== keepHash) {
+        this.userSessions.delete(th);
+        count += 1;
+      }
+    }
+    persistence.deleteUserSessions(userId);
+    const kept = this.userSessions.get(keepHash);
+    if (kept) {
+      persistence.saveSession({ tokenHash: keepHash, userId, expiresAt: kept.expiresAt, createdAt: kept.createdAt });
+    }
+    return count;
+  }
+
+  public enrichOwnerProfile(account: StoredAccountRecord): UserProfile {
+    const sec = this.userSecurityMeta.get(account.userId);
+    return toOwnerProfile(account, {
+      hasRecoveryKey: Boolean(sec?.recoveryKeyHash && sec?.recoveryKeySalt),
+      blockedUserIds: sec?.blockedUsers.map((b) => b.userId) ?? [],
+    });
+  }
+
+  private persistUserSecurityMeta(): void {
+    const out: Record<string, unknown> = {};
+    for (const [uid, meta] of this.userSecurityMeta.entries()) {
+      if (this.accountsByUserId.has(uid)) {
+        out[uid] = meta;
+      }
+    }
+    persistence.saveSetting('userSecurityMeta', out);
+  }
+
+  private persistSpamReports(): void {
+    persistence.saveSetting('spamReports', this.spamReports.slice(0, 200));
+  }
+
+  public generateRecoveryKey(userId: string): { ok: true; recoveryKey: string; profile: UserProfile } | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(16);
+    let raw = '';
+    for (let i = 0; i < 16; i++) {
+      raw += alphabet[bytes[i] % alphabet.length];
+    }
+    const recoveryKey = `SC-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+    const normalized = raw.toUpperCase();
+    const { salt, hash } = hashPassword(normalized);
+    const existing = this.userSecurityMeta.get(userId) ?? { blockedUsers: [] };
+    existing.recoveryKeySalt = salt;
+    existing.recoveryKeyHash = hash;
+    this.userSecurityMeta.set(userId, existing);
+    this.persistUserSecurityMeta();
+    this.addAudit('account', 'info', account.username, `Generated a new recovery key for ${account.safeNumber}.`);
+    return { ok: true, recoveryKey, profile: this.enrichOwnerProfile(account) };
+  }
+
+  public resetPasswordWithRecoveryKey(
+    rawSafeNumber: unknown,
+    rawRecoveryKey: unknown,
+    newPassword: unknown
+  ): { ok: true } | { ok: false; error: string } {
+    const cleanNum = normalizeSafeNumber(rawSafeNumber);
+    if (cleanNum.length !== 9) {
+      return { ok: false, error: 'Enter your 9 digit SafeChat number.' };
+    }
+    const pw = typeof newPassword === 'string' ? newPassword : '';
+    if (pw.length < 8 || pw.length > 128) {
+      return { ok: false, error: 'New password must be between 8 and 128 characters.' };
+    }
+    const cleanKey = String(rawRecoveryKey ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^SC/, '');
+    if (cleanKey.length < 16) {
+      return { ok: false, error: 'Enter your full recovery key (SC-XXXX-XXXX-XXXX-XXXX).' };
+    }
+    const userId = this.userIdBySafeNumber.get(cleanNum);
+    const account = userId ? this.accountsByUserId.get(userId) : undefined;
+    const sec = userId ? this.userSecurityMeta.get(userId) : undefined;
+    if (!userId || !account || !sec?.recoveryKeyHash || !sec?.recoveryKeySalt) {
+      return { ok: false, error: 'Invalid SafeChat number or recovery key.' };
+    }
+    const derived = hashPassword(cleanKey, sec.recoveryKeySalt);
+    if (!safeEqualHexOrText(derived.hash, sec.recoveryKeyHash)) {
+      return { ok: false, error: 'Invalid SafeChat number or recovery key.' };
+    }
+    const updated = hashPassword(pw);
+    account.passwordSalt = updated.salt;
+    account.passwordHash = updated.hash;
+    account.updatedAt = Date.now();
+    // Single-use: consume recovery key immediately after reset
+    sec.recoveryKeyHash = undefined;
+    sec.recoveryKeySalt = undefined;
+    this.userSecurityMeta.set(userId, sec);
+    this.persistUserSecurityMeta();
+    persistence.saveAccount(account);
+    this.revokeAllUserSessions(userId);
+    this.loginFailures.delete(cleanNum);
+    this.addAudit('account', 'warning', account.username, `Reset password using one time recovery key.`);
+    return { ok: true };
+  }
+
+  public getBlockedUsers(userId: string): BlockedContactEntry[] {
+    return this.userSecurityMeta.get(userId)?.blockedUsers ?? [];
+  }
+
+  public isBlockedBy(ownerUserId: string, targetUserId: string): boolean {
+    const list = this.userSecurityMeta.get(ownerUserId)?.blockedUsers;
+    if (!list || list.length === 0) return false;
+    return list.some((b) => b.userId === targetUserId);
+  }
+
+  public isBlockedEitherWay(userA: string, userB: string): boolean {
+    return this.isBlockedBy(userA, userB) || this.isBlockedBy(userB, userA);
+  }
+
+  public blockUser(
+    ownerUserId: string,
+    targetUserIdOrNumber: string
+  ): { ok: true; blockedUsers: BlockedContactEntry[]; profile: UserProfile } | { ok: false; error: string } {
+    const owner = this.accountsByUserId.get(ownerUserId);
+    if (!owner) return { ok: false, error: 'Account not found.' };
+    let targetId = targetUserIdOrNumber.trim();
+    if (!this.accountsByUserId.has(targetId)) {
+      const cleanNum = normalizeSafeNumber(targetId);
+      const foundId = cleanNum.length === 9 ? this.userIdBySafeNumber.get(cleanNum) : undefined;
+      if (foundId) targetId = foundId;
+    }
+    const target = this.accountsByUserId.get(targetId);
+    if (!target) return { ok: false, error: 'Contact not found.' };
+    if (target.userId === ownerUserId) return { ok: false, error: 'You cannot block yourself.' };
+    const existing = this.userSecurityMeta.get(ownerUserId) ?? { blockedUsers: [] };
+    if (!existing.blockedUsers.some((b) => b.userId === target.userId)) {
+      existing.blockedUsers.unshift({
+        userId: target.userId,
+        name: target.username,
+        safeNumber: target.safeNumber,
+        blockedAt: Date.now(),
+      });
+      this.userSecurityMeta.set(ownerUserId, existing);
+      this.persistUserSecurityMeta();
+    }
+    return {
+      ok: true,
+      blockedUsers: existing.blockedUsers,
+      profile: this.enrichOwnerProfile(owner),
+    };
+  }
+
+  public unblockUser(
+    ownerUserId: string,
+    targetUserId: string
+  ): { ok: true; blockedUsers: BlockedContactEntry[]; profile: UserProfile } | { ok: false; error: string } {
+    const owner = this.accountsByUserId.get(ownerUserId);
+    if (!owner) return { ok: false, error: 'Account not found.' };
+    const existing = this.userSecurityMeta.get(ownerUserId) ?? { blockedUsers: [] };
+    existing.blockedUsers = existing.blockedUsers.filter((b) => b.userId !== targetUserId);
+    this.userSecurityMeta.set(ownerUserId, existing);
+    this.persistUserSecurityMeta();
+    return {
+      ok: true,
+      blockedUsers: existing.blockedUsers,
+      profile: this.enrichOwnerProfile(owner),
+    };
+  }
+
+  public createSpamReport(params: {
+    reporterUserId: string;
+    reportedUserIdOrNumber: string;
+    roomId: string;
+    reason: string;
+    note?: string;
+  }): { ok: true; report: SpamReportEntry } | { ok: false; error: string } {
+    const reporter = this.accountsByUserId.get(params.reporterUserId);
+    if (!reporter) return { ok: false, error: 'Account not found.' };
+    let targetId = params.reportedUserIdOrNumber.trim();
+    if (!this.accountsByUserId.has(targetId)) {
+      const cleanNum = normalizeSafeNumber(targetId);
+      const foundId = cleanNum.length === 9 ? this.userIdBySafeNumber.get(cleanNum) : undefined;
+      if (foundId) targetId = foundId;
+    }
+    const target = this.accountsByUserId.get(targetId);
+    const report: SpamReportEntry = {
+      id: `rpt_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      reporterUserId: reporter.userId,
+      reporterName: reporter.username,
+      reportedUserId: target?.userId ?? targetId,
+      reportedName: target?.username ?? 'Unknown user',
+      reportedSafeNumber: target?.safeNumber ?? '',
+      roomId: sanitizeText(params.roomId, 120),
+      reason: sanitizeText(params.reason, 80) || 'Spam or unwanted messages',
+      note: sanitizeText(params.note ?? '', 300),
+      createdAt: Date.now(),
+      status: 'open',
+    };
+    this.spamReports.unshift(report);
+    if (this.spamReports.length > 200) this.spamReports.length = 200;
+    this.persistSpamReports();
+    this.addAudit(
+      'moderation',
+      'warning',
+      reporter.username,
+      `Reported ${report.reportedName} (${report.reportedSafeNumber || 'n/a'}): ${report.reason}.`,
+      report.roomId
+    );
+    return { ok: true, report };
+  }
+
+  public updateSpamReportStatus(
+    reportId: string,
+    status: SpamReportStatus
+  ): { ok: true; report: SpamReportEntry } | { ok: false; error: string } {
+    const report = this.spamReports.find((r) => r.id === reportId);
+    if (!report) return { ok: false, error: 'Report not found.' };
+    report.status = status;
+    this.persistSpamReports();
+    this.addAudit('moderation', 'info', 'Admin', `Marked report ${report.id} as ${status}.`, report.roomId);
+    return { ok: true, report };
   }
 
   public getSessionExpiry(token: string | null | undefined): number | null {
@@ -673,7 +1004,7 @@ export class SafeChatStore {
         });
       }
     }
-    return toOwnerProfile(account);
+    return this.enrichOwnerProfile(account);
   }
 
   public revokeUserSession(token: string | null | undefined): void {
@@ -1059,8 +1390,16 @@ export class SafeChatStore {
 
   public syncGroupConversations(group: InternalRoom, lastMessage?: ChatMessage): void {
     const preview = lastMessage
-      ? lastMessage.kind === 'image'
+      ? lastMessage.deleted
+        ? `${lastMessage.senderName}: Message deleted`
+        : lastMessage.kind === 'image'
         ? `${lastMessage.senderName}: Photo`
+        : lastMessage.kind === 'audio'
+        ? `${lastMessage.senderName}: Voice note`
+        : lastMessage.kind === 'video'
+        ? `${lastMessage.senderName}: Video`
+        : lastMessage.kind === 'file'
+        ? `${lastMessage.senderName}: ${lastMessage.fileName || 'Document'}`
         : lastMessage.kind === 'like'
         ? `${lastMessage.senderName}: 👍`
         : lastMessage.kind === 'system'
@@ -1101,8 +1440,19 @@ export class SafeChatStore {
     const userIdB = this.userIdBySafeNumber.get(numB);
     const accA = userIdA ? this.accountsByUserId.get(userIdA) : undefined;
     const accB = userIdB ? this.accountsByUserId.get(userIdB) : undefined;
-    const preview =
-      message.kind === 'image' ? 'Photo' : message.kind === 'like' ? '👍' : message.text.slice(0, 80);
+    const preview = message.deleted
+      ? 'Message deleted'
+      : message.kind === 'image'
+      ? 'Photo'
+      : message.kind === 'audio'
+      ? 'Voice note'
+      : message.kind === 'video'
+      ? 'Video'
+      : message.kind === 'file'
+      ? message.fileName || 'Document'
+      : message.kind === 'like'
+      ? '👍'
+      : message.text.slice(0, 80);
 
     if (accA && accB) {
       this.upsertConversation(accA.userId, {
@@ -1447,7 +1797,7 @@ export class SafeChatStore {
     };
     this.rooms.set(roomId, room);
     this.persistRoom(room);
-    this.addAudit('conversation', 'info', 'System', `Started 1-on-1 conversation ${roomId}.`, roomId);
+    this.addAudit('conversation', 'info', 'System', `Started one on one conversation ${roomId}.`, roomId);
     return { ok: true, room, created: true };
   }
 
@@ -1589,7 +1939,7 @@ export class SafeChatStore {
     userId: string,
     actor: string
   ): { ok: true; message: ChatMessage } | { ok: false; error: string } {
-    if (group.kind !== 'group') return { ok: false, error: 'Cannot add members to a 1-on-1 conversation.' };
+    if (group.kind !== 'group') return { ok: false, error: 'Cannot add members to a one on one conversation.' };
     const acc = this.accountsByUserId.get(userId);
     if (!acc) return { ok: false, error: 'Account not found.' };
     if (group.memberIds.has(userId)) return { ok: false, error: 'User is already in this group.' };
@@ -1771,6 +2121,10 @@ export class SafeChatStore {
       return this.getUserPrivacySettings(uid).typingIndicators;
     });
 
+    const pinnedMsg = visibleMessages
+      .filter((m) => Boolean(m.pinnedAt) && !m.deleted)
+      .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0))[0];
+
     return {
       id: room.id,
       kind: room.kind,
@@ -1792,6 +2146,7 @@ export class SafeChatStore {
       members: Array.from(membersMap.values()),
       messages: visibleMessages,
       typingUserIds,
+      pinnedMessageId: pinnedMsg?.id ?? null,
       defaultMessageTimer: room.kind === 'direct' ? this.getDirectRoomTimer(room.id) : 'off',
       broadcast: activeBroadcast,
       createdAt: room.createdAt,
@@ -1938,7 +2293,7 @@ export class SafeChatStore {
     if (!account) return { ok: false, error: 'Account not found.' };
     const pw = typeof newPassword === 'string' ? newPassword : '';
     if (pw.length < 8 || pw.length > 128) {
-      return { ok: false, error: 'New password must be 8–128 characters.' };
+      return { ok: false, error: 'New password must be 8 to 128 characters.' };
     }
     const { salt, hash } = hashPassword(pw);
     account.passwordSalt = salt;
@@ -1985,6 +2340,9 @@ export class SafeChatStore {
     }
     if (this.userPrivacySettings.delete(userId)) {
       this.persistUserPrivacySettings();
+    }
+    if (this.userSecurityMeta.delete(userId)) {
+      this.persistUserSecurityMeta();
     }
     if (this.pushSubscriptionsByUser.delete(userId)) {
       this.persistPushSubscriptions();
@@ -2102,7 +2460,7 @@ export class SafeChatStore {
     }
     const pw = typeof newPassword === 'string' ? newPassword : '';
     if (pw.length < 8 || pw.length > 128) {
-      return { ok: false, error: 'New admin password must be 8–128 characters.' };
+      return { ok: false, error: 'New admin password must be 8 to 128 characters.' };
     }
     this.claimedAdminCredential = hashPassword(pw);
     this.addAudit('auth', 'warning', 'Admin', 'Updated admin console password.');
@@ -2143,14 +2501,15 @@ export class SafeChatStore {
   public checkSendAllowed(
     room: InternalRoom,
     member: RoomMember,
-    kind: 'text' | 'image' | 'like',
+    kind: 'text' | 'image' | 'audio' | 'video' | 'file' | 'like',
     text: string,
-    imageData?: string
+    imageData?: string,
+    mediaPayload?: { audioData?: string; videoData?: string; fileData?: string }
   ):
     | { ok: true; finalText: string; moderated: boolean }
     | {
         ok: false;
-        code: 'LOCKED' | 'RESTRICTED' | 'MUTED' | 'RATE_LIMIT' | 'SLOW_MODE' | 'QUOTA' | 'PLAN_FEATURE' | 'BLOCKED_WORD' | 'INVALID' | 'IMAGES_DISABLED';
+        code: 'LOCKED' | 'RESTRICTED' | 'MUTED' | 'RATE_LIMIT' | 'SLOW_MODE' | 'QUOTA' | 'PLAN_FEATURE' | 'BLOCKED_WORD' | 'INVALID' | 'IMAGES_DISABLED' | 'BLOCKED';
         error: string;
         retryAfterMs?: number;
         requiredPlan?: PlanId;
@@ -2167,6 +2526,21 @@ export class SafeChatStore {
         code: 'RESTRICTED',
         error: 'Messaging is currently unavailable for your account.',
       };
+    }
+
+    if (room.kind === 'direct') {
+      const pair = getDirectNumbersFromId(room.id);
+      if (pair) {
+        const senderNum = this.accountsByUserId.get(member.id)?.safeNumber;
+        const otherNum = pair[0] === senderNum ? pair[1] : pair[0];
+        const otherId = otherNum ? this.userIdBySafeNumber.get(otherNum) : undefined;
+        if (otherId && this.isBlockedBy(otherId, member.id)) {
+          return { ok: false, code: 'BLOCKED', error: 'Unable to send message to this contact.' };
+        }
+        if (otherId && this.isBlockedBy(member.id, otherId)) {
+          return { ok: false, code: 'BLOCKED', error: 'Unblock this contact to send messages.' };
+        }
+      }
     }
 
     if (member.mutedUntil && member.mutedUntil > now) {
@@ -2275,6 +2649,27 @@ export class SafeChatStore {
           code: 'INVALID',
           error: `Photo is invalid or larger than ${this.rateLimits.maxImageKB} KB.`,
         };
+      }
+    }
+
+    if (kind === 'audio') {
+      const aud = mediaPayload?.audioData ?? '';
+      if (!aud || !/^data:audio\/[a-z0-9.+-]+;base64,/i.test(aud) || aud.length > 2_200_000) {
+        return { ok: false, code: 'INVALID', error: 'Voice note is invalid or too large (max ~1.5 MB).' };
+      }
+    }
+
+    if (kind === 'video') {
+      const vid = mediaPayload?.videoData ?? '';
+      if (!vid || !/^data:video\/(mp4|webm|quicktime|x-m4v);base64,/i.test(vid) || vid.length > 4_400_000) {
+        return { ok: false, code: 'INVALID', error: 'Short video must be MP4, WebM, or MOV and under 3 MB.' };
+      }
+    }
+
+    if (kind === 'file') {
+      const fd = mediaPayload?.fileData ?? '';
+      if (!fd || !/^data:(application\/pdf|text\/plain|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,/i.test(fd) || fd.length > 2_400_000) {
+        return { ok: false, code: 'INVALID', error: 'Supported documents: PDF, TXT, DOC, or DOCX (max 1.5 MB).' };
       }
     }
 
@@ -2511,6 +2906,7 @@ export class SafeChatStore {
       bans: Array.from(this.bans.values()),
       broadcast: this.broadcast ? { ...this.broadcast } : null,
       auditLog: this.auditLog.slice(0, 200),
+      spamReports: this.spamReports.slice(0, 200),
       authMode: this.getAuthStatus().mode,
       activeAdminSessions: this.adminSessions.size,
     };

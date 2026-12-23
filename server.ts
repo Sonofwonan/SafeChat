@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { generateVAPIDKeys, sendNotification, setVapidDetails } from 'web-push';
@@ -17,6 +18,7 @@ import type {
   PlanId,
   ReplyRef,
   RoomMember,
+  SpamReportStatus,
   ThemeId,
 } from './shared/types.ts';
 import {
@@ -209,6 +211,68 @@ const userSockets = new Map<string, Set<UserSocketMeta>>();
 const inboxSockets = new Map<string, Set<WebSocket>>();
 const adminSockets = new Set<WebSocket>();
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+
+function formatDeviceLabelFromUA(uaHeader: string | string[] | undefined): string {
+  const ua = Array.isArray(uaHeader) ? uaHeader.join(' ') : uaHeader ?? '';
+  if (!ua) return 'Web browser';
+  let os = 'Device';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Macintosh|Mac OS X/i.test(ua)) os = 'Mac';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  return `${browser} on ${os}`;
+}
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function disconnectUserSocketsByTokenHash(userId: string, tokenHash: string): void {
+  const set = userSockets.get(userId);
+  if (!set) return;
+  for (const sock of Array.from(set)) {
+    if (hashSessionToken(sock.sessionToken) === tokenHash) {
+      safeSend(sock.ws, {
+        type: 'user:error',
+        code: 'UNAUTHORIZED',
+        message: 'This device session was signed out.',
+      });
+      try {
+        sock.ws.close(1008, 'Session revoked');
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function disconnectOtherUserSockets(userId: string, keepToken: string): void {
+  const keepHash = hashSessionToken(keepToken);
+  const set = userSockets.get(userId);
+  if (!set) return;
+  for (const sock of Array.from(set)) {
+    if (hashSessionToken(sock.sessionToken) !== keepHash) {
+      safeSend(sock.ws, {
+        type: 'user:error',
+        code: 'UNAUTHORIZED',
+        message: 'Signed out from another device.',
+      });
+      try {
+        sock.ws.close(1008, 'Session revoked');
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
 
 interface PendingCallOffer {
   roomId: string;
@@ -794,7 +858,7 @@ function requireUser(req: Request, res: Response, next: NextFunction): void {
   const { token, viaCookie } = getSessionTokenFromReq(req);
   if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
     if (!isTrustedCookieMutation(req)) {
-      res.status(403).json({ error: 'Cross-site request blocked.' });
+      res.status(403).json({ error: 'Cross site request blocked.' });
       return;
     }
   }
@@ -848,6 +912,7 @@ app.post('/api/account/register', (req: Request, res: Response) => {
     res.status(400).json({ error: result.error });
     return;
   }
+  store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
   scheduleAdminSnapshot();
   res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token);
@@ -872,6 +937,7 @@ app.post('/api/account/login', (req: Request, res: Response) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
   res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token);
   res.json({
@@ -888,7 +954,7 @@ app.post('/api/account/logout', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const { token, viaCookie } = getSessionTokenFromReq(req);
   if (viaCookie && !isTrustedCookieMutation(req)) {
-    res.status(403).json({ error: 'Cross-site request blocked.' });
+    res.status(403).json({ error: 'Cross site request blocked.' });
     return;
   }
   if (token) store.revokeUserSession(token);
@@ -986,6 +1052,133 @@ app.post('/api/account/password', requireUser, (req: Request, res: Response) => 
     return;
   }
   res.json({ ok: true });
+});
+
+// Generate a one-time recovery key for password reset (shown once to the user)
+app.post('/api/account/recovery-key', requireUser, (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 10)) {
+    res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+    return;
+  }
+  const user = res.locals.user as { userId: string };
+  const result = store.generateRecoveryKey(user.userId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, recoveryKey: result.recoveryKey, profile: result.profile });
+});
+
+// Reset password using 9-digit SafeChat number + one-time recovery key
+app.post('/api/account/reset-password', (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 10)) {
+    res.status(429).json({ error: 'Too many attempts. Please wait a minute.' });
+    return;
+  }
+  const body = req.body ?? {};
+  const result = store.resetPasswordWithRecoveryKey(body.safeNumber, body.recoveryKey, body.newPassword);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  const target = store.getProfileByNumber(normalizeSafeNumber(body.safeNumber));
+  if (target) {
+    disconnectUser(target.userId, 'user:kicked', 'Your password was reset. Please sign in again.');
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+// List active sessions for authenticated user
+app.get('/api/account/sessions', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const token = String(res.locals.token ?? '');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ sessions: store.listUserSessions(user.userId, token) });
+});
+
+// Sign out a single active session
+app.delete('/api/account/sessions/:sessionId', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const sessionId = String(req.params.sessionId ?? '').trim();
+  const result = store.revokeUserSessionById(user.userId, sessionId);
+  if (!result.ok) {
+    res.status(404).json({ error: result.error });
+    return;
+  }
+  disconnectUserSocketsByTokenHash(user.userId, result.tokenHash);
+  const currentToken = String(res.locals.token ?? '');
+  res.json({ ok: true, sessions: store.listUserSessions(user.userId, currentToken) });
+});
+
+// Sign out all other active sessions except current device
+app.post('/api/account/sessions/revoke-others', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const token = String(res.locals.token ?? '');
+  const revokedCount = store.revokeOtherUserSessions(user.userId, token);
+  disconnectOtherUserSockets(user.userId, token);
+  res.json({ ok: true, revokedCount, sessions: store.listUserSessions(user.userId, token) });
+});
+
+// Blocked contacts management
+app.get('/api/account/blocked', requireUser, (_req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  res.json({ blockedUsers: store.getBlockedUsers(user.userId) });
+});
+
+app.post('/api/account/block', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const target = String(req.body?.target ?? '').trim();
+  if (!target) {
+    res.status(400).json({ error: 'Missing contact to block.' });
+    return;
+  }
+  const result = store.blockUser(user.userId, target);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, blockedUsers: result.blockedUsers, profile: result.profile });
+});
+
+app.delete('/api/account/block/:userId', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const targetUserId = String(req.params.userId ?? '').trim();
+  const result = store.unblockUser(user.userId, targetUserId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true, blockedUsers: result.blockedUsers, profile: result.profile });
+});
+
+// Submit a spam or abuse report to administrators
+app.post('/api/reports', requireUser, (req: Request, res: Response) => {
+  if (!checkIpLimit(req, 15)) {
+    res.status(429).json({ error: 'Too many reports. Please wait a minute.' });
+    return;
+  }
+  const user = res.locals.user as { userId: string };
+  const body = req.body ?? {};
+  const reportedTarget = String(body.reportedUserId ?? body.reportedSafeNumber ?? '').trim();
+  if (!reportedTarget) {
+    res.status(400).json({ error: 'Missing contact to report.' });
+    return;
+  }
+  const result = store.createSpamReport({
+    reporterUserId: user.userId,
+    reportedUserIdOrNumber: reportedTarget,
+    roomId: String(body.roomId ?? ''),
+    reason: String(body.reason ?? 'Spam or unwanted messages'),
+    note: typeof body.note === 'string' ? body.note : undefined,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  scheduleAdminSnapshot();
+  res.status(201).json({ ok: true, reportId: result.report.id });
 });
 
 // Fetch conversations list for authenticated user
@@ -2264,6 +2457,22 @@ app.delete('/api/admin/accounts/:userId', requireAdmin, (req: Request, res: Resp
   res.json({ ok: true, username: result.username });
 });
 
+app.post('/api/admin/reports/:id/status', requireAdmin, (req: Request, res: Response) => {
+  const reportId = String(req.params.id ?? '').trim();
+  const rawStatus = String(req.body?.status ?? '');
+  if (rawStatus !== 'open' && rawStatus !== 'resolved' && rawStatus !== 'dismissed') {
+    res.status(400).json({ error: 'Invalid report status.' });
+    return;
+  }
+  const result = store.updateSpamReportStatus(reportId, rawStatus as SpamReportStatus);
+  if (!result.ok) {
+    res.status(404).json({ error: result.error });
+    return;
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true, report: result.report });
+});
+
 // Admin System Controls
 app.post('/api/admin/system/force-logout-all', requireAdmin, (_req: Request, res: Response) => {
   const count = store.adminForceLogoutAllUsers();
@@ -2540,7 +2749,7 @@ app.all('/api/*', (_req: Request, res: Response) => {
 
 // --- HTTP Server + Dual WebSocket Upgrade Routing ---
 const server = http.createServer(app);
-const userWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 * 2 });
+const userWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 * 6 });
 const adminWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
 server.on('upgrade', (request, socket, head) => {
@@ -2728,7 +2937,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
             message:
               room.kind === 'group'
                 ? 'This group has reached its maximum member capacity.'
-                : 'This private 1-on-1 conversation is limited to two people.',
+                : 'This private one on one conversation is limited to two people.',
           });
           return;
         }
@@ -2756,7 +2965,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           room.kind === 'group' ? 'group' : 'conversation',
           'info',
           userName,
-          `Opened ${room.kind === 'group' ? 'group' : '1-on-1'} ${roomId}.`,
+          `Opened ${room.kind === 'group' ? 'group' : 'one on one'} ${roomId}.`,
           roomId
         );
       } else {
@@ -2829,11 +3038,46 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
     if (!room || !member) return;
 
     if (type === 'message:send') {
-      const kind = data.kind === 'image' || data.kind === 'like' ? data.kind : 'text';
-      const rawText = kind === 'like' ? '👍' : kind === 'image' ? sanitizeText(data.text, 240) : sanitizeText(data.text, store.rateLimits.maxMessageLength + 10);
+      const kind =
+        data.kind === 'image' ||
+        data.kind === 'audio' ||
+        data.kind === 'video' ||
+        data.kind === 'file' ||
+        data.kind === 'like'
+          ? data.kind
+          : 'text';
+      const rawText =
+        kind === 'like'
+          ? '👍'
+          : kind === 'image' || kind === 'video' || kind === 'file'
+          ? sanitizeText(data.text, 240)
+          : kind === 'audio'
+          ? sanitizeText(data.text, 120)
+          : sanitizeText(data.text, store.rateLimits.maxMessageLength + 10);
       const imageData = kind === 'image' && typeof data.imageData === 'string' ? data.imageData : undefined;
+      const audioData = kind === 'audio' && typeof data.audioData === 'string' ? data.audioData : undefined;
+      const audioDuration =
+        kind === 'audio' && typeof data.audioDuration === 'number' && Number.isFinite(data.audioDuration)
+          ? Math.max(0, Math.min(300, Math.round(data.audioDuration)))
+          : undefined;
+      const videoData = kind === 'video' && typeof data.videoData === 'string' ? data.videoData : undefined;
+      const videoDuration =
+        kind === 'video' && typeof data.videoDuration === 'number' && Number.isFinite(data.videoDuration)
+          ? Math.max(0, Math.min(180, Math.round(data.videoDuration)))
+          : undefined;
+      const fileData = kind === 'file' && typeof data.fileData === 'string' ? data.fileData : undefined;
+      const fileName = kind === 'file' ? sanitizeText(data.fileName, 120) || 'document' : undefined;
+      const fileSize =
+        kind === 'file' && typeof data.fileSize === 'number' && Number.isFinite(data.fileSize)
+          ? Math.max(0, Math.min(5 * 1024 * 1024, Math.round(data.fileSize)))
+          : undefined;
+      const fileMime = kind === 'file' && typeof data.fileMime === 'string' ? data.fileMime.slice(0, 120) : undefined;
 
-      const check = store.checkSendAllowed(room, member, kind, rawText, imageData);
+      const check = store.checkSendAllowed(room, member, kind, rawText, imageData, {
+        audioData,
+        videoData,
+        fileData,
+      });
       if (!check.ok) {
         safeSend(ws, {
           type: 'user:error',
@@ -2872,6 +3116,14 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         kind,
         text: check.finalText,
         imageData,
+        audioData,
+        audioDuration,
+        videoData,
+        videoDuration,
+        fileData,
+        fileName,
+        fileSize,
+        fileMime,
         replyTo,
         reactions: {},
         createdAt,
@@ -2896,6 +3148,67 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           scheduleAdminSnapshot();
         }
       }
+      return;
+    }
+
+    if (type === 'message:delete') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      if (!messageId) return;
+      const msg = room.messages.find((m) => m.id === messageId);
+      if (!msg || msg.kind === 'system' || msg.senderId !== member.id) {
+        safeSend(ws, { type: 'user:error', code: 'FORBIDDEN', message: 'You can only delete your own messages.' });
+        return;
+      }
+      if (msg.deleted) return;
+      msg.deleted = true;
+      msg.deletedAt = Date.now();
+      msg.text = 'This message was deleted';
+      msg.imageData = undefined;
+      msg.audioData = undefined;
+      msg.audioDuration = undefined;
+      msg.videoData = undefined;
+      msg.videoDuration = undefined;
+      msg.fileData = undefined;
+      msg.fileName = undefined;
+      msg.fileSize = undefined;
+      msg.fileMime = undefined;
+      msg.pinnedAt = undefined;
+      msg.pinnedBy = undefined;
+      msg.reactions = {};
+      persistence.saveMessage(msg);
+      broadcastToRoom(room.id, { type: 'message:deleted_soft', message: msg });
+      broadcastToRoom(room.id, {
+        type: 'message:pinned',
+        messageId: msg.id,
+        pinnedMessageId: room.messages.find((m) => m.pinnedAt && !m.deleted)?.id,
+      });
+      notifyRoomParticipantsInbox(room.id);
+      return;
+    }
+
+    if (type === 'message:pin') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      if (!messageId) return;
+      const msg = room.messages.find((m) => m.id === messageId);
+      if (!msg || msg.kind === 'system' || msg.deleted) return;
+      const shouldPin = !msg.pinnedAt;
+      for (const m of room.messages) {
+        if (m.pinnedAt && m.id !== msg.id) {
+          m.pinnedAt = undefined;
+          m.pinnedBy = undefined;
+          persistence.saveMessage(m);
+        }
+      }
+      if (shouldPin) {
+        msg.pinnedAt = Date.now();
+        msg.pinnedBy = member.name;
+      } else {
+        msg.pinnedAt = undefined;
+        msg.pinnedBy = undefined;
+      }
+      persistence.saveMessage(msg);
+      const pinnedMessageId = shouldPin ? msg.id : undefined;
+      broadcastToRoom(room.id, { type: 'message:pinned', messageId: msg.id, pinnedMessageId, pinnedBy: shouldPin ? member.name : undefined });
       return;
     }
 
@@ -3038,7 +3351,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           safeSend(ws, {
             type: 'user:error',
             code: 'GROUP_CALL_UNSUPPORTED',
-            message: 'Voice and video calls are only available in 1-on-1 conversations.',
+            message: 'Voice and video calls are only available in one on one conversations.',
           });
           return;
         }
@@ -3087,6 +3400,13 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           return;
         }
         const peerUserId = getDirectPeerUserId(room.id, member.id);
+        if (peerUserId && store.isBlockedEitherWay(member.id, peerUserId)) {
+          safeSend(ws, {
+            type: 'call:unavailable',
+            message: 'Unable to place call.',
+          });
+          return;
+        }
         let silenced = false;
         if (peerUserId) {
           const peerPrivacy = store.getUserPrivacySettings(peerUserId);

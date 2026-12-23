@@ -8,6 +8,16 @@
 }
 
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    -webkit-text-size-adjust: 100%;
+  }
+
   body {
     font-family: var(--font-sans);
   }
@@ -19,6 +29,16 @@
   .font-display {
     font-family: var(--font-display);
   }
+}
+
+/* Cross-device viewport lock: falls back from 100dvh to 100vh/100% for older iOS (iPhone 6/8) & Android WebViews */
+.safechat-shell {
+  height: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100%;
+  max-height: 100vh;
+  max-height: 100dvh;
 }
 
 /* Smooth Messenger typing indicator dots (compositor-only transform/opacity) */

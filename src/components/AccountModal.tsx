@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Camera, Check, Copy, Eye, EyeOff, KeyRound, LogOut, Save, Trash2, X } from 'lucide-react';
-import type { GlobalSettings, UserProfile } from '../../shared/types';
+import { ArrowLeft, Bell, Ban, Camera, Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Lock, LogOut, MonitorSmartphone, RefreshCw, Save, Shield, ShieldAlert, Trash2, UserCircle2, X } from 'lucide-react';
+import type { ActiveSessionInfo, BlockedContactEntry, GlobalSettings, UserProfile } from '../../shared/types';
 import { COUNTRY_OPTIONS, formatSafeNumber, getEffectiveMediaPermissions } from '../../shared/types';
 import { compressAvatarFile } from '../lib/ws';
 import {
@@ -13,6 +13,7 @@ import { Avatar } from './Avatar';
 import { CameraConnectorPanel } from './CameraConnectorPanel';
 import { PrivacySettingsTab } from './PrivacySettingsTab';
 import { setCameraObsActivated } from '../lib/mediaDevices';
+import { clearAppPasscode, hasAppPasscode, setAppPasscode } from './PasscodeLock';
 
 interface AccountModalProps {
   open: boolean;
@@ -22,6 +23,7 @@ interface AccountModalProps {
   onClose: () => void;
   onProfileUpdated: (profile: UserProfile) => void;
   onSignOut: () => void;
+  onLockAppNow?: () => void;
 }
 
 export function AccountModal({
@@ -32,9 +34,10 @@ export function AccountModal({
   onClose,
   onProfileUpdated,
   onSignOut,
+  onLockAppNow,
 }: AccountModalProps) {
   const mediaPerms = getEffectiveMediaPermissions(profile, settings);
-  const [tab, setTab] = useState<'profile' | 'privacy' | 'camera' | 'security'>('profile');
+  const [tab, setTab] = useState<'menu' | 'profile' | 'privacy' | 'camera' | 'security'>('menu');
   const headerClickTimesRef = useRef<number[]>([]);
   const [fullName, setFullName] = useState(profile.fullName);
   const [username, setUsername] = useState(profile.username);
@@ -61,19 +64,76 @@ export function AccountModal({
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [alertBusy, setAlertBusy] = useState(false);
 
+  const [recoveryKeyShown, setRecoveryKeyShown] = useState<string | null>(null);
+  const [recoveryKeyCopied, setRecoveryKeyCopied] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+
+  const [passcodeEnabled, setPasscodeEnabled] = useState(() => hasAppPasscode());
+  const [passcodeDraft, setPasscodeDraft] = useState('');
+  const [passcodeMsg, setPasscodeMsg] = useState<string | null>(null);
+
+  const [sessions, setSessions] = useState<ActiveSessionInfo[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsBusyId, setSessionsBusyId] = useState<string | null>(null);
+
+  const [blockedList, setBlockedList] = useState<BlockedContactEntry[]>([]);
+  const [blockedLoading, setBlockedLoading] = useState(false);
+  const [unblockBusyId, setUnblockBusyId] = useState<string | null>(null);
+
+  const authHeaders = () => {
+    const h: Record<string, string> = { 'X-Requested-With': 'SafeChat' };
+    if (sessionToken) h.Authorization = `Bearer ${sessionToken}`;
+    return h;
+  };
+
+  async function fetchSecurityData() {
+    setSessionsLoading(true);
+    setBlockedLoading(true);
+    try {
+      const [sessRes, blockRes] = await Promise.all([
+        fetch('/api/account/sessions', { credentials: 'same-origin', headers: authHeaders() }),
+        fetch('/api/account/blocked', { credentials: 'same-origin', headers: authHeaders() }),
+      ]);
+      if (sessRes.ok) {
+        const sd = await sessRes.json();
+        setSessions(Array.isArray(sd.sessions) ? sd.sessions : []);
+      }
+      if (blockRes.ok) {
+        const bd = await blockRes.json();
+        setBlockedList(Array.isArray(bd.blockedUsers) ? bd.blockedUsers : []);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setSessionsLoading(false);
+      setBlockedLoading(false);
+    }
+  }
+
   useEffect(() => {
     if (open) {
-      setTab('profile');
+      setTab('menu');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setError(null);
       setSuccess(null);
+      setRecoveryKeyShown(null);
+      setRecoveryKeyCopied(false);
+      setPasscodeEnabled(hasAppPasscode());
+      setPasscodeDraft('');
+      setPasscodeMsg(null);
       headerClickTimesRef.current = [];
       setAlertPerm(getNotificationPermission());
       void hasActivePushSubscription().then(setPushSubscribed);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && tab === 'security') {
+      void fetchSecurityData();
+    }
+  }, [open, tab]);
 
   useEffect(() => {
     if (open) {
@@ -91,7 +151,7 @@ export function AccountModal({
     if (!mediaPerms.cameraObs) {
       headerClickTimesRef.current = [];
       if (tab === 'camera') {
-        setTab('profile');
+        setTab('menu');
       }
     }
   }, [mediaPerms.cameraObs, tab]);
@@ -111,7 +171,7 @@ export function AccountModal({
       setError(null);
       setSuccess(null);
       setTab((prev) => {
-        const next = prev === 'camera' ? 'profile' : 'camera';
+        const next = prev === 'camera' ? 'menu' : 'camera';
         if (next === 'camera') {
           setCameraObsActivated(true);
         }
@@ -231,78 +291,161 @@ export function AccountModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 backdrop-blur-xs sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="account-modal-title"
     >
-      <div className="safechat-scroll max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E2E6EC] bg-white shadow-xl dark:border-[#242C3A] dark:bg-[#111620]">
-        <div className="sticky top-0 z-10 flex items-center border-b border-[#E2E6EC] bg-white px-5 py-4 dark:border-[#242C3A] dark:bg-[#111620]">
+      <div className="safechat-scroll max-h-[94vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#E2E6EC] bg-white shadow-xl dark:border-[#242C3A] dark:bg-[#111620]">
+        <div className="sticky top-0 z-10 flex items-center border-b border-[#E2E6EC] bg-white px-3.5 py-3 sm:px-5 sm:py-3.5 dark:border-[#242C3A] dark:bg-[#111620]">
+          {tab !== 'menu' && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab('menu');
+                setError(null);
+                setSuccess(null);
+              }}
+              className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+              aria-label="Back to settings"
+            >
+              <ArrowLeft className="h-4.5 w-4.5" />
+            </button>
+          )}
           <h2
             id="account-modal-title"
-            className="shrink-0 font-display text-lg font-bold tracking-tight text-[#0F172A] dark:text-white"
+            className="shrink-0 font-display text-base font-bold tracking-tight text-[#0F172A] sm:text-lg dark:text-white"
           >
-            Account settings
+            {tab === 'menu'
+              ? 'Settings'
+              : tab === 'profile'
+              ? 'Account'
+              : tab === 'privacy'
+              ? 'Privacy'
+              : tab === 'security'
+              ? 'Security'
+              : 'Camera and OBS'}
           </h2>
           <div
             onClick={handleSecretHeaderClick}
-            className="mx-2 h-9 flex-1 select-none"
+            className="mx-2 h-8 flex-1 select-none sm:h-9"
             aria-hidden="true"
           />
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
-            aria-label="Close account settings"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] sm:h-9 sm:w-9 dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+            aria-label="Close settings"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="p-5">
-          {/* Header summary with dedicated number */}
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3.5 dark:border-[#242C3A] dark:bg-[#0B0E14]">
-            <div className="flex min-w-0 items-center gap-3">
-              <Avatar
-                name={username || profile.username}
-                color={profile.avatarColor}
-                imageUrl={avatarUrl}
-                size="md"
-              />
-              <div className="min-w-0">
-                <p className="truncate font-display text-sm font-bold text-[#0F172A] dark:text-white">
-                  {profile.fullName}
-                </p>
-                <p className="font-mono text-xs font-semibold tabular-nums text-[#0084FF]">
-                  {formatSafeNumber(profile.safeNumber)}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyNumber}
-              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#E2E6EC] transition-colors hover:bg-[#F1F5F9] dark:bg-[#161C28] dark:text-white dark:ring-[#242C3A] dark:hover:bg-[#1E2636]"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
-
-          {/* Tabs (Camera & OBS stays hidden until 5 rapid clicks in header space, and disabled if turned off by admin) */}
-          {tab === 'camera' && mediaPerms.cameraObs ? (
+        <div className="p-3.5 sm:p-5">
+          {tab === 'menu' ? (
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-[#E2E6EC] pb-2.5 dark:border-[#242C3A]">
-                <span className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
-                  Camera &amp; OBS
-                </span>
+              {/* Profile summary card */}
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E2E6EC] bg-[#F8FAFC] p-3.5 dark:border-[#242C3A] dark:bg-[#0B0E14]">
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar
+                    name={username || profile.username}
+                    color={profile.avatarColor}
+                    imageUrl={avatarUrl}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                      {profile.fullName}
+                    </p>
+                    <p className="font-mono text-xs font-semibold tabular-nums text-[#0084FF]">
+                      {formatSafeNumber(profile.safeNumber)}
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setTab('profile')}
-                  className="rounded-lg px-2.5 py-1 text-xs font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/10"
+                  onClick={handleCopyNumber}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-white px-2.5 text-xs font-semibold text-[#0F172A] ring-1 ring-[#E2E6EC] transition-colors hover:bg-[#F1F5F9] dark:bg-[#161C28] dark:text-white dark:ring-[#242C3A] dark:hover:bg-[#1E2636]"
                 >
-                  Back
+                  {copied ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
+
+              {/* Navigation menu */}
+              <div className="divide-y divide-[#E2E6EC] overflow-hidden rounded-2xl border border-[#E2E6EC] bg-white dark:divide-[#242C3A] dark:border-[#242C3A] dark:bg-[#141A24]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('profile');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className="flex w-full items-center gap-3 px-3.5 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1B2230]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0084FF]/10 text-[#0084FF]">
+                    <UserCircle2 className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-[#0F172A] dark:text-white">
+                      Account
+                    </span>
+                    <span className="block truncate text-xs text-[#64748B] dark:text-[#94A3B8]">
+                      Profile photo, name, location, and call alerts
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('privacy');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className="flex w-full items-center gap-3 px-3.5 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1B2230]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#16A34A]/10 text-[#16A34A]">
+                    <Shield className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-[#0F172A] dark:text-white">
+                      Privacy
+                    </span>
+                    <span className="block truncate text-xs text-[#64748B] dark:text-[#94A3B8]">
+                      Who can see your details, call, and message you
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('security');
+                    setError(null);
+                    setSuccess(null);
+                  }}
+                  className="flex w-full items-center gap-3 px-3.5 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1B2230]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F59E0B]/10 text-[#D97706]">
+                    <Lock className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-[#0F172A] dark:text-white">
+                      Security
+                    </span>
+                    <span className="block truncate text-xs text-[#64748B] dark:text-[#94A3B8]">
+                      Password, recovery key, passcode, sessions, and blocked
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                </button>
+              </div>
+            </div>
+          ) : tab === 'camera' && mediaPerms.cameraObs ? (
+            <div className="space-y-4">
               <CameraConnectorPanel
                 active={open && tab === 'camera' && mediaPerms.cameraObs}
                 allowUploadedVideo={mediaPerms.uploadedVideo}
@@ -312,54 +455,6 @@ export function AccountModal({
             </div>
           ) : (
             <>
-              <div className="mb-4 grid grid-cols-3 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#0B0E14]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('profile');
-                    setError(null);
-                    setSuccess(null);
-                  }}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                    tab === 'profile'
-                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
-                  }`}
-                >
-                  Profile
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('privacy');
-                    setError(null);
-                    setSuccess(null);
-                  }}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                    tab === 'privacy'
-                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
-                  }`}
-                >
-                  Privacy
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('security');
-                    setError(null);
-                    setSuccess(null);
-                  }}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                    tab === 'security'
-                      ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1B2230] dark:text-white'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
-                  }`}
-                >
-                  Password
-                </button>
-              </div>
-
               {tab === 'privacy' ? (
                 <PrivacySettingsTab
                   profile={profile}
@@ -519,10 +614,10 @@ export function AccountModal({
                         : alertPerm === 'denied'
                         ? 'Blocked in your browser settings.'
                         : alertPerm === 'granted' && pushSubscribed
-                        ? 'On — calls reach you on other tabs or when closed.'
+                        ? 'On. Calls reach you on other tabs or when closed.'
                         : alertPerm === 'granted'
-                        ? 'Browser alerts on — tap to sync background push.'
-                        : 'Off — turn on to get calls from other tabs.'}
+                        ? 'Browser alerts on. Tap to sync background push.'
+                        : 'Off. Turn on to get calls from other tabs.'}
                     </p>
                   </div>
                 </div>
@@ -574,7 +669,8 @@ export function AccountModal({
               </button>
             </form>
           ) : (
-            <form onSubmit={handleChangePassword} className="space-y-3.5">
+            <>
+              <form onSubmit={handleChangePassword} className="space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]">
                   Current password
@@ -646,26 +742,323 @@ export function AccountModal({
               <button
                 type="submit"
                 disabled={busy}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
               >
                 <KeyRound className="h-4 w-4" />
                 <span>{busy ? 'Updating...' : 'Update password'}</span>
               </button>
               </form>
+
+              <div className="mt-5 space-y-4 border-t border-[#E2E6EC] pt-4 dark:border-[#242C3A]">
+                {/* One-time Recovery Key */}
+                <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#141A24]">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                        Recovery key
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        {profile.hasRecoveryKey
+                          ? 'Active. One time key resets your password if forgotten.'
+                          : 'Create a one time key to recover your account if you forget your password.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={recoveryBusy}
+                      onClick={async () => {
+                        setRecoveryBusy(true);
+                        setError(null);
+                        try {
+                          const res = await fetch('/api/account/recovery-key', {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: authHeaders(),
+                          });
+                          const data = await res.json();
+                          if (res.ok && data.recoveryKey) {
+                            setRecoveryKeyShown(String(data.recoveryKey));
+                            setRecoveryKeyCopied(false);
+                            if (data.profile) onProfileUpdated(data.profile as UserProfile);
+                          } else {
+                            setError(data.error || 'Could not generate recovery key.');
+                          }
+                        } catch {
+                          setError('Could not reach server.');
+                        } finally {
+                          setRecoveryBusy(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#1E293B] disabled:opacity-50 dark:bg-[#0084FF]"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${recoveryBusy ? 'animate-spin' : ''}`} />
+                      <span>{profile.hasRecoveryKey ? 'Regenerate' : 'Generate'}</span>
+                    </button>
+                  </div>
+                  {recoveryKeyShown && (
+                    <div className="mt-2.5 rounded-lg border border-amber-300 bg-amber-50 p-2.5 dark:border-amber-700/50 dark:bg-amber-950/40">
+                      <p className="flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                        <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                        Save this now. Shown only once.
+                      </p>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5 font-mono text-xs font-bold tracking-wider text-slate-900 dark:bg-[#0B0E14] dark:text-white">
+                        <span className="break-all">{recoveryKeyShown}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(recoveryKeyShown).catch(() => {});
+                            setRecoveryKeyCopied(true);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-100 px-2 py-1 font-sans text-[11px] font-semibold text-slate-700 hover:bg-slate-200 dark:bg-[#1E2636] dark:text-slate-200"
+                        >
+                          {recoveryKeyCopied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                          <span>{recoveryKeyCopied ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* App Passcode Lock */}
+                <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#141A24]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-white">
+                        <Lock className="h-3.5 w-3.5 text-[#0084FF]" />
+                        App passcode lock
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        {passcodeEnabled
+                          ? 'Enabled on this device. Locks when reopening or after 1 min away.'
+                          : 'Require a 4 to 6 digit PIN to reopen SafeChat on this device.'}
+                      </p>
+                    </div>
+                  </div>
+                  {passcodeEnabled ? (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {onLockAppNow && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onLockAppNow();
+                          }}
+                          className="min-h-[34px] rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                        >
+                          Lock now
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAppPasscode();
+                          setPasscodeEnabled(false);
+                          setPasscodeMsg('Passcode lock turned off.');
+                        }}
+                        className="min-h-[34px] rounded-lg border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#DC2626] hover:bg-rose-50 dark:border-[#242C3A] dark:bg-[#0B0E14]"
+                      >
+                        Turn off
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={passcodeDraft}
+                        onChange={(e) => setPasscodeDraft(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="4 to 6 digit PIN"
+                        className="min-h-[38px] w-0 min-w-0 flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 text-base sm:text-sm tracking-widest text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setPasscodeMsg(null);
+                          if (passcodeDraft.length < 4) {
+                            setPasscodeMsg('Enter 4 to 6 digits.');
+                            return;
+                          }
+                          try {
+                            await setAppPasscode(passcodeDraft);
+                            setPasscodeEnabled(true);
+                            setPasscodeDraft('');
+                            setPasscodeMsg('Passcode enabled on this device.');
+                          } catch {
+                            setPasscodeMsg('Could not save passcode.');
+                          }
+                        }}
+                        className="min-h-[38px] shrink-0 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                      >
+                        Set PIN
+                      </button>
+                    </div>
+                  )}
+                  {passcodeMsg && (
+                    <p className="mt-1.5 text-[11px] font-medium text-[#16A34A]">{passcodeMsg}</p>
+                  )}
+                </div>
+
+                {/* Active Sessions */}
+                <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#141A24]">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-white">
+                      <MonitorSmartphone className="h-3.5 w-3.5 text-[#0084FF]" />
+                      Active sessions
+                    </p>
+                    {sessions.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={sessionsBusyId === 'others'}
+                        onClick={async () => {
+                          setSessionsBusyId('others');
+                          try {
+                            const res = await fetch('/api/account/sessions/revoke-others', {
+                              method: 'POST',
+                              credentials: 'same-origin',
+                              headers: authHeaders(),
+                            });
+                            if (res.ok) {
+                              const data = await res.json();
+                              setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+                            }
+                          } finally {
+                            setSessionsBusyId(null);
+                          }
+                        }}
+                        className="text-[11px] font-semibold text-[#DC2626] hover:underline disabled:opacity-50"
+                      >
+                        Sign out others
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {sessionsLoading ? (
+                      <p className="text-[11px] text-[#64748B]">Loading sessions...</p>
+                    ) : sessions.length === 0 ? (
+                      <p className="text-[11px] text-[#64748B]">Only this device is signed in.</p>
+                    ) : (
+                      sessions.map((s) => (
+                        <div
+                          key={s.sessionId}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 dark:bg-[#0B0E14]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-[#0F172A] dark:text-white">
+                              {s.deviceLabel}
+                              {s.current && (
+                                <span className="ml-1.5 text-[10px] font-semibold text-[#16A34A]">
+                                  This device
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                              Last active {new Date(s.lastActiveAt).toLocaleString()}
+                            </p>
+                          </div>
+                          {!s.current && (
+                            <button
+                              type="button"
+                              disabled={sessionsBusyId === s.sessionId}
+                              onClick={async () => {
+                                setSessionsBusyId(s.sessionId);
+                                try {
+                                  const res = await fetch(`/api/account/sessions/${encodeURIComponent(s.sessionId)}`, {
+                                    method: 'DELETE',
+                                    credentials: 'same-origin',
+                                    headers: authHeaders(),
+                                  });
+                                  if (res.ok) {
+                                    const data = await res.json();
+                                    setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+                                  }
+                                } finally {
+                                  setSessionsBusyId(null);
+                                }
+                              }}
+                              className="shrink-0 rounded-md border border-[#DC2626]/30 px-2 py-1 text-[11px] font-semibold text-[#DC2626] hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              Sign out
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Blocked Contacts */}
+                <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#141A24]">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-white">
+                    <Ban className="h-3.5 w-3.5 text-[#DC2626]" />
+                    Blocked contacts
+                  </p>
+                  <div className="mt-2 space-y-1.5">
+                    {blockedLoading ? (
+                      <p className="text-[11px] text-[#64748B]">Loading...</p>
+                    ) : blockedList.length === 0 ? (
+                      <p className="text-[11px] text-[#64748B]">You have not blocked anyone.</p>
+                    ) : (
+                      blockedList.map((b) => (
+                        <div
+                          key={b.userId}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 dark:bg-[#0B0E14]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-[#0F172A] dark:text-white">
+                              {b.name}
+                            </p>
+                            <p className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                              {formatSafeNumber(b.safeNumber)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={unblockBusyId === b.userId}
+                            onClick={async () => {
+                              setUnblockBusyId(b.userId);
+                              try {
+                                const res = await fetch(`/api/account/block/${encodeURIComponent(b.userId)}`, {
+                                  method: 'DELETE',
+                                  credentials: 'same-origin',
+                                  headers: authHeaders(),
+                                });
+                                if (res.ok) {
+                                  const data = await res.json();
+                                  setBlockedList(Array.isArray(data.blockedUsers) ? data.blockedUsers : []);
+                                  if (data.profile) onProfileUpdated(data.profile as UserProfile);
+                                }
+                              } finally {
+                                setUnblockBusyId(null);
+                              }
+                            }}
+                            className="shrink-0 rounded-md border border-[#D8DEE8] px-2 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-slate-100 disabled:opacity-50 dark:border-[#242C3A] dark:text-white"
+                          >
+                            Unblock
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
               )}
             </>
           )}
 
-          <div className="mt-5 border-t border-[#E2E6EC] pt-4 dark:border-[#242C3A]">
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DC2626]/30 text-sm font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Sign out</span>
-            </button>
-          </div>
+          {tab === 'menu' && (
+            <div className="mt-5 border-t border-[#E2E6EC] pt-4 dark:border-[#242C3A]">
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#DC2626]/30 text-sm font-semibold text-[#DC2626] transition-colors hover:bg-[#DC2626]/5"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -10,6 +10,7 @@ import { AccountModal } from './components/AccountModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
 import { disableBackgroundCallAlerts } from './lib/pushAlerts';
+import PasscodeLock, { hasAppPasscode, recordAppHidden, shouldAutoLockAfterBackground } from './components/PasscodeLock';
 
 const FALLBACK_CONFIG: PublicAppConfig = {
   plans: [
@@ -288,8 +289,21 @@ export default function App() {
   const [lastSafeNumber, setLastSafeNumber] = useState<string>(() => loadLastSafeNumber());
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [appLocked, setAppLocked] = useState<boolean>(() => hasAppPasscode());
   const lastActivityRef = useRef<number>(Date.now());
   const lastHeartbeatRef = useRef<number>(0);
+
+  useEffect(() => {
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        recordAppHidden();
+      } else if (document.visibilityState === 'visible' && shouldAutoLockAfterBackground(60_000)) {
+        setAppLocked(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, []);
 
   const [activePeer, setActivePeer] = useState<{
     name: string;
@@ -775,6 +789,17 @@ export default function App() {
           onClose={() => setAccountOpen(false)}
           onProfileUpdated={(updated) => setProfile(updated)}
           onSignOut={requestSignOut}
+          onLockAppNow={() => setAppLocked(true)}
+        />
+      )}
+
+      {profile && appLocked && (
+        <PasscodeLock
+          onUnlock={() => setAppLocked(false)}
+          onSignOutFallback={() => {
+            setAppLocked(false);
+            performSignOut();
+          }}
         />
       )}
 

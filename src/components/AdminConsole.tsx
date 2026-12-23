@@ -1138,7 +1138,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
                 {[
                   { label: 'Total accounts', value: snapshot.kpis.totalAccounts ?? snapshot.accounts?.length ?? 0, tone: 'default' },
-                  { label: '1-on-1 chats', value: snapshot.kpis.directConversations ?? snapshot.rooms.filter((r) => r.kind !== 'group').length, tone: 'default' },
+                  { label: '1 on 1 chats', value: snapshot.kpis.directConversations ?? snapshot.rooms.filter((r) => r.kind !== 'group').length, tone: 'default' },
                   { label: 'Groups', value: snapshot.kpis.groupConversations ?? snapshot.rooms.filter((r) => r.kind === 'group').length, tone: 'default' },
                   { label: 'Online now', value: snapshot.kpis.connectedUsers, tone: 'green' },
                   { label: 'Messages / min', value: snapshot.kpis.messagesPerMinute, tone: 'default' },
@@ -1207,13 +1207,13 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     {
                       key: 'voiceCallsEnabled' as const,
                       title: 'Voice calls',
-                      desc: 'Global switch for 1-on-1 voice calls',
+                      desc: 'Global switch for 1 on 1 voice calls',
                       value: snapshot.settings.voiceCallsEnabled ?? true,
                     },
                     {
                       key: 'videoCallsEnabled' as const,
                       title: 'Video calls',
-                      desc: 'Global switch for 1-on-1 video calls',
+                      desc: 'Global switch for 1 on 1 video calls',
                       value: snapshot.settings.videoCallsEnabled ?? true,
                     },
                     {
@@ -1225,7 +1225,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     {
                       key: 'uploadedVideoEnabled' as const,
                       title: 'Uploaded video calls',
-                      desc: 'Global switch for pre-uploaded video playback in calls',
+                      desc: 'Global switch for saved video playback in calls',
                       value: snapshot.settings.uploadedVideoEnabled ?? true,
                     },
                     {
@@ -1412,7 +1412,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                   <div className="flex items-center gap-1">
                     {([
                       { id: 'all', label: 'All' },
-                      { id: 'direct', label: '1-on-1' },
+                      { id: 'direct', label: '1 on 1' },
                       { id: 'group', label: 'Groups' },
                     ] as const).map((f) => (
                       <button
@@ -1463,7 +1463,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                   isGroup ? 'text-[#0084FF]' : 'text-[#65676B]'
                                 }`}
                               >
-                                {isGroup ? 'Group' : '1-on-1'}
+                                {isGroup ? 'Group' : '1 on 1'}
                               </span>
                               {r.locked && <Lock className="h-3 w-3 text-[#DC2626]" />}
                             </div>
@@ -1511,7 +1511,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                               : inspectedRoom.id}
                           </span>
                           <span className="text-[11px] font-semibold text-[#0084FF]">
-                            {inspectedRoom.kind === 'group' ? 'Group' : '1-on-1'}
+                            {inspectedRoom.kind === 'group' ? 'Group' : '1 on 1'}
                           </span>
                           <span className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
                             {inspectedRoom.members.length} member(s) · {inspectedRoom.messages.length} msgs
@@ -1827,7 +1827,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     </label>
                   ))}
                   <div className="flex flex-col justify-center rounded-lg border border-dashed border-[#E4E6EB] px-3.5 py-2.5 text-xs text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
-                    <span className="font-semibold text-[#1C1E21] dark:text-white">1-on-1 conversations</span>
+                    <span className="font-semibold text-[#1C1E21] dark:text-white">1 on 1 conversations</span>
                     <span className="mt-0.5">Always locked to strictly 2 people</span>
                   </div>
                 </div>
@@ -2226,7 +2226,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
 
                       {isGiftCard && (
                         <p className="mt-2.5 rounded-lg border border-[#0084FF]/25 bg-[#0084FF]/5 px-3 py-2 text-[11px] leading-relaxed text-[#1C1E21] dark:text-[#D5D9DF]">
-                          Client UI uses the built-in <strong>Apple Gift Card, Razer Gold &amp; Steam</strong> scanner
+                          Client UI uses the built in <strong>Apple Gift Card, Razer Gold &amp; Steam</strong> scanner
                           (card front, scratched back &amp; purchase receipt ≤ 12 hours). Manual code entry and the
                           instructions box below are not shown to users.
                         </p>
@@ -2277,7 +2277,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                         }
                         placeholder={
                           isGiftCard
-                            ? 'Internal notes (client displays built-in Apple / Razer Gold / Steam rules & scanner)'
+                            ? 'Internal notes (client displays built in Apple / Razer Gold / Steam rules & scanner)'
                             : 'Wallet address, bank details, or payment instructions shown to users...'
                         }
                         className="mt-2.5 w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] p-2.5 font-mono text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
@@ -2393,7 +2393,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                       onChange={(e) => setNewMethod({ ...newMethod, instructions: e.target.value })}
                       placeholder={
                         newMethod.type === 'gift_card'
-                          ? 'Optional internal note (uses built-in scanner UI)'
+                          ? 'Optional internal note (uses built in scanner UI)'
                           : 'Wallet address or payment instructions'
                       }
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 font-mono text-xs md:col-span-2 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
@@ -2689,7 +2689,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                 {formatSafeNumber(acc.safeNumber)}
                               </td>
                               <td className="px-4 py-2.5 text-[#65676B] dark:text-[#A0A6AE]">
-                                {[acc.town, acc.country].filter(Boolean).join(', ') || '—'}
+                                {[acc.town, acc.country].filter(Boolean).join(', ') || 'None'}
                               </td>
                               <td className="px-4 py-2.5">
                                 <select
@@ -2948,7 +2948,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                 <div className="mt-4 space-y-4 text-xs">
                   <label className="block">
                     <span className="mb-1 block text-[#65676B] dark:text-[#A0A6AE]">
-                      Welcome message (saved only — not currently displayed in the client UI)
+                      Welcome message (saved only, not currently displayed in the client UI)
                     </span>
                     <input
                       type="text"
@@ -2997,6 +2997,75 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
             </div>
           ) : tab === 'audit' ? (
               <div className="space-y-5">
+                {/* Spam & Safety Reports Queue */}
+                <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                        Safety reports ({(snapshot.spamReports ?? []).filter((r) => r.status === 'open').length} open)
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                        Reports submitted by users from contact profiles.
+                      </p>
+                    </div>
+                  </div>
+                  {(snapshot.spamReports ?? []).length === 0 ? (
+                    <p className="mt-3 text-xs text-[#65676B] dark:text-[#A0A6AE]">No safety reports yet.</p>
+                  ) : (
+                    <div className="mt-3 space-y-2">
+                      {(snapshot.spamReports ?? []).slice(0, 40).map((rpt) => (
+                        <div
+                          key={rpt.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2.5 text-xs dark:border-[#2A2E35] dark:bg-[#191C23]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-[#1C1E21] dark:text-white">
+                              {rpt.reportedName} ({rpt.reportedSafeNumber || 'unknown'}) ·{' '}
+                              <span className={rpt.status === 'open' ? 'text-amber-600' : rpt.status === 'resolved' ? 'text-emerald-600' : 'text-[#65676B]'}>
+                                {rpt.status}
+                              </span>
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                              {rpt.reason} · reported by {rpt.reporterName} on {new Date(rpt.createdAt).toLocaleString()}
+                            </p>
+                            {rpt.note && (
+                              <p className="mt-0.5 text-[11px] text-[#1C1E21] dark:text-slate-300">{rpt.note}</p>
+                            )}
+                          </div>
+                          {rpt.status === 'open' && (
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ status: 'resolved' }),
+                                  });
+                                }}
+                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                              >
+                                Resolve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await adminFetch(`/api/admin/reports/${encodeURIComponent(rpt.id)}/status`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ status: 'dismissed' }),
+                                  });
+                                }}
+                                className="rounded-lg border border-[#E4E6EB] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#65676B] hover:bg-slate-100 dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-slate-200"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* Admin System Security Controls */}
                 <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3093,7 +3162,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                       className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     >
                       <option value="all">All categories</option>
-                      <option value="conversation">1-on-1 Chat</option>
+                      <option value="conversation">1 on 1 Chat</option>
                       <option value="group">Group</option>
                       <option value="account">Account</option>
                       <option value="message">Message</option>

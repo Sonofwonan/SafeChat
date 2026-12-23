@@ -192,6 +192,8 @@ export interface UserProfile {
   uploadedVideoEnabled?: boolean;
   resolutionToggleEnabled?: boolean;
   privacy?: UserPrivacySettings;
+  hasRecoveryKey?: boolean;
+  blockedUserIds?: string[];
   createdAt: number;
   updatedAt?: number;
 }
@@ -661,7 +663,7 @@ export interface BroadcastBanner {
   createdAt: number;
 }
 
-export type MessageKind = 'text' | 'image' | 'like' | 'system';
+export type MessageKind = 'text' | 'image' | 'audio' | 'video' | 'file' | 'like' | 'system';
 
 export interface ReplyRef {
   id: string;
@@ -679,11 +681,23 @@ export interface ChatMessage {
   kind: MessageKind;
   text: string;
   imageData?: string;
+  audioData?: string;
+  audioDuration?: number;
+  videoData?: string;
+  videoDuration?: number;
+  fileData?: string;
+  fileName?: string;
+  fileSize?: number;
+  fileMime?: string;
   replyTo?: ReplyRef;
   reactions: Record<string, string[]>; // emoji -> array of userIds
   createdAt: number;
   editedAt?: number;
   expiresAt?: number;
+  deleted?: boolean;
+  deletedAt?: number;
+  pinnedAt?: number;
+  pinnedBy?: string;
   moderated?: boolean;
 }
 
@@ -727,6 +741,7 @@ export interface RoomPublicState {
   members: RoomMember[];
   messages: ChatMessage[];
   typingUserIds: string[];
+  pinnedMessageId?: string | null;
   defaultMessageTimer?: DisappearingTimer;
   broadcast: BroadcastBanner | null;
   createdAt: number;
@@ -885,6 +900,37 @@ export interface AdminRoomSummary {
   members: RoomMember[];
 }
 
+export interface ActiveSessionInfo {
+  sessionId: string;
+  deviceLabel: string;
+  createdAt: number;
+  lastActiveAt: number;
+  current: boolean;
+}
+
+export interface BlockedContactEntry {
+  userId: string;
+  name: string;
+  safeNumber: string;
+  blockedAt: number;
+}
+
+export type SpamReportStatus = 'open' | 'resolved' | 'dismissed';
+
+export interface SpamReportEntry {
+  id: string;
+  reporterUserId: string;
+  reporterName: string;
+  reportedUserId: string;
+  reportedName: string;
+  reportedSafeNumber: string;
+  roomId: string;
+  reason: string;
+  note: string;
+  createdAt: number;
+  status: SpamReportStatus;
+}
+
 export interface AdminSnapshot {
   kpis: AdminKPIs;
   rooms: AdminRoomSummary[];
@@ -898,6 +944,7 @@ export interface AdminSnapshot {
   bans: BanEntry[];
   broadcast: BroadcastBanner | null;
   auditLog: AuditEntry[];
+  spamReports?: SpamReportEntry[];
   authMode: 'env' | 'claimed' | 'unclaimed';
   activeAdminSessions: number;
   turnConfigured?: boolean;

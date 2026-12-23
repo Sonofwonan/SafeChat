@@ -249,7 +249,7 @@ export function PrivacySettingsTab({
           <PrivacyToggleRow
             icon={Check}
             label="Read receipts"
-            description="If turned off, you won't send or receive read receipts in 1-on-1 chats. Group chats always show read receipts."
+            description="If turned off, you won't send or receive read receipts in one on one chats. Group chats always show read receipts."
             checked={privacy.readReceipts}
             disabled={busyKey === 'readReceipts'}
             onToggle={() => void updateField('readReceipts', !privacy.readReceipts)}
@@ -273,7 +273,7 @@ export function PrivacySettingsTab({
         <PrivacySelectRow
           icon={Clock}
           label="Default message timer"
-          description="New 1-on-1 messages auto-expire"
+          description="New one on one messages auto-expire"
           value={privacy.defaultMessageTimer}
           options={TIMER_OPTIONS}
           disabled={busyKey === 'defaultMessageTimer'}

@@ -634,7 +634,7 @@ export function UpgradeModal({
                               onClick={() =>
                                 setPreviewSample({
                                   src: selectedBrandSamples.front,
-                                  label: `${selectedBrandOption.label} — Sample Front`,
+                                  label: `${selectedBrandOption.label} Sample Front`,
                                 })
                               }
                               className="group relative overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F4F6F9] text-left dark:border-[#2A2E35] dark:bg-[#0B0E14]"
@@ -654,7 +654,7 @@ export function UpgradeModal({
                               onClick={() =>
                                 setPreviewSample({
                                   src: selectedBrandSamples.back,
-                                  label: `${selectedBrandOption.label} — Sample Back`,
+                                  label: `${selectedBrandOption.label} Sample Back`,
                                 })
                               }
                               className="group relative overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F4F6F9] text-left dark:border-[#2A2E35] dark:bg-[#0B0E14]"
@@ -994,9 +994,9 @@ export function UpgradeModal({
           open={Boolean(scannerSlot)}
           title={
             scannerSlot === 'front'
-              ? `Scan ${selectedBrandOption.label} — Front`
+              ? `Scan ${selectedBrandOption.label} Front`
               : scannerSlot === 'back'
-              ? `Scan ${selectedBrandOption.label} — Back`
+              ? `Scan ${selectedBrandOption.label} Back`
               : 'Scan Purchase Receipt'
           }
           instruction={

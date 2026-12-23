@@ -316,7 +316,7 @@ async function createHiddenVideoElement(blob: Blob, loop: boolean): Promise<{
       window.clearTimeout(timer);
       video.onloadeddata = null;
       video.onerror = null;
-      reject(new Error('Could not decode the pre-uploaded video file.'));
+      reject(new Error('Could not decode the saved video file.'));
     };
     video.load();
   });
@@ -427,7 +427,7 @@ export async function createUploadedVideoCallStream(
 }> {
   const saved = await loadUploadedVideo();
   if (!saved) {
-    throw new Error('No pre-uploaded video saved yet.');
+    throw new Error('No saved video available yet.');
   }
 
   const { video, objectUrl } = await createHiddenVideoElement(saved.blob, prefs.fileLoop);
@@ -556,7 +556,7 @@ export async function createUploadedVideoCallStream(
   };
 
   const controller: UploadedVideoController = {
-    label: saved.name || 'Pre-uploaded video',
+    label: saved.name || 'Saved video',
     isPlaying: () => !video.paused && !video.ended,
     togglePlay: () => {
       if (video.paused) {
@@ -719,7 +719,7 @@ export async function swapStreamToUploadedVideo(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Could not load pre-uploaded video.',
+      error: err instanceof Error ? err.message : 'Could not load saved video.',
     };
   }
 

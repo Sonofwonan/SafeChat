@@ -600,22 +600,22 @@ export function WhatsAppShell({
   }
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-white dark:bg-[#0B0E14]">
+    <div className="safechat-shell fixed inset-0 flex w-full overflow-hidden bg-white dark:bg-[#0B0E14]">
       {/* Left Sidebar: Chat list */}
       <aside
-        className={`flex h-full w-full shrink-0 flex-col border-r border-[#E2E6EC] bg-white md:w-[360px] lg:w-[400px] dark:border-[#1E2430] dark:bg-[#0E131B] ${
+        className={`flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-[#E2E6EC] bg-white md:w-[360px] lg:w-[400px] dark:border-[#1E2430] dark:bg-[#0E131B] ${
           hasActiveChat ? 'hidden md:flex' : 'flex'
         }`}
       >
         {/* Compact sidebar header */}
-        <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-[#E2E6EC] bg-[#F8FAFC] px-3 dark:border-[#1E2430] dark:bg-[#111620]">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[#E2E6EC] bg-[#F8FAFC] px-2.5 sm:h-16 sm:px-3 dark:border-[#1E2430] dark:bg-[#111620]">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={onOpenAccount}
               aria-label="Open account settings"
               title={`${profile.username} · Account settings`}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors hover:bg-[#E2E8F0]/70 focus:outline-none focus:ring-2 focus:ring-[#0084FF] dark:hover:bg-[#1E2430]"
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full transition-colors hover:bg-[#E2E8F0]/70 focus:outline-none focus:ring-2 focus:ring-[#0084FF] sm:min-h-[44px] sm:min-w-[44px] dark:hover:bg-[#1E2430]"
             >
               <Avatar
                 name={profile.username}
@@ -624,7 +624,7 @@ export function WhatsAppShell({
                 size="md"
               />
             </button>
-            <h1 className="truncate font-display text-lg font-bold tracking-tight text-[#0F172A] dark:text-white">
+            <h1 className="truncate font-display text-base font-bold tracking-tight text-[#0F172A] sm:text-lg dark:text-white">
               Chats
             </h1>
           </div>
@@ -638,13 +638,13 @@ export function WhatsAppShell({
               }}
               aria-label="New chat"
               title="New chat"
-              className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
                 drawerMode === 'direct'
                   ? 'bg-[#0084FF]/15 text-[#0084FF]'
                   : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
               }`}
             >
-              <MessageSquarePlus className="h-5 w-5" />
+              <MessageSquarePlus className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
             </button>
             <button
               type="button"
@@ -654,20 +654,20 @@ export function WhatsAppShell({
               }}
               aria-label="New group"
               title="New group"
-              className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
                 drawerMode === 'group'
                   ? 'bg-[#0084FF]/15 text-[#0084FF]'
                   : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
               }`}
             >
-              <Users className="h-5 w-5" />
+              <Users className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
             </button>
             <button
               type="button"
               onClick={onToggleDark}
               aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
               title={dark ? 'Light mode' : 'Dark mode'}
-              className="flex h-10 w-10 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] sm:h-10 sm:w-10 dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
             >
               {dark ? <Sun className="h-4.5 w-4.5" /> : <Moon className="h-4.5 w-4.5" />}
             </button>
@@ -726,7 +726,7 @@ export function WhatsAppShell({
         )}
 
         {/* Search bar & filter tabs */}
-        <div className="shrink-0 space-y-2 border-b border-[#F1F5F9] px-3 py-2.5 dark:border-[#1A202C]">
+        <div className="shrink-0 space-y-1.5 border-b border-[#F1F5F9] px-2.5 py-2 sm:space-y-2 sm:px-3 sm:py-2.5 dark:border-[#1A202C]">
           <div className="relative flex items-center">
             <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#64748B] dark:text-[#94A3B8]" />
             <input
@@ -735,7 +735,7 @@ export function WhatsAppShell({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search chats, groups, or number"
               aria-label="Search chats, groups, or number"
-              className="min-h-[40px] w-full rounded-xl bg-[#F1F5F9] pl-9 pr-9 text-sm text-[#0F172A] outline-none transition-colors placeholder:text-[#64748B] focus:bg-[#E8EEF5] dark:bg-[#141A24] dark:text-white dark:placeholder:text-[#64748B] dark:focus:bg-[#1A2230]"
+              className="min-h-[36px] w-full rounded-xl bg-[#F1F5F9] pl-9 pr-9 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#64748B] focus:bg-[#E8EEF5] sm:min-h-[40px] sm:text-sm dark:bg-[#141A24] dark:text-white dark:placeholder:text-[#64748B] dark:focus:bg-[#1A2230]"
             />
             {searchQuery && (
               <button
@@ -814,7 +814,7 @@ export function WhatsAppShell({
                 onChange={(e) => setGroupName(e.target.value)}
                 placeholder="Group name"
                 autoFocus
-                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 py-2 text-sm text-[#0F172A] outline-none transition-colors placeholder:text-[#94A3B8] focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 py-1.5 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:min-h-[40px] sm:py-2 sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
               />
               <input
                 type="text"
@@ -908,7 +908,7 @@ export function WhatsAppShell({
                           isGroupAdmin: item.isGroupAdmin,
                         })
                       }
-                      className={`flex h-[72px] w-full items-center gap-3 px-3.5 text-left transition-colors ${
+                      className={`flex h-[62px] w-full items-center gap-2.5 px-2.5 text-left transition-colors sm:h-[72px] sm:gap-3 sm:px-3.5 ${
                         isSelected
                           ? 'bg-[#EFF6FF] dark:bg-[#172133]'
                           : 'hover:bg-[#F8FAFC] dark:hover:bg-[#141A24]'
@@ -978,7 +978,7 @@ export function WhatsAppShell({
 
       {/* Right Pane: Active chat */}
       <section
-        className={`flex min-w-0 flex-1 flex-col bg-[#F8FAFC] dark:bg-[#0B0E14] ${
+        className={`flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] dark:bg-[#0B0E14] ${
           hasActiveChat ? 'flex' : 'hidden md:flex'
         }`}
       >
@@ -1014,7 +1014,7 @@ export function WhatsAppShell({
       {/* Global Incoming Call Popup (visible from any chat or list) */}
       {incomingCall && incomingCall.roomId !== activeRoomId && (
         <div
-          className="fixed right-4 top-4 z-[75] w-[calc(100vw-2rem)] max-w-xs overflow-hidden rounded-2xl border border-[#16A34A]/35 bg-white p-4 shadow-2xl dark:border-[#22C55E]/35 dark:bg-[#111620]"
+          className="fixed inset-x-2 top-2 z-[75] overflow-hidden rounded-2xl border border-[#16A34A]/35 bg-white p-3 shadow-2xl sm:inset-x-auto sm:right-4 sm:top-4 sm:w-full sm:max-w-xs sm:p-4 dark:border-[#22C55E]/35 dark:bg-[#111620]"
           role="alertdialog"
           aria-live="assertive"
           aria-label={`Incoming ${incomingCall.callKind} call from ${incomingCall.fromName}`}

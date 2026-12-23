@@ -297,6 +297,57 @@ export function RoomEntry({
     setTimeout(() => setCopiedNumber(false), 1800);
   }
 
+  const [showForgot, setShowForgot] = useState(false);
+  const [resetNumber, setResetNumber] = useState('');
+  const [resetKey, setResetKey] = useState('');
+  const [resetNewPw, setResetNewPw] = useState('');
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
+
+  async function handleResetWithKey(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setResetSuccess(null);
+    const clean = normalizeSafeNumber(resetNumber);
+    if (clean.length !== 9) {
+      setError('Enter your 9 digit SafeChat number.');
+      return;
+    }
+    if (resetKey.trim().length < 16) {
+      setError('Enter your recovery key (SC-XXXX-XXXX-XXXX-XXXX).');
+      return;
+    }
+    if (resetNewPw.length < 8) {
+      setError('New password must be at least 8 characters.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/account/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SafeChat' },
+        body: JSON.stringify({
+          safeNumber: clean,
+          recoveryKey: resetKey.trim(),
+          newPassword: resetNewPw,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Could not reset password.');
+        return;
+      }
+      setResetSuccess('Password reset! Sign in with your new password.');
+      setLoginNumber(formatSafeNumber(clean));
+      setResetKey('');
+      setResetNewPw('');
+      setShowForgot(false);
+    } catch {
+      setError('Could not connect right now. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // Post-signup reveal card so user copies their dedicated login number
   if (profile && sessionToken && showReveal) {
     return (
@@ -344,7 +395,7 @@ export function RoomEntry({
           onClick={onFinishReveal}
           className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0]"
         >
-          <span>I saved my number — open chats</span>
+          <span>I saved my number, open chats</span>
           <ArrowRight className="h-4 w-4" />
         </button>
       </div>
@@ -356,8 +407,8 @@ export function RoomEntry({
   // Signed-out onboarding / sign-in view
   return (
     <div className="w-full max-w-[440px]">
-      <div className="mb-6 text-center">
-        <div className="mx-auto mb-3.5 flex justify-center">
+      <div className="mb-4 text-center sm:mb-6">
+        <div className="mx-auto mb-2.5 flex justify-center sm:mb-3.5">
           <button
             type="button"
             onClick={onGoHome}
@@ -369,30 +420,34 @@ export function RoomEntry({
               src="/src/assets/images/safechat_logo_1797715603791.jpg"
               alt="SafeChat logo"
               referrerPolicy="no-referrer"
-              className="h-16 w-16 rounded-2xl object-cover shadow-md"
+              className="h-14 w-14 rounded-2xl object-cover shadow-md sm:h-16 sm:w-16"
             />
           </button>
         </div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
-          {authMode === 'signup' ? 'Create your account' : 'Welcome back'}
+        <h1 className="font-display text-xl font-bold tracking-tight text-[#0F172A] sm:text-2xl dark:text-white">
+          {authMode === 'signup' ? 'Create your account' : showForgot ? 'Reset password' : 'Welcome back'}
         </h1>
-        <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
+        <p className="mt-1 text-xs text-[#64748B] sm:text-sm dark:text-[#94A3B8]">
           {authMode === 'login'
-            ? 'Sign in with your dedicated 9 digit SafeChat number and password.'
+            ? showForgot
+              ? 'Use your 9 digit SafeChat number and one time recovery key.'
+              : 'Sign in with your dedicated 9 digit SafeChat number and password.'
             : STEP_SUBTITLES[signupStep]}
         </p>
       </div>
 
       {/* Mode switch */}
-      <div className="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 dark:bg-[#141A24]">
+      <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1 sm:mb-5 dark:bg-[#141A24]">
         <button
           type="button"
           onClick={() => {
             setAuthMode('signup');
             setSignupStep(1);
+            setShowForgot(false);
+            setResetSuccess(null);
             setError(null);
           }}
-          className={`min-h-[42px] rounded-lg text-sm font-semibold transition-colors ${
+          className={`min-h-[40px] rounded-lg text-sm font-semibold transition-colors ${
             authMode === 'signup'
               ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E2636] dark:text-white'
               : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
@@ -404,9 +459,10 @@ export function RoomEntry({
           type="button"
           onClick={() => {
             setAuthMode('login');
+            setShowForgot(false);
             setError(null);
           }}
-          className={`min-h-[42px] rounded-lg text-sm font-semibold transition-colors ${
+          className={`min-h-[40px] rounded-lg text-sm font-semibold transition-colors ${
             authMode === 'login'
               ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#1E2636] dark:text-white'
               : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
@@ -457,7 +513,7 @@ export function RoomEntry({
                   placeholder="Alex Mensah"
                   autoComplete="name"
                   autoFocus
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
               <div>
@@ -475,7 +531,7 @@ export function RoomEntry({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="Shown to people you chat with"
                   autoComplete="nickname"
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
             </div>
@@ -499,7 +555,7 @@ export function RoomEntry({
                       setCountry(e.target.value);
                     }}
                     required
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   >
                     {countryOptions.map((c) => (
                       <option key={c} value={c}>
@@ -527,13 +583,13 @@ export function RoomEntry({
                     }}
                     autoComplete="address-level2"
                     autoFocus
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
               </div>
               {geo?.detectedFromIp && (
                 <p className="-mt-1.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  Detected from your location — you can change this anytime.
+                  Detected from your location. You can change this anytime.
                 </p>
               )}
 
@@ -551,7 +607,7 @@ export function RoomEntry({
                   value={dateOfBirth}
                   onChange={(e) => setDateOfBirth(e.target.value)}
                   autoComplete="bday"
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
 
@@ -569,7 +625,7 @@ export function RoomEntry({
                   value={about}
                   onChange={(e) => setAbout(e.target.value)}
                   placeholder="Hey there! I am using SafeChat."
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
             </div>
@@ -664,7 +720,7 @@ export function RoomEntry({
                     placeholder="At least 8 characters"
                     autoComplete="new-password"
                     autoFocus
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                   <button
                     type="button"
@@ -693,7 +749,7 @@ export function RoomEntry({
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Repeat password"
                   autoComplete="new-password"
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
@@ -743,12 +799,95 @@ export function RoomEntry({
             </button>
           </div>
         </form>
+      ) : showForgot ? (
+        <form onSubmit={handleResetWithKey} className="space-y-3.5">
+          <div>
+            <label
+              htmlFor="reset-number"
+              className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+            >
+              SafeChat number
+            </label>
+            <input
+              id="reset-number"
+              type="tel"
+              inputMode="numeric"
+              required
+              maxLength={12}
+              value={resetNumber}
+              onChange={(e) => setResetNumber(formatSafeNumber(e.target.value))}
+              placeholder="742 819 304"
+              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="reset-key"
+              className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+            >
+              One time recovery key
+            </label>
+            <input
+              id="reset-key"
+              type="text"
+              required
+              value={resetKey}
+              onChange={(e) => setResetKey(e.target.value.toUpperCase())}
+              placeholder="SC-XXXX-XXXX-XXXX-XXXX"
+              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base sm:text-sm tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="reset-password"
+              className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+            >
+              New password
+            </label>
+            <input
+              id="reset-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              maxLength={128}
+              value={resetNewPw}
+              onChange={(e) => setResetNewPw(e.target.value)}
+              placeholder="At least 8 characters"
+              autoComplete="new-password"
+              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+            />
+          </div>
+          {error && (
+            <p className="text-sm font-medium text-[#DC2626]" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowForgot(false);
+                setError(null);
+              }}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl border border-[#D8DEE8] bg-white px-4 text-sm font-semibold text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+            >
+              Back
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+            >
+              <span>{busy ? 'Resetting...' : 'Reset password'}</span>
+            </button>
+          </div>
+        </form>
       ) : (
-        <form onSubmit={handleLogin} className="space-y-4">
+        <form onSubmit={handleLogin} className="space-y-3.5">
           <div>
             <label
               htmlFor="login-number"
-              className="mb-1.5 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+              className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
             >
               SafeChat number
             </label>
@@ -762,17 +901,31 @@ export function RoomEntry({
               onChange={(e) => setLoginNumber(formatSafeNumber(e.target.value))}
               placeholder="742 819 304"
               autoComplete="username"
-              className="min-h-[48px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 py-2.5 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
             />
           </div>
 
           <div>
-            <label
-              htmlFor="login-password"
-              className="mb-1.5 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
-            >
-              Password
-            </label>
+            <div className="mb-1 flex items-center justify-between">
+              <label
+                htmlFor="login-password"
+                className="text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+              >
+                Password
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetNumber(loginNumber);
+                  setResetSuccess(null);
+                  setError(null);
+                  setShowForgot(true);
+                }}
+                className="text-xs font-semibold text-[#0084FF] hover:underline"
+              >
+                Forgot password?
+              </button>
+            </div>
             <div className="relative">
               <input
                 id="login-password"
@@ -782,7 +935,7 @@ export function RoomEntry({
                 onChange={(e) => setLoginPassword(e.target.value)}
                 placeholder="Enter your password"
                 autoComplete="current-password"
-                className="min-h-[48px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-4 pr-11 py-2.5 text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
               />
               <button
                 type="button"
@@ -795,6 +948,11 @@ export function RoomEntry({
             </div>
           </div>
 
+          {resetSuccess && (
+            <p className="text-sm font-medium text-[#16A34A]" role="status">
+              {resetSuccess}
+            </p>
+          )}
           {error && (
             <p className="text-sm font-medium text-[#DC2626]" role="alert">
               {error}
@@ -804,7 +962,7 @@ export function RoomEntry({
           <button
             type="submit"
             disabled={busy}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
           >
             <span>{busy ? 'Signing in...' : 'Sign in'}</span>
             <ArrowRight className="h-4 w-4" />

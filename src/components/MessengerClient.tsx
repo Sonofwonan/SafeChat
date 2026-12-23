@@ -39,6 +39,15 @@ import {
   RectangleHorizontal,
   RectangleVertical,
   RotateCcw,
+  Ban,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileText,
+  FolderOpen,
+  Paperclip,
+  Pin,
+  Search,
 } from 'lucide-react';
 import type {
   BroadcastBanner,
@@ -60,6 +69,8 @@ import {
   startCallTitleFlash,
 } from '../lib/pushAlerts';
 import { Avatar } from './Avatar';
+import MediaGalleryModal from './MediaGalleryModal';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
 import {
   acquireCallStream,
   detectVirtualCamera,
@@ -205,6 +216,20 @@ export function MessengerClient({
     imageUrl?: string;
   } | null>(null);
 
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+  const [recordingAudio, setRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('Spam or unwanted messages');
+  const [reportNote, setReportNote] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportDone, setReportDone] = useState<string | null>(null);
+
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -212,6 +237,13 @@ export function MessengerClient({
   const intentionallyClosedRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingStartedRef = useRef(0);
+  const recordingCanceledRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
 
@@ -662,6 +694,40 @@ export function MessengerClient({
           return;
         }
 
+        if (type === 'message:deleted_soft' && data.message) {
+          const softDeleted = data.message as ChatMessage;
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) => (m.id === softDeleted.id ? softDeleted : m)),
+                  pinnedMessageId: prev.pinnedMessageId === softDeleted.id ? undefined : prev.pinnedMessageId,
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (type === 'message:pinned') {
+          const targetId = typeof data.messageId === 'string' ? data.messageId : '';
+          const pinnedMessageId = typeof data.pinnedMessageId === 'string' ? data.pinnedMessageId : undefined;
+          const pinnedBy = typeof data.pinnedBy === 'string' ? data.pinnedBy : undefined;
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pinnedMessageId,
+                  messages: prev.messages.map((m) => ({
+                    ...m,
+                    pinnedAt: m.id === pinnedMessageId ? Date.now() : undefined,
+                    pinnedBy: m.id === pinnedMessageId ? pinnedBy : m.id === targetId ? undefined : m.pinnedBy,
+                  })),
+                }
+              : prev
+          );
+          return;
+        }
+
         if (type === 'message:reactions' && typeof data.messageId === 'string' && data.reactions) {
           const targetId = data.messageId;
           const nextReactions = data.reactions as Record<string, string[]>;
@@ -1037,7 +1103,21 @@ export function MessengerClient({
     }
   }
 
-  function sendPayload(kind: 'text' | 'image' | 'like', text: string, imageData?: string) {
+  function sendPayload(
+    kind: 'text' | 'image' | 'audio' | 'video' | 'file' | 'like',
+    text: string,
+    imageData?: string,
+    extra?: {
+      audioData?: string;
+      audioDuration?: number;
+      videoData?: string;
+      videoDuration?: number;
+      fileData?: string;
+      fileName?: string;
+      fileSize?: number;
+      fileMime?: string;
+    }
+  ) {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       setNotice({ text: 'Reconnecting, please wait a moment.', tone: 'warning' });
@@ -1054,6 +1134,7 @@ export function MessengerClient({
       kind,
       text,
       imageData,
+      ...extra,
       replyTo: replyTo ?? undefined,
       reactions: {},
       createdAt: Date.now(),
@@ -1074,6 +1155,7 @@ export function MessengerClient({
         kind,
         text,
         imageData,
+        ...extra,
         replyTo: replyTo ?? undefined,
       })
     );
@@ -1167,7 +1249,7 @@ export function MessengerClient({
       }
       if (acquired.usedVideoFallback) {
         setNotice({
-          text: 'Saved camera or video wasn’t available — using your default camera instead.',
+          text: 'Saved camera or video wasn’t available, using your default camera instead.',
           tone: 'warning',
         });
       }
@@ -1245,7 +1327,7 @@ export function MessengerClient({
       }
       if (acquired.usedVideoFallback) {
         setNotice({
-          text: 'Saved camera or video wasn’t available — using your default camera instead.',
+          text: 'Saved camera or video wasn’t available, using your default camera instead.',
           tone: 'warning',
         });
       }
@@ -1450,7 +1532,7 @@ export function MessengerClient({
       localVideoRef.current.play().catch(() => {});
     }
     if (res.usedFallback) {
-      setDeviceSwitchError('That camera wasn’t active — fell back to your default camera.');
+      setDeviceSwitchError('That camera wasn’t active, fell back to your default camera.');
     }
   }
 
@@ -1510,6 +1592,251 @@ export function MessengerClient({
       });
     } finally {
       setUploadingImage(false);
+    }
+  }
+
+  function readFileAsDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleDocSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setShowAttachMenu(false);
+    if (!file) return;
+    if (file.size > 1.5 * 1024 * 1024) {
+      setNotice({ text: 'Documents must be 1.5 MB or smaller.', tone: 'error' });
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      sendPayload('file', file.name, undefined, {
+        fileData: dataUrl,
+        fileName: file.name,
+        fileSize: file.size,
+        fileMime: file.type || 'application/octet-stream',
+      });
+    } catch {
+      setNotice({ text: 'Could not read that document.', tone: 'error' });
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  async function handleVideoSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setShowAttachMenu(false);
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      setNotice({ text: 'Short chat videos must be 3 MB or smaller.', tone: 'error' });
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const duration = await new Promise<number>((resolve) => {
+        const v = document.createElement('video');
+        v.preload = 'metadata';
+        v.onloadedmetadata = () => resolve(Number.isFinite(v.duration) ? Math.round(v.duration) : 0);
+        v.onerror = () => resolve(0);
+        v.src = URL.createObjectURL(file);
+        setTimeout(() => resolve(0), 2500);
+      });
+      sendPayload('video', '', undefined, {
+        videoData: dataUrl,
+        videoDuration: duration,
+      });
+    } catch {
+      setNotice({ text: 'Could not prepare that video.', tone: 'error' });
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  async function startVoiceRecording() {
+    if (composerDisabled || recordingAudio) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setNotice({ text: 'Voice notes are not supported in this browser.', tone: 'warning' });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+        ? 'audio/mp4'
+        : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recordingCanceledRef.current = false;
+      recordingStartedRef.current = Date.now();
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        const secs = Math.max(1, Math.round((Date.now() - recordingStartedRef.current) / 1000));
+        setRecordingAudio(false);
+        setRecordingSeconds(0);
+        if (recordingCanceledRef.current) return;
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 200) return;
+        if (blob.size > 1.5 * 1024 * 1024) {
+          setNotice({ text: 'Voice note is too large. Keep it shorter.', tone: 'error' });
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          sendPayload('audio', '', undefined, {
+            audioData: String(reader.result || ''),
+            audioDuration: secs,
+          });
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingAudio(true);
+      setRecordingSeconds(0);
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => {
+          if (s >= 119) {
+            stopVoiceRecording(false);
+            return s;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch {
+      setNotice({ text: 'Allow microphone access to send voice notes.', tone: 'warning' });
+    }
+  }
+
+  function stopVoiceRecording(cancel: boolean) {
+    recordingCanceledRef.current = cancel;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      setRecordingAudio(false);
+      setRecordingSeconds(0);
+    }
+  }
+
+  function handlePinMessage(messageId: string) {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'message:pin', messageId }));
+    setActiveReactionMsgId(null);
+  }
+
+  function handleDeleteMessage(messageId: string) {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'message:delete', messageId }));
+    setActiveReactionMsgId(null);
+  }
+
+  function jumpToMessage(messageId: string) {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.add('ring-2', 'ring-[#0084FF]/60', 'rounded-2xl');
+      setTimeout(() => {
+        el.classList.remove('ring-2', 'ring-[#0084FF]/60', 'rounded-2xl');
+      }, 1600);
+    }
+  }
+
+  async function handleToggleBlock(targetNumber: string, isCurrentlyBlocked: boolean) {
+    if (!targetNumber || blockBusy) return;
+    setBlockBusy(true);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SafeChat',
+        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+      };
+      let res: Response;
+      if (isCurrentlyBlocked && primaryPeer?.id) {
+        res = await fetch(`/api/account/block/${encodeURIComponent(primaryPeer.id)}`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers,
+        });
+      } else {
+        res = await fetch('/api/account/block', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify({ target: targetNumber }),
+        });
+      }
+      const data = await res.json();
+      if (res.ok && data.profile && onProfileUpdate) {
+        onProfileUpdate(data.profile as UserProfile);
+        setNotice({
+          text: isCurrentlyBlocked ? 'Contact unblocked.' : 'Contact blocked.',
+          tone: 'info',
+        });
+      } else if (!res.ok) {
+        setNotice({ text: data.error || 'Could not update block status.', tone: 'error' });
+      }
+    } catch {
+      setNotice({ text: 'Could not reach server.', tone: 'error' });
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
+  async function handleSubmitReport(e: React.FormEvent) {
+    e.preventDefault();
+    if (!contactProfile || reportBusy) return;
+    setReportBusy(true);
+    setReportDone(null);
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+        body: JSON.stringify({
+          reportedSafeNumber: contactProfile.safeNumber,
+          roomId,
+          reason: reportReason,
+          note: reportNote.trim(),
+        }),
+      });
+      if (res.ok) {
+        setReportDone('Report sent to SafeChat team.');
+        setReportNote('');
+        setReportOpen(false);
+      } else {
+        const d = await res.json();
+        setReportDone(d.error || 'Could not send report.');
+      }
+    } catch {
+      setReportDone('Could not reach server.');
+    } finally {
+      setReportBusy(false);
     }
   }
 
@@ -1719,19 +2046,19 @@ export function MessengerClient({
       : 'Offline';
 
   return (
-    <div className="relative flex h-full w-full overflow-hidden bg-white dark:bg-[#0B0D10]">
+    <div className="relative flex h-full min-h-0 w-full overflow-hidden bg-white dark:bg-[#0B0D10]">
       {/* Hidden audio element for voice calls */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       {/* Main Messenger Conversation Pane */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Compact Sticky Messenger Header (56px) */}
-        <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E4E6EB] bg-white/95 px-3 backdrop-blur-sm dark:border-[#2A2E35] dark:bg-[#111318]/95">
-          <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Compact Sticky Messenger Header */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-[#E4E6EB] bg-white/95 px-1.5 backdrop-blur-sm sm:h-14 sm:gap-2 sm:px-3 dark:border-[#2A2E35] dark:bg-[#111318]/95">
+          <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2.5">
             <button
               type="button"
               onClick={onLeave}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:text-[#F0F2F5] dark:hover:bg-[#23272F]"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] sm:h-10 sm:w-10 dark:text-[#F0F2F5] dark:hover:bg-[#23272F]"
               aria-label="Leave chat"
               title="Back to chats"
             >
@@ -1752,7 +2079,7 @@ export function MessengerClient({
                   });
                 }
               }}
-              className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#1F232B]"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl px-1 py-0.5 text-left transition-colors hover:bg-[#F0F2F5] sm:flex-initial sm:gap-2.5 sm:px-1.5 sm:py-1 dark:hover:bg-[#1F232B]"
               aria-label={isGroup ? 'View group info' : `View ${headerTitle} profile`}
             >
               <Avatar
@@ -1821,7 +2148,7 @@ export function MessengerClient({
                 <button
                   type="button"
                   onClick={() => handleStartCall('voice')}
-                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                  className="flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
                   style={{
                     color:
                       config.settings.voiceCallsEnabled && activePlan.allowVoiceCalls
@@ -1836,7 +2163,7 @@ export function MessengerClient({
                 <button
                   type="button"
                   onClick={() => handleStartCall('video')}
-                  className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                  className="flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
                   style={{
                     color:
                       config.settings.videoCallsEnabled && activePlan.allowVideoCalls
@@ -1850,11 +2177,35 @@ export function MessengerClient({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                setSearchQuery('');
+                setSearchMatchIdx(0);
+              }}
+              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] sm:h-10 sm:w-10 dark:hover:bg-[#23272F] ${
+                searchOpen ? 'text-[#0084FF]' : 'text-[#65676B] dark:text-[#A0A6AE]'
+              }`}
+              title="Search messages"
+              aria-label="Search messages"
+            >
+              <Search className="h-4.5 w-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setGalleryOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#65676B] transition-colors hover:bg-[#F0F2F5] sm:h-10 sm:w-10 dark:text-[#A0A6AE] dark:hover:bg-[#23272F]"
+              title="Shared media and files"
+              aria-label="Shared media and files"
+            >
+              <FolderOpen className="h-4.5 w-4.5" />
+            </button>
             {onToggleDark && (
               <button
                 type="button"
                 onClick={onToggleDark}
-                className="flex h-10 w-10 items-center justify-center rounded-full text-[#65676B] transition-colors hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#23272F]"
+                className="hidden h-10 w-10 items-center justify-center rounded-full text-[#65676B] transition-colors hover:bg-[#F0F2F5] sm:flex dark:text-[#A0A6AE] dark:hover:bg-[#23272F]"
                 aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
                 title={dark ? 'Light mode' : 'Dark mode'}
               >
@@ -1863,6 +2214,113 @@ export function MessengerClient({
             )}
           </div>
         </div>
+
+        {/* In chat message search bar */}
+        {searchOpen && (() => {
+          const q = searchQuery.trim().toLowerCase();
+          const matchIds = q
+            ? messages
+                .filter((m) => !m.deleted && (m.text.toLowerCase().includes(q) || (m.fileName || '').toLowerCase().includes(q)))
+                .map((m) => m.id)
+            : [];
+          const safeIdx = matchIds.length > 0 ? searchMatchIdx % matchIds.length : 0;
+          return (
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[#65676B]" />
+              <input
+                type="text"
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchMatchIdx(0);
+                }}
+                placeholder="Search in chat..."
+                className="min-h-[32px] w-0 min-w-0 flex-1 bg-transparent text-base sm:text-xs text-[#1C1E21] outline-none placeholder:text-[#65676B] dark:text-white"
+              />
+              {q && (
+                <span className="shrink-0 text-[11px] tabular-nums text-[#65676B]">
+                  {matchIds.length > 0 ? `${safeIdx + 1}/${matchIds.length}` : '0'}
+                </span>
+              )}
+              {matchIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (safeIdx - 1 + matchIds.length) % matchIds.length;
+                      setSearchMatchIdx(next);
+                      jumpToMessage(matchIds[next]);
+                    }}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
+                    aria-label="Previous match"
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = (safeIdx + 1) % matchIds.length;
+                      setSearchMatchIdx(next);
+                      jumpToMessage(matchIds[next]);
+                    }}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
+                    aria-label="Next match"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen(false);
+                  setSearchQuery('');
+                }}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
+                aria-label="Close search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Pinned message banner */}
+        {(() => {
+          const pinnedMsg = messages.find((m) => (m.id === roomState?.pinnedMessageId || Boolean(m.pinnedAt)) && !m.deleted);
+          if (!pinnedMsg) return null;
+          const preview =
+            pinnedMsg.kind === 'image'
+              ? 'Photo'
+              : pinnedMsg.kind === 'audio'
+              ? 'Voice note'
+              : pinnedMsg.kind === 'video'
+              ? 'Video'
+              : pinnedMsg.kind === 'file'
+              ? pinnedMsg.fileName || 'Document'
+              : pinnedMsg.text;
+          return (
+            <div className="flex shrink-0 items-center gap-2 border-b border-[#0084FF]/20 bg-[#0084FF]/5 px-3 py-1.5 text-xs">
+              <Pin className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+              <button
+                type="button"
+                onClick={() => jumpToMessage(pinnedMsg.id)}
+                className="min-w-0 flex-1 truncate text-left font-medium text-[#1C1E21] hover:underline dark:text-white"
+              >
+                {preview}
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePinMessage(pinnedMsg.id)}
+                className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#65676B] hover:bg-black/5 dark:text-[#A0A6AE]"
+                aria-label="Unpin message"
+              >
+                Unpin
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Admin Broadcast Banner */}
         {activeBroadcast && (
@@ -1894,7 +2352,7 @@ export function MessengerClient({
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
-          className="safechat-scroll relative flex-1 overflow-y-auto px-3 py-4 sm:px-4"
+          className="safechat-scroll relative min-h-0 flex-1 overflow-y-auto px-2 py-2.5 sm:px-4 sm:py-4"
         >
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
@@ -2032,7 +2490,7 @@ export function MessengerClient({
                 };
 
                 return (
-                  <div key={msg.id} className={sameAsPrev ? 'mt-0.5' : 'mt-2.5'}>
+                  <div key={msg.id} id={`msg-${msg.id}`} className={`${sameAsPrev ? 'mt-0.5' : 'mt-2.5'} transition-all`}>
                     {showDateDivider && (
                       <div className="my-3 text-center text-[11px] font-medium text-[#65676B] dark:text-[#8E95A0]">
                         {formatDateDivider(msg.createdAt)}
@@ -2107,8 +2565,87 @@ export function MessengerClient({
                           </div>
                         )}
 
-                        {/* Bubble content: text and likes are always clear; photos blur for unsubscribed users */}
-                        {msg.kind === 'like' ? (
+                        {/* Bubble content */}
+                        {msg.deleted ? (
+                          <div
+                            className={`flex items-center gap-1.5 rounded-2xl border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-1.5 text-xs italic text-[#65676B] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#8E95A0]`}
+                          >
+                            <Ban className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                            <span>This message was deleted</span>
+                            <span className="ml-1 text-[10px] not-italic tabular-nums opacity-75">
+                              {formattedMsgTime}
+                            </span>
+                          </div>
+                        ) : msg.kind === 'audio' && msg.audioData ? (
+                          <div
+                            onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
+                            className={`px-3 py-2 ${bubbleRadius} ${
+                              isOwn
+                                ? 'text-white'
+                                : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                            }`}
+                            style={
+                              isOwn
+                                ? {
+                                    backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <VoiceNotePlayer src={msg.audioData} durationSec={msg.audioDuration} isOwn={isOwn} />
+                            <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#8E95A0]'}`}>
+                              <span>{formattedMsgTime}</span>
+                              {renderStatusIcon('onBlue')}
+                            </div>
+                          </div>
+                        ) : msg.kind === 'video' && msg.videoData ? (
+                          <div className={`overflow-hidden border border-[#E4E6EB] bg-black dark:border-[#2A2E35] ${bubbleRadius}`}>
+                            <video
+                              src={msg.videoData}
+                              controls
+                              playsInline
+                              className="max-h-60 w-full max-w-[260px] bg-black object-contain"
+                            />
+                            <div className="flex items-center justify-end gap-1 bg-black/70 px-2 py-1 text-[10px] text-white/90 tabular-nums">
+                              <span>{formattedMsgTime}</span>
+                              {renderStatusIcon('onMedia')}
+                            </div>
+                          </div>
+                        ) : msg.kind === 'file' && msg.fileData ? (
+                          <div
+                            className={`flex max-w-[260px] items-center gap-2.5 px-3 py-2 ${bubbleRadius} ${
+                              isOwn
+                                ? 'text-white'
+                                : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                            }`}
+                            style={
+                              isOwn
+                                ? {
+                                    backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${isOwn ? 'bg-white/20 text-white' : 'bg-[#0084FF]/15 text-[#0084FF]'}`}>
+                              <FileText className="h-4.5 w-4.5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold">{msg.fileName || 'Document'}</p>
+                              <p className={`text-[10px] tabular-nums ${isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#A0A6AE]'}`}>
+                                {msg.fileSize ? `${Math.max(1, Math.round(msg.fileSize / 1024))} KB` : 'File'} · {formattedMsgTime}
+                              </p>
+                            </div>
+                            <a
+                              href={msg.fileData}
+                              download={msg.fileName || 'document'}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${isOwn ? 'bg-white/20 text-white hover:bg-white/30' : 'bg-white text-[#1C1E21] hover:bg-slate-200 dark:bg-[#2A2E35] dark:text-white'}`}
+                              aria-label="Download file"
+                            >
+                              <Download className="h-4 w-4" />
+                            </a>
+                          </div>
+                        ) : msg.kind === 'like' ? (
                           <div className={`flex flex-col ${isOwn ? 'items-end' : 'items-start'}`}>
                             <button
                               type="button"
@@ -2212,7 +2749,7 @@ export function MessengerClient({
                         )}
 
                         {/* Quick reaction popover */}
-                        {activeReactionMsgId === msg.id && (
+                        {activeReactionMsgId === msg.id && !msg.deleted && (
                           <div
                             className={`absolute -top-10 z-20 flex items-center gap-0.5 rounded-full border border-[#E4E6EB] bg-white px-1.5 py-1 shadow-lg dark:border-[#2A2E35] dark:bg-[#1B1F27] ${
                               isOwn ? 'right-0' : 'left-0'
@@ -2235,7 +2772,16 @@ export function MessengerClient({
                                 setReplyTo({
                                   id: msg.id,
                                   senderName: msg.senderName,
-                                  preview: msg.kind === 'image' ? 'Photo' : msg.text.slice(0, 60),
+                                  preview:
+                                    msg.kind === 'image'
+                                      ? 'Photo'
+                                      : msg.kind === 'audio'
+                                      ? 'Voice note'
+                                      : msg.kind === 'video'
+                                      ? 'Video'
+                                      : msg.kind === 'file'
+                                      ? msg.fileName || 'Document'
+                                      : msg.text.slice(0, 60),
                                 });
                                 setActiveReactionMsgId(null);
                               }}
@@ -2244,6 +2790,26 @@ export function MessengerClient({
                             >
                               <Reply className="h-3.5 w-3.5" />
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePinMessage(msg.id)}
+                              className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-[#F0F2F5] dark:hover:bg-[#2A2E35] ${msg.pinnedAt ? 'text-[#0084FF]' : 'text-[#65676B] dark:text-[#A0A6AE]'}`}
+                              aria-label={msg.pinnedAt ? 'Unpin message' : 'Pin message'}
+                              title={msg.pinnedAt ? 'Unpin' : 'Pin'}
+                            >
+                              <Pin className="h-3.5 w-3.5" />
+                            </button>
+                            {isOwn && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMessage(msg.id)}
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#DC2626] hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                aria-label="Delete message"
+                                title="Delete"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -2389,7 +2955,7 @@ export function MessengerClient({
 
         {/* Reply preview bar */}
         {replyTo && (
-          <div className="flex shrink-0 items-center justify-between border-t border-[#E4E6EB] bg-[#F8F9FB] px-4 py-2 text-xs dark:border-[#2A2E35] dark:bg-[#14171D]">
+          <div className="flex shrink-0 items-center justify-between border-t border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 text-xs sm:px-4 sm:py-2 dark:border-[#2A2E35] dark:bg-[#14171D]">
             <div className="min-w-0">
               <p className="font-semibold text-[#1C1E21] dark:text-white">Replying to {replyTo.senderName}</p>
               <p className="truncate text-[#65676B] dark:text-[#A0A6AE]">{replyTo.preview}</p>
@@ -2407,7 +2973,7 @@ export function MessengerClient({
 
         {/* Emoji Picker Popover */}
         {showEmojiPicker && (
-          <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-[#E4E6EB] bg-white px-3 py-2 dark:border-[#2A2E35] dark:bg-[#14171D]">
+          <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-t border-[#E4E6EB] bg-white px-2 py-1.5 sm:gap-1 sm:px-3 sm:py-2 dark:border-[#2A2E35] dark:bg-[#14171D]">
             {EMOJI_PICKER_LIST.map((em) => (
               <button
                 key={em}
@@ -2416,7 +2982,7 @@ export function MessengerClient({
                   handleDraftChange(draft + em);
                   inputRef.current?.focus();
                 }}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-lg transition-colors hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-base transition-colors hover:bg-[#F0F2F5] sm:h-9 sm:w-9 sm:text-lg dark:hover:bg-[#23272F]"
               >
                 {em}
               </button>
@@ -2424,10 +2990,49 @@ export function MessengerClient({
           </div>
         )}
 
-        {/* Messenger Composer */}
+        {/* Attachment popover */}
+        {showAttachMenu && (
+          <div className="flex shrink-0 items-center gap-2 border-t border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-2 dark:border-[#2A2E35] dark:bg-[#14171D]">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                fileInputRef.current?.click();
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-[#1C1E21] ring-1 ring-[#E4E6EB] hover:bg-[#F0F2F5] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
+            >
+              <ImageIcon className="h-3.5 w-3.5 text-[#0084FF]" />
+              <span>Photo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                docInputRef.current?.click();
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-[#1C1E21] ring-1 ring-[#E4E6EB] hover:bg-[#F0F2F5] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
+            >
+              <FileText className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Document</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachMenu(false);
+                videoInputRef.current?.click();
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-[#1C1E21] ring-1 ring-[#E4E6EB] hover:bg-[#F0F2F5] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
+            >
+              <Film className="h-3.5 w-3.5 text-amber-600" />
+              <span>Video</span>
+            </button>
+          </div>
+        )}
+
+        {/* Messenger Composer (compact on 320px to 375px phones; 16px input avoids iOS Safari zoom) */}
         <form
           onSubmit={handleSubmit}
-          className="flex shrink-0 items-center gap-1.5 border-t border-[#E4E6EB] bg-white px-2.5 py-2 dark:border-[#2A2E35] dark:bg-[#111318]"
+          className="flex w-full min-w-0 shrink-0 items-center gap-1 border-t border-[#E4E6EB] bg-white px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:gap-1.5 sm:px-2.5 sm:py-2 dark:border-[#2A2E35] dark:bg-[#111318]"
         >
           <input
             ref={fileInputRef}
@@ -2436,64 +3041,120 @@ export function MessengerClient({
             onChange={handleFileSelect}
             className="hidden"
           />
-          <button
-            type="button"
-            disabled={uploadingImage || composerDisabled}
-            onClick={() => fileInputRef.current?.click()}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 dark:hover:bg-[#23272F]"
-            style={{ color: activeTheme.primary }}
-            title="Send photo"
-            aria-label="Attach photo"
-          >
-            <ImageIcon className="h-5 w-5" />
-          </button>
-
-          <button
-            type="button"
-            disabled={composerDisabled}
-            onClick={() => setShowEmojiPicker((s) => !s)}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 dark:hover:bg-[#23272F]"
-            style={{ color: activeTheme.primary }}
-            aria-label="Toggle emoji picker"
-          >
-            <Smile className="h-5 w-5" />
-          </button>
-
           <input
-            ref={inputRef}
-            type="text"
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            onBlur={() => sendTyping(false)}
-            maxLength={config.rateLimits.maxMessageLength}
-            disabled={composerDisabled}
-            placeholder={
-              connState === 'closed'
-                ? 'Disconnected'
-                : roomState?.locked
-                ? 'Chat paused'
-                : isRestricted
-                ? 'Messaging paused'
-                : cooldownSecs > 0
-                ? `Wait ${cooldownSecs}s...`
-                : 'Message'
-            }
-            className="min-h-[40px] min-w-0 flex-1 rounded-full bg-[#F0F2F5] px-4 text-sm text-[#1C1E21] outline-none transition-colors placeholder:text-[#65676B] focus:ring-2 focus:ring-[#0084FF]/30 disabled:opacity-60 dark:bg-[#1F232B] dark:text-white dark:placeholder:text-[#8E95A0]"
+            ref={docInputRef}
+            type="file"
+            accept=".pdf,.txt,.doc,.docx,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            onChange={handleDocSelect}
+            className="hidden"
+          />
+          <input
+            ref={videoInputRef}
+            type="file"
+            accept="video/mp4,video/webm,video/quicktime"
+            onChange={handleVideoSelect}
+            className="hidden"
           />
 
-          <button
-            type="submit"
-            disabled={composerDisabled || (cooldownSecs > 0 && draft.trim().length > 0)}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform hover:bg-[#F0F2F5] active:scale-95 disabled:opacity-40 dark:hover:bg-[#23272F]"
-            style={{ color: activeTheme.primary }}
-            aria-label={draft.trim() ? 'Send message' : 'Send thumbs up'}
-          >
-            {draft.trim() ? (
-              <SendHorizontal className="h-5 w-5" />
-            ) : (
-              <ThumbsUp className="h-5 w-5" />
-            )}
-          </button>
+          {recordingAudio ? (
+            <>
+              <button
+                type="button"
+                onClick={() => stopVoiceRecording(true)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#DC2626] hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                aria-label="Cancel voice note"
+              >
+                <Trash2 className="h-5 w-5" />
+              </button>
+              <div className="flex min-h-[38px] w-0 min-w-0 flex-1 items-center gap-2 rounded-full bg-rose-50 px-3 text-xs font-semibold text-[#DC2626] dark:bg-rose-950/40">
+                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#DC2626]" />
+                <span>Recording {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => stopVoiceRecording(false)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E0]"
+                aria-label="Send voice note"
+              >
+                <SendHorizontal className="h-4.5 w-4.5" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={uploadingImage || composerDisabled}
+                onClick={() => setShowAttachMenu((v) => !v)}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F] ${showAttachMenu ? 'bg-[#0084FF]/10' : ''}`}
+                style={{ color: activeTheme.primary }}
+                title="Attach photo, document, or video"
+                aria-label="Attach file"
+              >
+                <Paperclip className="h-5 w-5" />
+              </button>
+
+              <button
+                type="button"
+                disabled={composerDisabled}
+                onClick={() => setShowEmojiPicker((s) => !s)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
+                style={{ color: activeTheme.primary }}
+                aria-label="Toggle emoji picker"
+              >
+                <Smile className="h-5 w-5" />
+              </button>
+
+              <input
+                ref={inputRef}
+                type="text"
+                value={draft}
+                onChange={(e) => handleDraftChange(e.target.value)}
+                onBlur={() => sendTyping(false)}
+                maxLength={config.rateLimits.maxMessageLength}
+                disabled={composerDisabled}
+                placeholder={
+                  connState === 'closed'
+                    ? 'Disconnected'
+                    : roomState?.locked
+                    ? 'Chat paused'
+                    : isRestricted
+                    ? 'Messaging paused'
+                    : cooldownSecs > 0
+                    ? `Wait ${cooldownSecs}s...`
+                    : 'Message'
+                }
+                className="min-h-[38px] w-0 min-w-0 flex-1 rounded-full bg-[#F0F2F5] px-3 text-base text-[#1C1E21] outline-none transition-colors placeholder:text-sm placeholder:text-[#65676B] focus:ring-2 focus:ring-[#0084FF]/30 disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm dark:bg-[#1F232B] dark:text-white dark:placeholder:text-[#8E95A0]"
+              />
+
+              {!draft.trim() && (
+                <button
+                  type="button"
+                  disabled={composerDisabled}
+                  onClick={() => void startVoiceRecording()}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
+                  style={{ color: activeTheme.primary }}
+                  title="Record voice note"
+                  aria-label="Record voice note"
+                >
+                  <Mic className="h-5 w-5" />
+                </button>
+              )}
+
+              <button
+                type="submit"
+                disabled={composerDisabled || (cooldownSecs > 0 && draft.trim().length > 0)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-transform hover:bg-[#F0F2F5] active:scale-95 disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
+                style={{ color: activeTheme.primary }}
+                aria-label={draft.trim() ? 'Send message' : 'Send thumbs up'}
+              >
+                {draft.trim() ? (
+                  <SendHorizontal className="h-5 w-5" />
+                ) : (
+                  <ThumbsUp className="h-5 w-5" />
+                )}
+              </button>
+            </>
+          )}
         </form>
       </div>
 
@@ -2522,15 +3183,15 @@ export function MessengerClient({
 
       {/* Live Voice and Video Call Overlay */}
       {callPhase !== 'idle' && (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#0B0E14]/95 p-6 text-white backdrop-blur-md">
-          <div className="text-center">
-            <p className="text-xs font-medium uppercase tracking-wider text-white/65">
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#0B0E14]/95 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] text-white backdrop-blur-md sm:p-6">
+          <div className="shrink-0 text-center">
+            <p className="text-[11px] font-medium uppercase tracking-wider text-white/65 sm:text-xs">
               {callKind === 'video' ? 'Video call' : 'Voice call'}
             </p>
-            <h2 className="mt-1 font-display text-xl font-bold">
+            <h2 className="mt-0.5 font-display text-lg font-bold sm:mt-1 sm:text-xl">
               {callPeer?.name || primaryPeer?.name || 'Partner'}
             </h2>
-            <p className="mt-1 font-mono text-sm tabular-nums text-white/75">
+            <p className="mt-0.5 font-mono text-xs tabular-nums text-white/75 sm:mt-1 sm:text-sm">
               {callPhase === 'incoming'
                 ? 'Incoming call...'
                 : callPhase === 'outgoing'
@@ -2539,7 +3200,7 @@ export function MessengerClient({
             </p>
           </div>
 
-          <div className="relative my-6 flex w-full max-w-2xl flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[#141A24]">
+          <div className="relative my-3 flex min-h-0 w-full max-w-2xl flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[#141A24] sm:my-6">
             {callKind === 'video' && callPhase === 'active' ? (
               <>
                 <video
@@ -2553,10 +3214,10 @@ export function MessengerClient({
                   autoPlay
                   muted
                   playsInline
-                  className={`absolute bottom-4 right-4 rounded-xl border border-white/25 bg-black object-cover shadow-lg transition-all ${
+                  className={`absolute bottom-2.5 right-2.5 rounded-xl border border-white/25 bg-black object-cover shadow-lg transition-all sm:bottom-4 sm:right-4 ${
                     effectiveOrientation === 'portrait'
-                      ? 'h-40 w-24 sm:h-44 sm:w-28'
-                      : 'h-24 w-40 sm:h-28 sm:w-48'
+                      ? 'h-28 w-16 sm:h-44 sm:w-28'
+                      : 'h-20 w-32 sm:h-28 sm:w-48'
                   } ${camOff ? 'opacity-30' : ''} ${allowCameraEffects && mirrorLocalPreview ? '-scale-x-100' : ''}`}
                 />
               </>
@@ -2819,36 +3480,36 @@ export function MessengerClient({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
+              <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-4">
                 <button
                   type="button"
                   onClick={handleToggleMic}
-                  className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                     micMuted ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
                   }`}
                   aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
                   title={micMuted ? 'Unmute' : 'Mute'}
                 >
-                  {micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                  {micMuted ? <MicOff className="h-4.5 w-4.5 sm:h-5 sm:w-5" /> : <Mic className="h-4.5 w-4.5 sm:h-5 sm:w-5" />}
                 </button>
                 {callKind === 'video' && (
                   <button
                     type="button"
                     onClick={handleToggleCam}
-                    className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                       camOff ? 'bg-white text-[#0B0E14]' : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                     aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
                     title={camOff ? 'Camera on' : 'Camera off'}
                   >
-                    {camOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                    {camOff ? <VideoOff className="h-4.5 w-4.5 sm:h-5 sm:w-5" /> : <Video className="h-4.5 w-4.5 sm:h-5 sm:w-5" />}
                   </button>
                 )}
                 {hasLiveCallSettings && callKind === 'video' && usingUploadedVideo && mediaPerms.uploadedVideo && (
                   <button
                     type="button"
                     onClick={handleToggleUploadedVideoPlay}
-                    className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                       !uploadedVideoPlaying
                         ? 'bg-[#0084FF] text-white'
                         : 'bg-white/15 text-white hover:bg-white/25'
@@ -2856,7 +3517,7 @@ export function MessengerClient({
                     aria-label={uploadedVideoPlaying ? 'Pause video playback' : 'Play video playback'}
                     title={uploadedVideoPlaying ? 'Pause video' : 'Play video'}
                   >
-                    {uploadedVideoPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
+                    {uploadedVideoPlaying ? <Pause className="h-4.5 w-4.5 sm:h-5 sm:w-5" /> : <Play className="h-4.5 w-4.5 sm:h-5 sm:w-5" />}
                   </button>
                 )}
                 {hasLiveCallSettings && callKind === 'video' && mediaPerms.resolutionToggle && (
@@ -2868,7 +3529,7 @@ export function MessengerClient({
                         videoOrientation === 'portrait' ? 'landscape' : 'portrait'
                       )
                     }
-                    className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 disabled:opacity-50"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 disabled:opacity-50 sm:h-12 sm:w-12"
                     aria-label={
                       videoOrientation === 'portrait'
                         ? 'Switch to landscape (16:9)'
@@ -2877,9 +3538,9 @@ export function MessengerClient({
                     title={videoOrientation === 'portrait' ? 'Switch to landscape' : 'Switch to portrait'}
                   >
                     {videoOrientation === 'portrait' ? (
-                      <RectangleHorizontal className="h-5 w-5" />
+                      <RectangleHorizontal className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
                     ) : (
-                      <RectangleVertical className="h-5 w-5" />
+                      <RectangleVertical className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
                     )}
                   </button>
                 )}
@@ -2887,19 +3548,19 @@ export function MessengerClient({
                   <button
                     type="button"
                     onClick={handleToggleDeviceMenu}
-                    className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                       deviceMenuOpen ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                     aria-label="Live call settings"
                     title="Call settings & sources"
                   >
-                    <SlidersHorizontal className="h-5 w-5" />
+                    <SlidersHorizontal className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={handleEndCall}
-                  className="flex h-14 w-14 items-center justify-center rounded-full bg-[#DC2626] text-white transition-transform hover:scale-105"
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-[#DC2626] text-white transition-transform hover:scale-105 sm:h-14 sm:w-14"
                   aria-label="End call"
                   title="End call"
                 >
@@ -3227,9 +3888,80 @@ export function MessengerClient({
                   </p>
                 </div>
               )}
+
+              {contactProfile.safeNumber && (() => {
+                const blockedIds = profile?.blockedUserIds ?? [];
+                const isBlocked = Boolean(primaryPeer?.id && blockedIds.includes(primaryPeer.id));
+                return (
+                  <div className="space-y-2 border-t border-[#E2E6EC] pt-3 dark:border-[#242C3A]">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={blockBusy}
+                        onClick={() => void handleToggleBlock(contactProfile.safeNumber, isBlocked)}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[#DC2626]/30 bg-white px-3 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-rose-50 disabled:opacity-50 dark:bg-[#111620] dark:hover:bg-rose-950/30"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>{isBlocked ? 'Unblock' : 'Block'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportOpen((v) => !v);
+                          setReportDone(null);
+                        }}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-[#D8DEE8] bg-white px-3 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-slate-50 dark:border-[#242C3A] dark:bg-[#111620] dark:text-white"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                        <span>Report spam</span>
+                      </button>
+                    </div>
+                    {reportDone && (
+                      <p className="text-center text-[11px] font-medium text-[#16A34A]">{reportDone}</p>
+                    )}
+                    {reportOpen && (
+                      <form onSubmit={handleSubmitReport} className="space-y-2 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#0B0E14]">
+                        <select
+                          value={reportReason}
+                          onChange={(e) => setReportReason(e.target.value)}
+                          className="min-h-[36px] w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-base sm:text-xs text-[#0F172A] outline-none dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                        >
+                          <option value="Spam or unwanted messages">Spam or unwanted messages</option>
+                          <option value="Harassment or abuse">Harassment or abuse</option>
+                          <option value="Scam or impersonation">Scam or impersonation</option>
+                          <option value="Other safety concern">Other safety concern</option>
+                        </select>
+                        <input
+                          type="text"
+                          maxLength={240}
+                          value={reportNote}
+                          onChange={(e) => setReportNote(e.target.value)}
+                          placeholder="Optional note..."
+                          className="min-h-[36px] w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-base sm:text-xs text-[#0F172A] outline-none dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={reportBusy}
+                          className="min-h-[36px] w-full rounded-lg bg-[#DC2626] px-3 text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-50"
+                        >
+                          {reportBusy ? 'Sending...' : 'Send report'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
+      )}
+
+      {galleryOpen && (
+        <MediaGalleryModal
+          messages={messages}
+          onClose={() => setGalleryOpen(false)}
+          onJumpToMessage={jumpToMessage}
+        />
       )}
 
       {/* Full-size Profile Photo Viewer */}

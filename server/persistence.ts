@@ -247,21 +247,81 @@ export const persistence = {
 
     const messages: ChatMessage[] = msgRows
       .filter((r) => typeof r.id === 'string' && typeof r.room_id === 'string')
-      .map((r) => ({
-        id: String(r.id),
-        roomId: String(r.room_id),
-        senderId: String(r.sender_id ?? ''),
-        senderName: String(r.sender_name ?? ''),
-        senderColor: String(r.sender_color ?? '#0084FF'),
-        senderPlan: (r.sender_plan === 'pro' || r.sender_plan === 'business' ? r.sender_plan : 'free') as PlanId,
-        kind: (r.kind === 'image' || r.kind === 'like' || r.kind === 'system' ? r.kind : 'text'),
-        text: String(r.text ?? ''),
-        imageData: typeof r.image_data === 'string' ? r.image_data : undefined,
-        replyTo: r.reply_to && typeof r.reply_to === 'object' ? (r.reply_to as ChatMessage['replyTo']) : undefined,
-        reactions: r.reactions && typeof r.reactions === 'object' ? (r.reactions as Record<string, string[]>) : {},
-        moderated: Boolean(r.moderated),
-        createdAt: Number(r.created_at) || Date.now(),
-      }));
+      .map((r) => {
+        const rawKind = r.kind;
+        const kind: ChatMessage['kind'] =
+          rawKind === 'image' ||
+          rawKind === 'audio' ||
+          rawKind === 'video' ||
+          rawKind === 'file' ||
+          rawKind === 'like' ||
+          rawKind === 'system'
+            ? rawKind
+            : 'text';
+        const rawMedia = typeof r.image_data === 'string' ? r.image_data : undefined;
+        let imageData: string | undefined;
+        let audioData: string | undefined;
+        let audioDuration: number | undefined;
+        let videoData: string | undefined;
+        let videoDuration: number | undefined;
+        let fileData: string | undefined;
+        let fileName: string | undefined;
+        let fileSize: number | undefined;
+        let fileMime: string | undefined;
+        let deleted = false;
+        let deletedAt: number | undefined;
+        let pinnedAt: number | undefined;
+        let pinnedBy: string | undefined;
+        if (rawMedia && rawMedia.startsWith('{"__sc_meta":1')) {
+          try {
+            const env = JSON.parse(rawMedia) as Record<string, unknown>;
+            if (typeof env.imageData === 'string') imageData = env.imageData;
+            if (typeof env.audioData === 'string') audioData = env.audioData;
+            if (typeof env.audioDuration === 'number') audioDuration = env.audioDuration;
+            if (typeof env.videoData === 'string') videoData = env.videoData;
+            if (typeof env.videoDuration === 'number') videoDuration = env.videoDuration;
+            if (typeof env.fileData === 'string') fileData = env.fileData;
+            if (typeof env.fileName === 'string') fileName = env.fileName;
+            if (typeof env.fileSize === 'number') fileSize = env.fileSize;
+            if (typeof env.fileMime === 'string') fileMime = env.fileMime;
+            if (env.deleted === true) deleted = true;
+            if (typeof env.deletedAt === 'number') deletedAt = env.deletedAt;
+            if (typeof env.pinnedAt === 'number') pinnedAt = env.pinnedAt;
+            if (typeof env.pinnedBy === 'string') pinnedBy = env.pinnedBy;
+          } catch {
+            imageData = undefined;
+          }
+        } else {
+          imageData = rawMedia;
+        }
+        return {
+          id: String(r.id),
+          roomId: String(r.room_id),
+          senderId: String(r.sender_id ?? ''),
+          senderName: String(r.sender_name ?? ''),
+          senderColor: String(r.sender_color ?? '#0084FF'),
+          senderPlan: (r.sender_plan === 'pro' || r.sender_plan === 'business' ? r.sender_plan : 'free') as PlanId,
+          kind,
+          text: String(r.text ?? ''),
+          imageData,
+          audioData,
+          audioDuration,
+          videoData,
+          videoDuration,
+          fileData,
+          fileName,
+          fileSize,
+          fileMime,
+          replyTo: r.reply_to && typeof r.reply_to === 'object' ? (r.reply_to as ChatMessage['replyTo']) : undefined,
+          reactions: r.reactions && typeof r.reactions === 'object' ? (r.reactions as Record<string, string[]>) : {},
+          deleted: deleted || undefined,
+          deletedAt,
+          pinnedAt,
+          pinnedBy,
+          moderated: Boolean(r.moderated),
+          createdAt: Number(r.created_at) || Date.now(),
+        };
+      });
 
     const bans: BanEntry[] = banRows
       .filter((r) => typeof r.user_id === 'string')
@@ -432,6 +492,30 @@ export const persistence = {
 
   saveMessage(message: ChatMessage): void {
     if (!getSupabaseConfig()) return;
+    const hasMeta =
+      Boolean(message.audioData) ||
+      Boolean(message.videoData) ||
+      Boolean(message.fileData) ||
+      Boolean(message.deleted) ||
+      Boolean(message.pinnedAt);
+    const packedMedia: string | null = hasMeta
+      ? JSON.stringify({
+          __sc_meta: 1,
+          imageData: message.imageData,
+          audioData: message.audioData,
+          audioDuration: message.audioDuration,
+          videoData: message.videoData,
+          videoDuration: message.videoDuration,
+          fileData: message.fileData,
+          fileName: message.fileName,
+          fileSize: message.fileSize,
+          fileMime: message.fileMime,
+          deleted: message.deleted,
+          deletedAt: message.deletedAt,
+          pinnedAt: message.pinnedAt,
+          pinnedBy: message.pinnedBy,
+        })
+      : message.imageData ?? null;
     void sbUpsert(
       'safechat_messages',
       {
@@ -443,7 +527,7 @@ export const persistence = {
         sender_plan: message.senderPlan,
         kind: message.kind,
         text: message.text,
-        image_data: message.imageData ?? null,
+        image_data: packedMedia,
         reply_to: message.replyTo ?? null,
         reactions: message.reactions,
         moderated: Boolean(message.moderated),
@@ -523,13 +607,16 @@ export const persistence = {
       | 'pushSubscriptions'
       | 'vapidKeys'
       | 'userFeatureFlags'
-      | 'userPrivacySettings',
+      | 'userPrivacySettings'
+      | 'userSecurityMeta'
+      | 'spamReports',
     value:
       | GlobalSettings
       | RateLimitConfig
       | Record<PlanId, SubscriptionPlan>
       | PaymentMethodConfig[]
       | Record<string, unknown>
+      | unknown[]
   ): void {
     if (!getSupabaseConfig()) return;
     void sbUpsert(

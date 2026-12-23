@@ -235,7 +235,7 @@ export function UploadedVideoSection({
               </div>
               <div className="space-y-0.5">
                 <p className="text-xs font-semibold text-white">
-                  {loading ? 'Loading saved video...' : 'No pre-uploaded video yet'}
+                  {loading ? 'Loading saved video...' : 'No saved video yet'}
                 </p>
                 <p className="max-w-[270px] text-[11px] text-white/60">
                   Upload an MP4, WebM, or MOV clip (max {MAX_UPLOADED_VIDEO_MB} MB, up to 3 minutes) to stream during video calls. Stored locally on this device only.

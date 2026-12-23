@@ -20,9 +20,9 @@ const PROMISES = [
   },
   {
     icon: ShieldCheck,
-    title: 'A free 9-digit SafeChat number',
+    title: 'A free 9 digit SafeChat number',
     description:
-      'Every account comes with its own dedicated 9-digit number at no cost—ready to share only with the people you want to hear from.',
+      'Every account comes with its own dedicated 9 digit number at no cost, ready to share only with the people you want to hear from.',
   },
   {
     icon: HeartHandshake,
@@ -37,11 +37,11 @@ const STEPS = [
     number: '01',
     title: 'Create your private profile',
     description:
-      'Set up your account in under two minutes with a display name, optional photo, and password—no real phone number or email address needed to start chatting.',
+      'Set up your account in under two minutes with a display name, optional photo, and password. No real phone number or email address needed to start chatting.',
   },
   {
     number: '02',
-    title: 'Claim your free 9-digit SafeChat number',
+    title: 'Claim your free 9 digit SafeChat number',
     description:
       'Receive a permanent, dedicated SafeChat number completely free. Use it to sign back in and hand it out only to the people you trust.',
   },
@@ -66,7 +66,7 @@ const PRIVACY_CONTROLS = [
 
 const FEATURES = [
   {
-    title: 'Free dedicated 9-digit number',
+    title: 'Free dedicated 9 digit number',
     description:
       'Get your SafeChat number free when you sign up. Share it with loved ones and trusted contacts without ever giving away your SIM number or personal email.',
   },
@@ -101,7 +101,7 @@ export function HomePage({
     <div className="flex min-h-dvh w-full flex-col bg-white text-[#0F172A] dark:bg-[#0B0E14] dark:text-[#F1F5F9]">
       {/* 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 w-full border-b border-[#E2E6EC] bg-white/95 backdrop-blur-sm dark:border-[#1E2430] dark:bg-[#0B0E14]/95">
-        <div className="flex h-16 w-full items-center justify-between gap-8 px-5 sm:px-8 lg:px-12 xl:px-16">
+        <div className="flex h-14 w-full items-center justify-between gap-3 px-3.5 sm:h-16 sm:gap-8 sm:px-8 lg:px-12 xl:px-16">
           {/* Zone 1: Brand mark */}
           <button
             type="button"
@@ -157,7 +157,7 @@ export function HomePage({
             <button
               type="button"
               onClick={onCreateAccount}
-              className="min-h-[40px] whitespace-nowrap shrink-0 rounded-xl bg-[#0084FF] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0B0E14]"
+              className="min-h-[36px] whitespace-nowrap shrink-0 rounded-xl bg-[#0084FF] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-2 sm:min-h-[40px] sm:px-4 sm:py-2 sm:text-sm dark:focus-visible:ring-offset-[#0B0E14]"
             >
               Get free number
             </button>
@@ -193,17 +193,17 @@ export function HomePage({
           <div className="grid w-full grid-cols-1 items-stretch gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
             <div className="flex flex-col justify-center lg:col-span-6">
               <p className="text-xs font-medium tracking-wide text-[#0084FF] dark:text-[#38BDF8]">
-                Built purposely for privacy · Free 9-digit number
+                Built purposely for privacy · Free 9 digit number
               </p>
               <h1 className="mt-3 text-balance font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#0F172A] dark:text-white">
-                Stay close to the people you love—without sharing your real number.
+                Stay close to the people you love without sharing your real number.
               </h1>
               <p className="mt-5 max-w-[56ch] text-base leading-relaxed text-[#475569] dark:text-[#94A3B8]">
                 SafeChat is created specifically for privacy. Sign up in a couple of minutes to receive your own{' '}
                 <strong className="font-semibold text-[#0F172A] dark:text-white">
-                  free, dedicated 9-digit SafeChat number
+                  free, dedicated 9 digit SafeChat number
                 </strong>
-                . Your real phone number, email address, and personal details stay completely private—while you stay connected with all the people you trust and love.
+                . Your real phone number, email address, and personal details stay completely private while you stay connected with all the people you trust and love.
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -225,7 +225,7 @@ export function HomePage({
               </div>
 
               <div className="mt-7 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                <span>Free 9-digit number</span>
+                <span>Free 9 digit number</span>
                 <span aria-hidden="true">·</span>
                 <span>Phone &amp; email stay private</span>
                 <span aria-hidden="true">·</span>
@@ -280,7 +280,7 @@ export function HomePage({
                       482 910 357
                     </p>
                     <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-white/85">
-                      Free when you sign up. Share this number with the people you trust—keep your real phone number and email to yourself.
+                      Free when you sign up. Share this number with the people you trust and keep your real phone number and email to yourself.
                     </p>
                   </div>
                 </div>
@@ -373,7 +373,7 @@ export function HomePage({
                   </h3>
                   <ul className="mt-4 space-y-2.5 text-sm text-[#475569] dark:text-[#94A3B8]">
                     <li>Display name</li>
-                    <li>Free 9-digit SafeChat number</li>
+                    <li>Free 9 digit SafeChat number</li>
                     <li>Profile photo (if you choose to share it)</li>
                     <li>About line (controlled by your privacy settings)</li>
                   </ul>
@@ -423,7 +423,7 @@ export function HomePage({
                 Features
               </p>
               <h2 className="mt-2 text-balance font-display text-2xl font-bold tracking-tight text-[#0F172A] sm:text-3xl dark:text-white">
-                Everything you need to stay connected—nothing that compromises your privacy.
+                Everything you need to stay connected and nothing that compromises your privacy.
               </h2>
             </div>
 
@@ -450,7 +450,7 @@ export function HomePage({
           <div className="flex w-full flex-col items-start justify-between gap-6 px-5 py-16 sm:flex-row sm:items-center sm:px-8 lg:px-12 lg:py-20 xl:px-16">
             <div className="max-w-xl">
               <p className="text-xs font-medium text-[#0084FF] dark:text-[#38BDF8]">
-                Free 9-digit SafeChat number
+                Free 9 digit SafeChat number
               </p>
               <h2 className="mt-2 text-balance font-display text-2xl font-bold tracking-tight text-[#0F172A] sm:text-3xl dark:text-white">
                 Sign up and get your free SafeChat number today.
@@ -494,7 +494,7 @@ export function HomePage({
               SafeChat
             </span>
             <span aria-hidden="true">·</span>
-            <span className="text-xs">Private messaging · Free 9-digit number</span>
+            <span className="text-xs">Private messaging · Free 9 digit number</span>
           </div>
 
           <div className="flex items-center gap-5 text-xs">

@@ -991,7 +991,7 @@ export function CameraConnectorPanel({
             <ol className="list-decimal space-y-1 pl-4">
               <li>Open OBS Studio or your virtual camera app and click <strong>Start Virtual Camera</strong>.</li>
               <li>Click <strong>Detect</strong> above and allow camera permission in your browser.</li>
-              <li>Choose your virtual camera from the <strong>Camera device</strong> dropdown — your pick is saved automatically for all video calls.</li>
+              <li>Choose your virtual camera from the <strong>Camera device</strong> dropdown, and your pick is saved automatically for all video calls.</li>
               <li>You can also switch cameras live inside any video call without hanging up.</li>
             </ol>
             <div className="pt-1">
