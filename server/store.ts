@@ -1312,6 +1312,32 @@ export class SafeChatStore {
     return { ok: true, viewedBy: nextViewed, cleared, message: msg };
   }
 
+  public votePollOption(
+    room: InternalRoom,
+    messageId: string,
+    optionId: string,
+    userId: string
+  ): ChatMessage | null {
+    const msg = room.messages.find((m) => m.id === messageId);
+    if (!msg || msg.deleted || msg.kind !== 'poll' || !msg.poll) return null;
+    const targetOpt = msg.poll.options.find((o) => o.id === optionId);
+    if (!targetOpt) return null;
+    const multi = Boolean(msg.poll.multiSelect);
+    const already = targetOpt.votes.includes(userId);
+    if (!multi) {
+      for (const opt of msg.poll.options) {
+        opt.votes = opt.votes.filter((id) => id !== userId);
+      }
+      if (!already) targetOpt.votes.push(userId);
+    } else {
+      targetOpt.votes = already
+        ? targetOpt.votes.filter((id) => id !== userId)
+        : [...targetOpt.votes, userId];
+    }
+    persistence.saveMessage(msg);
+    return msg;
+  }
+
   private persistRoomPolicies(): void {
     const obj: Record<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }> = {};
     for (const [rid, p] of this.roomPolicies.entries()) {
@@ -3381,6 +3407,27 @@ export class SafeChatStore {
       activeBans: this.bans.size,
     };
 
+    // Build 7-day message activity series for overview chart
+    const dayBuckets = new Map<string, { date: string; label: string; messages: number }>();
+    const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short' });
+    const nowDay = new Date();
+    nowDay.setHours(0, 0, 0, 0);
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(nowDay.getTime() - i * 86_400_000);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      dayBuckets.set(key, { date: key, label: weekdayFmt.format(d), messages: 0 });
+    }
+    for (const room of this.rooms.values()) {
+      for (const msg of room.messages) {
+        if (msg.kind === 'system' || msg.deleted) continue;
+        const d = new Date(msg.createdAt);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const bucket = dayBuckets.get(key);
+        if (bucket) bucket.messages += 1;
+      }
+    }
+    const dailyActivity = Array.from(dayBuckets.values());
+
     return {
       kpis,
       rooms,
@@ -3404,6 +3451,7 @@ export class SafeChatStore {
       spamReports: this.spamReports.slice(0, 200),
       authMode: this.getAuthStatus().mode,
       activeAdminSessions: this.adminSessions.size,
+      dailyActivity,
     };
   }
 

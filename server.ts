@@ -401,7 +401,7 @@ function sendPushToUser(userId: string, payload: Record<string, unknown>): void 
       },
       encoded,
       {
-        TTL: 60,
+        TTL: payload.type === 'incoming_call' ? 60 : 60 * 60 * 24,
         urgency: payload.type === 'incoming_call' ? 'high' : 'normal',
       }
     )
@@ -497,20 +497,35 @@ function notifyRoomMessageInbox(message: ChatMessage): void {
     : message.kind === 'file'
     ? message.fileName ? `Sent a file: ${message.fileName}` : 'Sent a file'
     : message.text || 'New message';
+  const roomTitle = room.kind === 'group' ? room.title || 'Group' : message.senderName;
+  const trimmedPreview = preview.slice(0, 120);
   for (const uid of targets) {
+    const prefs = store.getUserChatPrefs(uid);
+    const isMuted = prefs.mutedRooms.includes(message.roomId);
     const sockets = inboxSockets.get(uid);
-    if (!sockets || sockets.size === 0) continue;
-    const payload = {
-      type: 'inbox:message',
-      roomId: message.roomId,
-      roomTitle: room.kind === 'group' ? room.title || 'Group' : message.senderName,
-      senderId: message.senderId,
-      senderName: message.senderName,
-      preview: preview.slice(0, 120),
-      createdAt: message.createdAt,
-    };
-    for (const sock of sockets) {
-      safeSend(sock, payload);
+    const hasOpenTab = Boolean(sockets && sockets.size > 0);
+    if (hasOpenTab && sockets) {
+      const payload = {
+        type: 'inbox:message',
+        roomId: message.roomId,
+        roomTitle,
+        senderId: message.senderId,
+        senderName: message.senderName,
+        preview: trimmedPreview,
+        createdAt: message.createdAt,
+      };
+      for (const sock of sockets) {
+        safeSend(sock, payload);
+      }
+    }
+    // Always deliver Web Push when the user has not muted the chat so alerts arrive even when browser is closed
+    if (!isMuted) {
+      sendPushToUser(uid, {
+        type: 'new_message',
+        roomId: message.roomId,
+        title: roomTitle,
+        body: room.kind === 'group' ? `${message.senderName}: ${trimmedPreview}` : trimmedPreview,
+      });
     }
   }
 }
@@ -1357,6 +1372,25 @@ app.get('/sw.js', (_req: Request, res: Response) => {
   res.sendFile(filePath);
 });
 
+const CONSENT_COOKIE_NAME = 'safechat_consent';
+
+app.get('/api/consent/status', (req: Request, res: Response) => {
+  const accepted = parseCookieValue(req.headers.cookie, CONSENT_COOKIE_NAME) === '1';
+  res.json({ accepted });
+});
+
+app.post('/api/consent/accept', (req: Request, res: Response) => {
+  if (!isSameOriginHeaders(req.headers) && req.headers['x-requested-with'] !== 'SafeChat') {
+    res.status(403).json({ error: 'Invalid origin.' });
+    return;
+  }
+  res.append(
+    'Set-Cookie',
+    `${CONSENT_COOKIE_NAME}=1; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=31536000`
+  );
+  res.json({ ok: true, accepted: true });
+});
+
 // Public VAPID key for registering Web Push call alerts (private key never leaves server)
 app.get('/api/push/public-key', requireUser, (_req: Request, res: Response) => {
   if (!activeVapidPublicKey) {
@@ -1764,6 +1798,89 @@ app.delete('/api/status/:id', requireUser, (req: Request, res: Response) => {
     return;
   }
   res.json({ ok: true });
+});
+
+app.post('/api/rooms/:id/forward', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string; safeNumber: string };
+  const sourceRoomId = normalizeConversationId(req.params.id);
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const messageId = typeof body.messageId === 'string' ? body.messageId : '';
+  const targetRoomIds = Array.isArray(body.targetRoomIds)
+    ? Array.from(new Set(body.targetRoomIds.map((id) => normalizeConversationId(String(id))).filter(Boolean))).slice(0, 10)
+    : [];
+  if (!messageId || targetRoomIds.length === 0) {
+    res.status(400).json({ error: 'Choose a message and at least one destination chat.' });
+    return;
+  }
+  const sourceRoom = store.rooms.get(sourceRoomId);
+  if (!sourceRoom) {
+    res.status(404).json({ error: 'Source chat not found.' });
+    return;
+  }
+  const orig = sourceRoom.messages.find((m) => m.id === messageId);
+  if (!orig || orig.deleted || orig.kind === 'system' || orig.kind === 'call' || orig.viewOnce) {
+    res.status(400).json({ error: 'This message cannot be forwarded.' });
+    return;
+  }
+  const acc = store.accountsByUserId.get(user.userId);
+  const forwardedTo: string[] = [];
+  for (const tid of targetRoomIds) {
+    const dest = store.rooms.get(tid);
+    if (!dest) continue;
+    const isMember =
+      dest.kind === 'group'
+        ? dest.memberIds.has(user.userId)
+        : Boolean(getDirectNumbersFromId(dest.id)?.includes(user.safeNumber));
+    if (!isMember) continue;
+    if (dest.kind === 'group' && store.getRoomPolicy(dest.id).announcementOnly && !isGroupAdminOrCreator(dest, user.userId)) {
+      continue;
+    }
+    const createdAt = Date.now();
+    const timerMs = getDisappearingTimerMs(store.getEffectiveRoomTimer(dest.id));
+    const fwd: ChatMessage = {
+      id: store.makeMessageId(),
+      roomId: dest.id,
+      senderId: user.userId,
+      senderName: acc?.username ?? user.username,
+      senderColor: acc?.avatarColor ?? '#0084FF',
+      senderPlan: store.getEffectivePlan(dest.id, user.userId).id,
+      kind: orig.kind,
+      text: orig.text,
+      imageData: orig.imageData,
+      extraImages: orig.extraImages,
+      audioData: orig.audioData,
+      audioDuration: orig.audioDuration,
+      videoData: orig.videoData,
+      videoDuration: orig.videoDuration,
+      fileData: orig.fileData,
+      fileName: orig.fileName,
+      fileSize: orig.fileSize,
+      fileMime: orig.fileMime,
+      poll: orig.poll
+        ? {
+            question: orig.poll.question,
+            multiSelect: orig.poll.multiSelect,
+            options: orig.poll.options.map((o) => ({ id: o.id, text: o.text, votes: [] })),
+          }
+        : undefined,
+      forwarded: true,
+      reactions: {},
+      createdAt,
+      expiresAt: timerMs > 0 ? createdAt + timerMs : undefined,
+    };
+    if (store.addMessageToRoom(dest, fwd)) {
+      broadcastToRoom(dest.id, { type: 'message:new', message: fwd });
+      notifyRoomParticipantsInbox(dest.id);
+      notifyRoomMessageInbox(fwd);
+      forwardedTo.push(dest.id);
+    }
+  }
+  if (forwardedTo.length === 0) {
+    res.status(400).json({ error: 'Could not forward to the selected chat.' });
+    return;
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true, forwardedTo });
 });
 
 app.post('/api/groups/:id/invite/rotate', requireUser, (req: Request, res: Response) => {
@@ -2668,6 +2785,47 @@ app.post('/api/admin/reports/clear-resolved', requireAdmin, (_req: Request, res:
   res.json({ ok: true, cleared });
 });
 
+app.post('/api/admin/rooms/bulk', requireAdmin, (req: Request, res: Response) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const action = body.action === 'lock' || body.action === 'unlock' || body.action === 'clear' ? body.action : null;
+  const roomIds = Array.isArray(body.roomIds)
+    ? Array.from(new Set(body.roomIds.map((r) => normalizeConversationId(String(r))).filter(Boolean))).slice(0, 100)
+    : [];
+  if (!action || roomIds.length === 0) {
+    res.status(400).json({ error: 'Choose an action and at least one conversation.' });
+    return;
+  }
+  let affected = 0;
+  for (const rid of roomIds) {
+    const room = store.rooms.get(rid);
+    if (!room) continue;
+    if (action === 'lock') {
+      room.locked = true;
+      store.persistRoom(room);
+      pushRoomState(room.id);
+      affected += 1;
+    } else if (action === 'unlock') {
+      room.locked = false;
+      store.persistRoom(room);
+      pushRoomState(room.id);
+      affected += 1;
+    } else if (action === 'clear') {
+      room.messages = [];
+      persistence.clearRoomMessages(room.id);
+      pushRoomState(room.id);
+      affected += 1;
+    }
+  }
+  store.addAudit(
+    'moderation',
+    action === 'clear' ? 'warning' : 'info',
+    'Admin',
+    `Bulk ${action} applied to ${affected} conversation${affected === 1 ? '' : 's'}.`
+  );
+  scheduleAdminSnapshot();
+  res.json({ ok: true, affected });
+});
+
 // Admin System Controls
 app.post('/api/admin/system/force-logout-all', requireAdmin, (_req: Request, res: Response) => {
   const count = store.adminForceLogoutAllUsers();
@@ -3238,7 +3396,8 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         data.kind === 'audio' ||
         data.kind === 'video' ||
         data.kind === 'file' ||
-        data.kind === 'like'
+        data.kind === 'like' ||
+        data.kind === 'poll'
           ? data.kind
           : 'text';
       const rawText =
@@ -3278,11 +3437,18 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           : undefined;
       const fileMime = kind === 'file' && typeof data.fileMime === 'string' ? data.fileMime.slice(0, 120) : undefined;
 
-      const check = store.checkSendAllowed(room, member, kind, rawText, imageData, {
-        audioData,
-        videoData,
-        fileData,
-      });
+      const check = store.checkSendAllowed(
+        room,
+        member,
+        kind === 'poll' ? 'text' : kind,
+        rawText,
+        imageData,
+        {
+          audioData,
+          videoData,
+          fileData,
+        }
+      );
       if (!check.ok) {
         safeSend(ws, {
           type: 'user:error',
@@ -3321,6 +3487,28 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
       const clientId = typeof data.id === 'string' && data.id.length > 0 && data.id.length <= 80 ? data.id : store.makeMessageId();
       const createdAt = Date.now();
       const timerMs = getDisappearingTimerMs(store.getEffectiveRoomTimer(room.id));
+      let pollObj: ChatMessage['poll'];
+      if (kind === 'poll' && data.poll && typeof data.poll === 'object') {
+        const rawPoll = data.poll as Record<string, unknown>;
+        const question = sanitizeText(rawPoll.question, 160);
+        const rawOpts = Array.isArray(rawPoll.options) ? rawPoll.options : [];
+        const options = rawOpts
+          .map((opt, idx) => {
+            const text = sanitizeText(typeof opt === 'string' ? opt : (opt as Record<string, unknown>)?.text, 80);
+            return text ? { id: `opt_${idx + 1}`, text, votes: [] as string[] } : null;
+          })
+          .filter((o): o is { id: string; text: string; votes: string[] } => Boolean(o))
+          .slice(0, 6);
+        if (!question || options.length < 2) {
+          safeSend(ws, { type: 'user:error', code: 'INVALID', message: 'A poll needs a question and at least 2 options.' });
+          return;
+        }
+        pollObj = {
+          question,
+          options,
+          multiSelect: rawPoll.multiSelect === true,
+        };
+      }
       const message: ChatMessage = {
         id: clientId,
         roomId: room.id,
@@ -3329,11 +3517,12 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         senderColor: member.avatarColor,
         senderPlan: store.getEffectivePlan(room.id, member.id).id,
         kind,
-        text: check.finalText,
+        text: kind === 'poll' && pollObj ? pollObj.question : check.finalText,
         imageData,
         extraImages: extraImages && extraImages.length > 0 ? extraImages : undefined,
         viewOnce,
         viewedBy: viewOnce ? [] : undefined,
+        poll: pollObj,
         audioData,
         audioDuration,
         videoData,
@@ -3381,6 +3570,34 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         viewerId: member.id,
         viewedBy: result.viewedBy,
         cleared: result.cleared,
+      });
+      return;
+    }
+
+    if (type === 'message:vote') {
+      const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+      const optionId = typeof data.optionId === 'string' ? data.optionId : '';
+      if (!messageId || !optionId) return;
+      const updated = store.votePollOption(room, messageId, optionId, member.id);
+      if (updated && updated.poll) {
+        broadcastToRoom(room.id, {
+          type: 'message:poll-updated',
+          messageId,
+          poll: updated.poll,
+        });
+      }
+      return;
+    }
+
+    if (type === 'call:reaction') {
+      const allowed = ['👍', '❤️', '😂', '👏', '😮', '🎉'];
+      const emoji = typeof data.emoji === 'string' && allowed.includes(data.emoji) ? data.emoji : '';
+      if (!emoji) return;
+      broadcastToRoom(room.id, {
+        type: 'call:reaction',
+        emoji,
+        senderId: member.id,
+        senderName: member.name,
       });
       return;
     }

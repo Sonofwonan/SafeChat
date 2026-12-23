@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   Check,
   CheckCheck,
   Clock,
   Copy,
   Eye,
   EyeOff,
+  Forward,
   Image as ImageIcon,
   Lock,
   Megaphone,
@@ -61,6 +63,7 @@ import {
 import type {
   BroadcastBanner,
   ChatMessage,
+  ConversationItem,
   ConversationKind,
   DisappearingTimer,
   PlanId,
@@ -140,6 +143,9 @@ interface MessengerClientProps {
   onAutoAcceptHandled?: () => void;
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
+  availableConversations?: ConversationItem[];
+  autoStartCallKind?: 'voice' | 'video' | null;
+  onAutoStartCallHandled?: () => void;
 }
 
 export function MessengerClient({
@@ -167,6 +173,9 @@ export function MessengerClient({
   onAutoAcceptHandled,
   focusMessageId,
   onFocusMessageHandled,
+  availableConversations = [],
+  autoStartCallKind = null,
+  onAutoStartCallHandled,
 }: MessengerClientProps) {
   const mediaPerms = useMemo(
     () => getEffectiveMediaPermissions(profile, config.settings),
@@ -198,6 +207,16 @@ export function MessengerClient({
   const [readInfoMessage, setReadInfoMessage] = useState<ChatMessage | null>(null);
   const [groupQrOpen, setGroupQrOpen] = useState(false);
   const [dismissedUnknownBanner, setDismissedUnknownBanner] = useState(false);
+  const [searchFilter, setSearchFilter] = useState<'all' | 'photos' | 'files' | 'links'>('all');
+  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
+  const [forwardMessage, setForwardMessage] = useState<ChatMessage | null>(null);
+  const [forwardTargets, setForwardTargets] = useState<string[]>([]);
+  const [forwardBusy, setForwardBusy] = useState(false);
+  const [pollModalOpen, setPollModalOpen] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
+  const [pollMulti, setPollMulti] = useState(false);
+  const [callReactions, setCallReactions] = useState<Array<{ id: string; emoji: string; senderName: string }>>([]);
   const [chatPrefs, setChatPrefs] = useState<ChatPrefsState>(() => loadChatPrefs());
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
@@ -765,9 +784,37 @@ export function MessengerClient({
               messages: [...prev.messages, msg],
             };
           });
+          if (msg.senderId !== userId && !shouldAutoScrollRef.current) {
+            setUnreadBelowCount((c) => c + 1);
+          }
           if (msg.senderId !== userId && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'message:read', messageId: msg.id }));
           }
+          return;
+        }
+
+        if (type === 'message:poll-updated' && typeof data.messageId === 'string' && data.poll) {
+          const targetId = data.messageId;
+          const nextPoll = data.poll as ChatMessage['poll'];
+          setRoomState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  messages: prev.messages.map((m) => (m.id === targetId ? { ...m, poll: nextPoll } : m)),
+                }
+              : prev
+          );
+          return;
+        }
+
+        if (type === 'call:reaction' && typeof data.emoji === 'string') {
+          const rid = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const emoji = data.emoji;
+          const senderName = typeof data.senderName === 'string' ? data.senderName : '';
+          setCallReactions((prev) => [...prev.slice(-6), { id: rid, emoji, senderName }]);
+          window.setTimeout(() => {
+            setCallReactions((prev) => prev.filter((item) => item.id !== rid));
+          }, 2200);
           return;
         }
 
@@ -1125,6 +1172,7 @@ export function MessengerClient({
     const nearBottom = distFromBottom < 90;
     shouldAutoScrollRef.current = nearBottom;
     setShowScrollBottom(!nearBottom);
+    if (nearBottom) setUnreadBelowCount(0);
   }
 
   function scrollToBottom() {
@@ -1133,6 +1181,7 @@ export function MessengerClient({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     shouldAutoScrollRef.current = true;
     setShowScrollBottom(false);
+    setUnreadBelowCount(0);
   }
 
   async function openContactProfile(target: {
@@ -1945,6 +1994,140 @@ export function MessengerClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusMessageId, messages.length]);
 
+  useEffect(() => {
+    if (!autoStartCallKind || connState !== 'connected') return;
+    onAutoStartCallHandled?.();
+    void handleStartCall(autoStartCallKind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStartCallKind, connState]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (forwardMessage) {
+          setForwardMessage(null);
+          return;
+        }
+        if (pollModalOpen) {
+          setPollModalOpen(false);
+          return;
+        }
+        if (searchOpen) {
+          setSearchOpen(false);
+          setSearchQuery('');
+          return;
+        }
+        if (activeReactionMsgId) {
+          setActiveReactionMsgId(null);
+          return;
+        }
+        if (replyTo) {
+          setReplyTo(null);
+          return;
+        }
+        if (editingMessage) {
+          setEditingMessage(null);
+          setDraft('');
+          return;
+        }
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      const isTyping = tag === 'input' || tag === 'textarea' || (e.target as HTMLElement | null)?.isContentEditable;
+      if (!isTyping && e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const lastIncoming = [...messages].reverse().find((m) => m.senderId !== userId && !m.deleted && m.kind !== 'system' && m.kind !== 'call');
+        if (lastIncoming) {
+          e.preventDefault();
+          setReplyTo({
+            id: lastIncoming.id,
+            senderName: lastIncoming.senderName,
+            preview: lastIncoming.text ? lastIncoming.text.slice(0, 60) : lastIncoming.kind,
+          });
+          inputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [forwardMessage, pollModalOpen, searchOpen, activeReactionMsgId, replyTo, editingMessage, messages, userId]);
+
+  async function handleConfirmForward() {
+    if (!forwardMessage || forwardTargets.length === 0 || forwardBusy) return;
+    setForwardBusy(true);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SafeChat',
+      };
+      if (sessionToken) headers.Authorization = `Bearer ${sessionToken}`;
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/forward`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({ messageId: forwardMessage.id, targetRoomIds: forwardTargets }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotice({ text: data.error || 'Could not forward message.', tone: 'error' });
+        return;
+      }
+      setNotice({
+        text: `Forwarded to ${forwardTargets.length} chat${forwardTargets.length === 1 ? '' : 's'}.`,
+        tone: 'success',
+      });
+      setForwardMessage(null);
+      setForwardTargets([]);
+      onGroupUpdated?.();
+    } finally {
+      setForwardBusy(false);
+    }
+  }
+
+  function handleSendPoll(e: React.FormEvent) {
+    e.preventDefault();
+    const q = pollQuestion.trim().slice(0, 160);
+    const opts = pollOptions.map((o) => o.trim().slice(0, 80)).filter(Boolean);
+    if (!q || opts.length < 2) {
+      setNotice({ text: 'Add a question and at least 2 options.', tone: 'warning' });
+      return;
+    }
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setNotice({ text: 'Not connected right now.', tone: 'warning' });
+      return;
+    }
+    const id = makeClientId('msg');
+    ws.send(
+      JSON.stringify({
+        id,
+        clientTempId: id,
+        type: 'message:send',
+        kind: 'poll',
+        text: q,
+        poll: {
+          question: q,
+          options: opts,
+          multiSelect: pollMulti,
+        },
+      })
+    );
+    setPollModalOpen(false);
+    setPollQuestion('');
+    setPollOptions(['', '']);
+    setPollMulti(false);
+  }
+
+  function handleVotePoll(messageId: string, optionId: string) {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'message:vote', messageId, optionId }));
+  }
+
+  function handleSendCallReaction(emoji: string) {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'call:reaction', emoji }));
+  }
+
   function readFileAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -2748,70 +2931,109 @@ export function MessengerClient({
         {/* In chat message search bar */}
         {searchOpen && (() => {
           const q = searchQuery.trim().toLowerCase();
-          const matchIds = q
-            ? messages
-                .filter((m) => !m.deleted && (m.text.toLowerCase().includes(q) || (m.fileName || '').toLowerCase().includes(q)))
-                .map((m) => m.id)
-            : [];
+          const urlRe = /https?:\/\/\S+/i;
+          const matchIds =
+            q || searchFilter !== 'all'
+              ? messages
+                  .filter((m) => {
+                    if (m.deleted) return false;
+                    if (searchFilter === 'photos' && m.kind !== 'image') return false;
+                    if (searchFilter === 'files' && m.kind !== 'file' && m.kind !== 'video') return false;
+                    if (searchFilter === 'links' && !urlRe.test(m.text || '')) return false;
+                    if (!q) return true;
+                    return (
+                      m.text.toLowerCase().includes(q) ||
+                      (m.fileName || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((m) => m.id)
+              : [];
           const safeIdx = matchIds.length > 0 ? searchMatchIdx % matchIds.length : 0;
           return (
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 dark:border-[#2A2E35] dark:bg-[#14171D]">
-              <Search className="h-3.5 w-3.5 shrink-0 text-[#65676B]" />
-              <input
-                type="text"
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setSearchMatchIdx(0);
-                }}
-                placeholder="Search in chat..."
-                className="min-h-[32px] w-0 min-w-0 flex-1 bg-transparent text-base sm:text-xs text-[#1C1E21] outline-none placeholder:text-[#65676B] dark:text-white"
-              />
-              {q && (
-                <span className="shrink-0 text-[11px] tabular-nums text-[#65676B]">
-                  {matchIds.length > 0 ? `${safeIdx + 1}/${matchIds.length}` : '0'}
-                </span>
-              )}
-              {matchIds.length > 0 && (
-                <>
+            <div className="shrink-0 border-b border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+              <div className="flex items-center gap-1.5">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[#65676B]" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchMatchIdx(0);
+                  }}
+                  placeholder="Search in chat..."
+                  className="min-h-[32px] w-0 min-w-0 flex-1 bg-transparent text-base sm:text-xs text-[#1C1E21] outline-none placeholder:text-[#65676B] dark:text-white"
+                />
+                {(q || searchFilter !== 'all') && (
+                  <span className="shrink-0 text-[11px] tabular-nums text-[#65676B]">
+                    {matchIds.length > 0 ? `${safeIdx + 1}/${matchIds.length}` : '0'}
+                  </span>
+                )}
+                {matchIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = (safeIdx - 1 + matchIds.length) % matchIds.length;
+                        setSearchMatchIdx(next);
+                        jumpToMessage(matchIds[next]);
+                      }}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
+                      aria-label="Previous match"
+                    >
+                      <ChevronUp className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = (safeIdx + 1) % matchIds.length;
+                        setSearchMatchIdx(next);
+                        jumpToMessage(matchIds[next]);
+                      }}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
+                      aria-label="Next match"
+                    >
+                      <ChevronDown className="h-4 w-4" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setSearchQuery('');
+                    setSearchFilter('all');
+                  }}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
+                  aria-label="Close search"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-1 flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                {([
+                  { id: 'all', label: 'All' },
+                  { id: 'photos', label: 'Photos' },
+                  { id: 'files', label: 'Files' },
+                  { id: 'links', label: 'Links' },
+                ] as const).map((chip) => (
                   <button
+                    key={chip.id}
                     type="button"
                     onClick={() => {
-                      const next = (safeIdx - 1 + matchIds.length) % matchIds.length;
-                      setSearchMatchIdx(next);
-                      jumpToMessage(matchIds[next]);
+                      setSearchFilter(chip.id);
+                      setSearchMatchIdx(0);
                     }}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
-                    aria-label="Previous match"
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                      searchFilter === chip.id
+                        ? 'bg-[#0084FF] text-white'
+                        : 'bg-white text-[#64748B] ring-1 ring-[#E2E6EC] hover:text-[#0F172A] dark:bg-[#191D26] dark:text-[#94A3B8] dark:ring-[#2A2E35]'
+                    }`}
                   >
-                    <ChevronUp className="h-4 w-4" />
+                    {chip.label}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = (safeIdx + 1) % matchIds.length;
-                      setSearchMatchIdx(next);
-                      jumpToMessage(matchIds[next]);
-                    }}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
-                    aria-label="Next match"
-                  >
-                    <ChevronDown className="h-4 w-4" />
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchOpen(false);
-                  setSearchQuery('');
-                }}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#E4E6EB] dark:hover:bg-[#23272F]"
-                aria-label="Close search"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                ))}
+              </div>
             </div>
           );
         })()}
@@ -3436,6 +3658,65 @@ export function MessengerClient({
                               </button>
                             )}
                           </div>
+                        ) : msg.kind === 'poll' && msg.poll ? (
+                          <div
+                            className={`w-[248px] max-w-full border px-3.5 py-2.5 text-left ${bubbleRadius} ${
+                              isOwn
+                                ? 'border-[#0084FF]/30 bg-white text-[#0F172A] shadow-sm dark:bg-[#191D26] dark:text-white'
+                                : 'border-[#E2E6EC] bg-white text-[#0F172A] shadow-sm dark:border-[#2A2E35] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                            }`}
+                          >
+                            {msg.forwarded && (
+                              <p className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium italic text-[#64748B]">
+                                <Forward className="h-2.5 w-2.5" />
+                                Forwarded
+                              </p>
+                            )}
+                            <p className="flex items-start gap-1.5 text-xs font-bold leading-snug">
+                              <BarChart3 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                              <span>{msg.poll.question}</span>
+                            </p>
+                            <div className="mt-2.5 space-y-1.5">
+                              {(() => {
+                                const totalVotes = msg.poll!.options.reduce((s, o) => s + o.votes.length, 0);
+                                return msg.poll!.options.map((opt) => {
+                                  const votedByMe = opt.votes.includes(userId);
+                                  const pct = totalVotes > 0 ? Math.round((opt.votes.length / totalVotes) * 100) : 0;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => handleVotePoll(msg.id, opt.id)}
+                                      className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                                        votedByMe
+                                          ? 'border-[#0084FF] bg-[#0084FF]/5 font-semibold'
+                                          : 'border-[#E2E6EC] bg-[#F8FAFC] hover:border-[#0084FF]/50 dark:border-[#2A2E35] dark:bg-[#14171D]'
+                                      }`}
+                                    >
+                                      <span
+                                        className="pointer-events-none absolute inset-y-0 left-0 bg-[#0084FF]/15 transition-all"
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                      <span className="relative flex items-center justify-between gap-2">
+                                        <span className="truncate">{opt.text}</span>
+                                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                                          {opt.votes.length} ({pct}%)
+                                        </span>
+                                      </span>
+                                    </button>
+                                  );
+                                });
+                              })()}
+                            </div>
+                            <p className="mt-2 flex items-center justify-between text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                              <span>
+                                {msg.poll.multiSelect ? 'Select multiple' : 'Single choice'} ·{' '}
+                                {msg.poll.options.reduce((s, o) => s + o.votes.length, 0)} vote
+                                {msg.poll.options.reduce((s, o) => s + o.votes.length, 0) === 1 ? '' : 's'}
+                              </span>
+                              <span className="tabular-nums">{formattedMsgTime}</span>
+                            </p>
+                          </div>
                         ) : (
                           <div
                             onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
@@ -3531,6 +3812,21 @@ export function MessengerClient({
                             >
                               <Reply className="h-3.5 w-3.5" />
                             </button>
+                            {!msg.viewOnce && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setForwardMessage(msg);
+                                  setForwardTargets([]);
+                                  setActiveReactionMsgId(null);
+                                }}
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] dark:text-[#A0A6AE] dark:hover:bg-[#2A2E35]"
+                                aria-label="Forward message"
+                                title="Forward"
+                              >
+                                <Forward className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             {msg.kind === 'text' && msg.text && (
                               <button
                                 type="button"
@@ -3723,6 +4019,11 @@ export function MessengerClient({
               aria-label="Scroll to latest message"
             >
               <ArrowDown className="h-4 w-4" />
+              {unreadBelowCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#0084FF] px-1 text-[10px] font-bold text-white shadow">
+                  {unreadBelowCount > 99 ? '99+' : unreadBelowCount}
+                </span>
+              )}
             </button>
           )}
         </div>
@@ -3889,6 +4190,19 @@ export function MessengerClient({
               <Film className="h-3.5 w-3.5 text-amber-600" />
               <span>Video</span>
             </button>
+            {isGroup && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setPollModalOpen(true);
+                }}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-[#1C1E21] ring-1 ring-[#E4E6EB] hover:bg-[#F0F2F5] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-purple-600" />
+                <span>Poll</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -4062,9 +4376,27 @@ export function MessengerClient({
                 ? 'Calling...'
                 : formatCallTimer(callSeconds)}
             </p>
+            {micMuted && callPhase === 'active' && (
+              <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-rose-500/90 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                <MicOff className="h-3 w-3" />
+                Muted
+              </span>
+            )}
           </div>
 
           <div className="relative my-3 flex min-h-0 w-full max-w-2xl flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[#141A24] sm:my-6">
+            {callReactions.length > 0 && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-1">
+                {callReactions.map((r) => (
+                  <span
+                    key={r.id}
+                    className="animate-bounce rounded-full bg-black/55 px-3 py-1 text-base font-semibold text-white shadow backdrop-blur-sm"
+                  >
+                    {r.emoji} {r.senderName ? <span className="ml-1 text-xs font-normal opacity-85">{r.senderName}</span> : null}
+                  </span>
+                ))}
+              </div>
+            )}
             {callKind === 'video' && callPhase === 'active' ? (
               <>
                 <video
@@ -4341,6 +4673,22 @@ export function MessengerClient({
                       {deviceSwitchError}
                     </p>
                   )}
+                </div>
+              )}
+
+              {callPhase === 'active' && (
+                <div className="mb-2.5 flex items-center justify-center gap-1.5">
+                  {['👍', '❤️', '😂', '👏', '😮', '🎉'].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => handleSendCallReaction(emoji)}
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-base transition hover:scale-110 hover:bg-white/25"
+                      aria-label={`Send ${emoji} reaction`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -5269,6 +5617,165 @@ export function MessengerClient({
         value={groupInviteUrl}
         onClose={() => setGroupQrOpen(false)}
       />
+
+      {/* Forward Message Modal */}
+      {forwardMessage && (
+        <div
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setForwardMessage(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl dark:bg-[#161C28]"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">Forward message</h3>
+              <button
+                type="button"
+                onClick={() => setForwardMessage(null)}
+                className="rounded-full p-1 text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-2.5 line-clamp-2 rounded-xl bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569] dark:bg-[#0B0E14] dark:text-[#CBD5E1]">
+              {forwardMessage.text || forwardMessage.fileName || forwardMessage.kind}
+            </p>
+            <div className="safechat-scroll max-h-56 space-y-1 overflow-y-auto">
+              {availableConversations.filter((c) => c.roomId !== roomId).length === 0 ? (
+                <p className="py-4 text-center text-xs text-[#64748B]">No other chats available.</p>
+              ) : (
+                availableConversations
+                  .filter((c) => c.roomId !== roomId)
+                  .map((c) => {
+                    const selected = forwardTargets.includes(c.roomId);
+                    const display = c.kind === 'group' ? c.peerName : getDisplayContactName(chatPrefs, c.peerNumber, c.roomId, c.peerName);
+                    return (
+                      <button
+                        key={c.roomId}
+                        type="button"
+                        onClick={() =>
+                          setForwardTargets((prev) =>
+                            prev.includes(c.roomId) ? prev.filter((id) => id !== c.roomId) : [...prev, c.roomId]
+                          )
+                        }
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                          selected ? 'bg-[#0084FF]/12 text-[#0084FF]' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Avatar name={display} color={c.peerColor} imageUrl={c.peerAvatarUrl} size="xs" />
+                          <span className="truncate font-semibold text-[#0F172A] dark:text-white">{display}</span>
+                        </span>
+                        {selected && <Check className="h-4 w-4 shrink-0 text-[#0084FF]" />}
+                      </button>
+                    );
+                  })
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={forwardTargets.length === 0 || forwardBusy}
+              onClick={() => void handleConfirmForward()}
+              className="mt-3 min-h-[38px] w-full rounded-xl bg-[#0084FF] text-xs font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+            >
+              {forwardBusy
+                ? 'Forwarding...'
+                : forwardTargets.length > 0
+                ? `Forward to ${forwardTargets.length}`
+                : 'Select chat'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Create Group Poll Modal */}
+      {pollModalOpen && (
+        <div
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/55 p-4"
+          onClick={() => setPollModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSendPoll}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl dark:bg-[#161C28]"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0F172A] dark:text-white">Create poll</h3>
+              <button
+                type="button"
+                onClick={() => setPollModalOpen(false)}
+                className="rounded-full p-1 text-[#64748B] hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              maxLength={160}
+              value={pollQuestion}
+              onChange={(e) => setPollQuestion(e.target.value)}
+              placeholder="Ask a question..."
+              autoFocus
+              className="mb-2.5 min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base sm:text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+            />
+            <div className="space-y-2">
+              {pollOptions.map((opt, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={opt}
+                    onChange={(e) =>
+                      setPollOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                    }
+                    placeholder={`Option ${idx + 1}`}
+                    className="min-h-[36px] flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base sm:text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                  />
+                  {pollOptions.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setPollOptions((prev) => prev.filter((_, i) => i !== idx))}
+                      className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9]"
+                      aria-label="Remove option"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="mt-2.5 flex items-center justify-between text-xs">
+              {pollOptions.length < 6 ? (
+                <button
+                  type="button"
+                  onClick={() => setPollOptions((prev) => [...prev, ''])}
+                  className="font-semibold text-[#0084FF] hover:underline"
+                >
+                  + Add option
+                </button>
+              ) : (
+                <span />
+              )}
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#475569] dark:text-[#CBD5E1]">
+                <input
+                  type="checkbox"
+                  checked={pollMulti}
+                  onChange={(e) => setPollMulti(e.target.checked)}
+                  className="accent-[#0084FF]"
+                />
+                <span>Allow multiple</span>
+              </label>
+            </div>
+            <button
+              type="submit"
+              className="mt-3 min-h-[38px] w-full rounded-xl bg-[#0084FF] text-xs font-semibold text-white hover:bg-[#0073E0]"
+            >
+              Send poll
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Full-size Profile Photo Viewer */}
       {photoViewer && (

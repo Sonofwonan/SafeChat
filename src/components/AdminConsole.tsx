@@ -106,6 +106,8 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   const [roomSearch, setRoomSearch] = useState('');
   const [convoFilter, setConvoFilter] = useState<'all' | 'direct' | 'group'>('all');
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [selectedBulkRoomIds, setSelectedBulkRoomIds] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [inspectedRoom, setInspectedRoom] = useState<RoomPublicState | null>(null);
   const [systemMsgDraft, setSystemMsgDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -972,6 +974,74 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     }
   }
 
+  function downloadCsvFile(filename: string, headers: string[], rows: Array<Array<string | number | boolean>>) {
+    const esc = (v: string | number | boolean) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleExportUsersCsv() {
+    const accounts = snapshot?.accounts ?? [];
+    downloadCsvFile(
+      `safechat-users-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['User ID', 'Username', 'Full Name', 'SafeNumber', 'Country', 'Plan', 'Messages Today', 'Online', 'Banned', 'Restricted'],
+      accounts.map((a) => [
+        a.userId,
+        a.username,
+        a.fullName,
+        a.safeNumber,
+        a.country,
+        a.planId,
+        a.messagesSentToday,
+        a.online,
+        a.banned,
+        a.restricted,
+      ])
+    );
+    showToast(`Exported ${accounts.length} users as CSV.`);
+  }
+
+  function handleExportAuditCsv() {
+    const log = snapshot?.auditLog ?? [];
+    downloadCsvFile(
+      `safechat-audit-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Timestamp', 'Category', 'Severity', 'Actor', 'Message', 'Room ID'],
+      log.map((e) => [
+        new Date(e.timestamp).toISOString(),
+        e.category,
+        e.severity,
+        e.actor,
+        e.summary,
+        e.roomId ?? '',
+      ])
+    );
+    showToast(`Exported ${log.length} audit entries as CSV.`);
+  }
+
+  async function handleBulkRoomAction(action: 'lock' | 'unlock' | 'clear') {
+    if (selectedBulkRoomIds.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const res = await adminFetch('/api/admin/rooms/bulk', {
+        method: 'POST',
+        body: JSON.stringify({ action, roomIds: selectedBulkRoomIds }),
+      });
+      setSelectedBulkRoomIds([]);
+      await refreshSnapshot();
+      showToast(`Applied ${action} to ${res.affected ?? 0} conversations.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk action failed.', 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   // Filtered lists
   const filteredRooms = useMemo(() => {
     const q = roomSearch.trim().toLowerCase();
@@ -1103,6 +1173,22 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
             </button>
             <button
               type="button"
+              onClick={handleExportUsersCsv}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Users CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportAuditCsv}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Audit CSV</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportJson}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
             >
@@ -1164,6 +1250,49 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                   </div>
                 ))}
               </div>
+
+              {/* 7-day message activity bar chart */}
+              {snapshot.dailyActivity && snapshot.dailyActivity.length > 0 && (() => {
+                const maxVal = Math.max(1, ...snapshot.dailyActivity.map((d) => d.messages));
+                const total7d = snapshot.dailyActivity.reduce((sum, d) => sum + d.messages, 0);
+                return (
+                  <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                          7 day message activity
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                          {total7d} total messages recorded in the last 7 days
+                        </p>
+                      </div>
+                      <span className="rounded-lg bg-[#0084FF]/10 px-2.5 py-1 font-mono text-xs font-bold text-[#0084FF]">
+                        Peak: {maxVal}
+                      </span>
+                    </div>
+                    <div className="mt-5 grid grid-cols-7 items-end gap-2 sm:gap-4" style={{ height: '132px' }}>
+                      {snapshot.dailyActivity.map((day) => {
+                        const pct = day.messages === 0 ? 4 : Math.max(10, Math.round((day.messages / maxVal) * 100));
+                        return (
+                          <div key={day.date} className="flex h-full flex-col items-center justify-end gap-1.5">
+                            <span className="font-mono text-[10px] font-semibold text-[#65676B] tabular-nums dark:text-[#A0A6AE]">
+                              {day.messages}
+                            </span>
+                            <div
+                              className="w-full max-w-[38px] rounded-t-lg bg-[#0084FF] transition-all"
+                              style={{ height: `${pct}%`, opacity: day.messages === 0 ? 0.2 : 0.9 }}
+                              title={`${day.date}: ${day.messages} messages`}
+                            />
+                            <span className="text-[11px] font-medium text-[#65676B] dark:text-[#A0A6AE]">
+                              {day.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Global Quick Switches (11 switches) */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
@@ -1431,6 +1560,60 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     ))}
                   </div>
                 </div>
+                {filteredRooms.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[#475569] dark:text-[#CBD5E1]">
+                      <input
+                        type="checkbox"
+                        checked={
+                          filteredRooms.length > 0 &&
+                          filteredRooms.every((r) => selectedBulkRoomIds.includes(r.id))
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedBulkRoomIds(filteredRooms.map((r) => r.id));
+                          } else {
+                            setSelectedBulkRoomIds([]);
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded border-[#CBD5E1] accent-[#0084FF]"
+                      />
+                      <span>
+                        {selectedBulkRoomIds.length > 0
+                          ? `${selectedBulkRoomIds.length} selected`
+                          : 'Select all'}
+                      </span>
+                    </label>
+                    {selectedBulkRoomIds.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={() => void handleBulkRoomAction('lock')}
+                          className="rounded-md bg-amber-500/15 px-2 py-1 text-[10.5px] font-semibold text-amber-700 hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-300"
+                        >
+                          Lock
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={() => void handleBulkRoomAction('unlock')}
+                          className="rounded-md bg-emerald-500/15 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 hover:bg-emerald-500/25 disabled:opacity-50 dark:text-emerald-300"
+                        >
+                          Unlock
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkBusy}
+                          onClick={() => void handleBulkRoomAction('clear')}
+                          className="rounded-md bg-rose-500/15 px-2 py-1 text-[10.5px] font-semibold text-rose-700 hover:bg-rose-500/25 disabled:opacity-50 dark:text-rose-300"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="safechat-scroll max-h-[600px] divide-y divide-[#E4E6EB] overflow-y-auto dark:divide-[#2A2E35]">
                   {filteredRooms.length === 0 ? (
                     <p className="p-6 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
@@ -1439,52 +1622,68 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                   ) : (
                     filteredRooms.map((r) => {
                       const isGroup = r.kind === 'group';
+                      const checked = selectedBulkRoomIds.includes(r.id);
                       return (
-                        <button
+                        <div
                           key={r.id}
-                          type="button"
-                          onClick={() => setSelectedRoomId(r.id)}
-                          className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
+                          className={`flex w-full items-center gap-2.5 px-3 py-3 transition-colors ${
                             selectedRoomId === r.id
                               ? 'bg-[#0084FF]/10'
                               : 'hover:bg-[#F8F9FB] dark:hover:bg-[#1C1F26]'
                           }`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-xs font-bold text-[#1C1E21] dark:text-white">
-                                {isGroup
-                                  ? r.title || r.id
-                                  : r.members.length > 0
-                                  ? r.members.map((m) => m.name).join(' & ')
-                                  : r.id}
-                              </span>
-                              <span
-                                className={`text-[10px] font-semibold uppercase ${
-                                  isGroup ? 'text-[#0084FF]' : 'text-[#65676B]'
-                                }`}
-                              >
-                                {isGroup ? 'Group' : '1 on 1'}
-                              </span>
-                              {r.locked && <Lock className="h-3 w-3 text-[#DC2626]" />}
-                            </div>
-                            <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                              {r.onlineCount} online · {r.messageCount} msgs ·{' '}
-                              {r.planId === 'business' ? 'PLUS' : r.planId === 'pro' ? 'STANDARD' : 'FREE'}
-                              {r.announcementOnly ? ' · Announcements' : ''}
-                              {r.defaultMessageTimer && r.defaultMessageTimer !== 'off'
-                                ? ` · ${r.defaultMessageTimer}`
-                                : ''}
-                            </p>
-                          </div>
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              r.locked ? 'text-[#DC2626]' : r.onlineCount > 0 ? 'text-[#16A34A]' : 'text-[#65676B]'
-                            }`}
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            aria-label={`Select ${r.title || r.id}`}
+                            onChange={(e) => {
+                              setSelectedBulkRoomIds((prev) =>
+                                e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)
+                              );
+                            }}
+                            className="h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-[#CBD5E1] accent-[#0084FF]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRoomId(r.id)}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                           >
-                            {r.locked ? 'Locked' : r.onlineCount > 0 ? 'Live' : 'Idle'}
-                          </span>
-                        </button>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate text-xs font-bold text-[#1C1E21] dark:text-white">
+                                  {isGroup
+                                    ? r.title || r.id
+                                    : r.members.length > 0
+                                    ? r.members.map((m) => m.name).join(' & ')
+                                    : r.id}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-semibold uppercase ${
+                                    isGroup ? 'text-[#0084FF]' : 'text-[#65676B]'
+                                  }`}
+                                >
+                                  {isGroup ? 'Group' : '1 on 1'}
+                                </span>
+                                {r.locked && <Lock className="h-3 w-3 text-[#DC2626]" />}
+                              </div>
+                              <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                                {r.onlineCount} online · {r.messageCount} msgs ·{' '}
+                                {r.planId === 'business' ? 'PLUS' : r.planId === 'pro' ? 'STANDARD' : 'FREE'}
+                                {r.announcementOnly ? ' · Announcements' : ''}
+                                {r.defaultMessageTimer && r.defaultMessageTimer !== 'off'
+                                  ? ` · ${r.defaultMessageTimer}`
+                                  : ''}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 text-[11px] font-semibold ${
+                                r.locked ? 'text-[#DC2626]' : r.onlineCount > 0 ? 'text-[#16A34A]' : 'text-[#65676B]'
+                              }`}
+                            >
+                              {r.locked ? 'Locked' : r.onlineCount > 0 ? 'Live' : 'Idle'}
+                            </span>
+                          </button>
+                        </div>
                       );
                     })
                   )}

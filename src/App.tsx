@@ -10,6 +10,8 @@ import { AccountModal } from './components/AccountModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
 import { disableBackgroundCallAlerts } from './lib/pushAlerts';
+import { AppReadinessGate } from './components/AppReadinessGate';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import PasscodeLock, {
   getAppPasscodeTimeoutMs,
   hasAppPasscode,
@@ -361,6 +363,11 @@ export default function App() {
     };
   });
   const [initialAutoAcceptRoomId, setInitialAutoAcceptRoomId] = useState<string>('');
+  const [pendingOpenRoomId, setPendingOpenRoomId] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('openRoom') ?? '').trim().slice(0, 80);
+  });
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [roomId, setRoomId] = useState<string>('');
   const [currentPlanId, setCurrentPlanId] = useState<PlanId>('free');
 
@@ -514,6 +521,32 @@ export default function App() {
       kind: 'direct',
     });
   }, [profile, showReveal, pendingCallLink, conversations]);
+
+  // Automatically open chat room when launched from a background message push notification
+  useEffect(() => {
+    if (!profile || showReveal || !pendingOpenRoomId) return;
+    const match = conversations.find((c) => c.roomId === pendingOpenRoomId);
+    if (!match) return;
+    setPendingOpenRoomId('');
+    handleOpenChat({
+      roomId: match.roomId,
+      peerName: match.peerName,
+      peerNumber: match.peerNumber,
+      peerColor: match.peerColor,
+      peerAvatarUrl: match.peerAvatarUrl,
+      kind: match.kind,
+      memberCount: match.memberCount,
+      inviteToken: match.inviteToken,
+      isGroupAdmin: match.isGroupAdmin,
+    });
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('openRoom');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    } catch {
+      // ignore history errors
+    }
+  }, [profile, showReveal, pendingOpenRoomId, conversations]);
 
   // Track user activity and auto-logout after 20 minutes of inactivity
   useEffect(() => {
@@ -716,6 +749,7 @@ export default function App() {
           onPlanChange={setCurrentPlanId}
           initialAutoAcceptRoomId={initialAutoAcceptRoomId}
           onClearInitialAutoAccept={() => setInitialAutoAcceptRoomId('')}
+          onOpenSetup={() => setSetupModalOpen(true)}
           onRequestUpgrade={(suggestedPlan, reason) => {
             setUpgradeMeta({ suggestedPlan, reason });
             setUpgradeOpen(true);
@@ -882,6 +916,14 @@ export default function App() {
         reason={upgradeMeta.reason}
         onClose={() => setUpgradeOpen(false)}
       />
+
+      <AppReadinessGate
+        sessionToken={sessionToken ?? undefined}
+        isSignedIn={Boolean(profile)}
+        forceOpen={setupModalOpen}
+        onCloseForced={() => setSetupModalOpen(false)}
+      />
+      <OfflineIndicator />
     </div>
   );
 }

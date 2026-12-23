@@ -683,7 +683,19 @@ export interface BroadcastBanner {
   createdAt: number;
 }
 
-export type MessageKind = 'text' | 'image' | 'audio' | 'video' | 'file' | 'like' | 'system' | 'call';
+export type MessageKind = 'text' | 'image' | 'audio' | 'video' | 'file' | 'like' | 'system' | 'call' | 'poll';
+
+export interface PollOption {
+  id: string;
+  text: string;
+  votes: string[]; // userIds
+}
+
+export interface MessagePoll {
+  question: string;
+  options: PollOption[];
+  multiSelect?: boolean;
+}
 
 export interface ReplyRef {
   id: string;
@@ -724,6 +736,8 @@ export interface ChatMessage {
   callKind?: 'voice' | 'video';
   callStatus?: 'missed' | 'declined' | 'ended';
   callDuration?: number;
+  forwarded?: boolean;
+  poll?: MessagePoll;
   moderated?: boolean;
 }
 
@@ -979,6 +993,7 @@ export interface AdminSnapshot {
   turnConfigured?: boolean;
   turnMode?: 'metered_api' | 'static_turn' | 'stun_only';
   userSessionIdleMinutes?: number;
+  dailyActivity?: Array<{ date: string; label: string; messages: number }>;
 }
 
 export interface PublicAppConfig {

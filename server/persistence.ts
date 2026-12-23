@@ -278,6 +278,8 @@ export const persistence = {
         let extraImages: string[] | undefined;
         let viewOnce: boolean | undefined;
         let viewedBy: string[] | undefined;
+        let forwarded: boolean | undefined;
+        let poll: ChatMessage['poll'];
         if (rawMedia && rawMedia.startsWith('{"__sc_meta":1')) {
           try {
             const env = JSON.parse(rawMedia) as Record<string, unknown>;
@@ -305,6 +307,10 @@ export const persistence = {
             if (Array.isArray(env.viewedBy)) {
               viewedBy = env.viewedBy.filter((u): u is string => typeof u === 'string');
             }
+            if (env.forwarded === true) forwarded = true;
+            if (env.poll && typeof env.poll === 'object') {
+              poll = env.poll as ChatMessage['poll'];
+            }
           } catch {
             imageData = undefined;
           }
@@ -324,6 +330,8 @@ export const persistence = {
           extraImages,
           viewOnce,
           viewedBy,
+          forwarded,
+          poll,
           audioData,
           audioDuration,
           videoData,
@@ -524,6 +532,8 @@ export const persistence = {
       Boolean(message.callKind) ||
       Boolean(message.callStatus) ||
       Boolean(message.viewOnce) ||
+      Boolean(message.forwarded) ||
+      Boolean(message.poll) ||
       Boolean(message.extraImages && message.extraImages.length > 0);
     const packedMedia: string | null = hasMeta
       ? JSON.stringify({
@@ -532,6 +542,8 @@ export const persistence = {
           extraImages: message.extraImages,
           viewOnce: message.viewOnce,
           viewedBy: message.viewedBy,
+          forwarded: message.forwarded,
+          poll: message.poll,
           audioData: message.audioData,
           audioDuration: message.audioDuration,
           videoData: message.videoData,
