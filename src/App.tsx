@@ -616,6 +616,17 @@ export default function App() {
     }
   }, [isAdminRoute]);
 
+  // Keep Service Worker aware of auth state so push notifications ALWAYS show when timed out on login screen
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const authenticated = Boolean(profile);
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        reg.active?.postMessage({ type: 'AUTH_STATE', role: 'user', authenticated });
+      })
+      .catch(() => {});
+  }, [profile]);
+
   // Automatically open incoming call room when launched from a background push notification
   useEffect(() => {
     if (!profile || showReveal || !pendingCallLink) return;

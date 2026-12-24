@@ -2924,6 +2924,12 @@ app.post('/api/admin/support/:userId/reply', requireAdmin, (req: Request, res: R
       safeSend(s.ws, { type: 'support:message', message: added.message, unreadForUser });
     }
   }
+  sendPushToUser(userId, {
+    type: 'new_message',
+    roomId: 'support',
+    title: 'SafeChat Support Team',
+    body: (text || 'Sent a screenshot').slice(0, 120),
+  });
   scheduleAdminSnapshot();
   res.status(201).json({ thread: added.thread, message: added.message });
 });
@@ -3035,6 +3041,18 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
       });
     }
   }
+  const decisionPlanName = store.plans[target.requestedPlan]?.name || target.requestedPlan;
+  sendPushToUser(target.userId, {
+    type: 'new_message',
+    roomId: target.roomId || 'upgrade',
+    title: decision === 'approve' ? 'Upgrade Approved' : 'Upgrade Update',
+    body:
+      decision === 'approve'
+        ? `Your SafeChat ${decisionPlanName} plan is now active.${adminNote ? ` ${adminNote}` : ''}`
+        : adminNote
+        ? `Your ${decisionPlanName} request was declined: ${adminNote}`
+        : `Your ${decisionPlanName} request was declined. Open SafeChat for details.`,
+  });
   scheduleAdminSnapshot();
   res.json({ request: target });
 });

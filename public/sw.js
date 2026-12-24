@@ -1,6 +1,32 @@
 /* SafeChat Service Worker: Background Web Push call & message alerts (works across tabs and when browser is closed). */
 
 const OFFLINE_CACHE = 'safechat-shell-v1';
+const META_CACHE = 'safechat-meta-v1';
+
+async function setAuthState(role, authenticated) {
+  try {
+    const cache = await caches.open(META_CACHE);
+    await cache.put(`/__sw_auth_${role}`, new Response(authenticated ? 'in' : 'out'));
+  } catch {}
+}
+
+async function isRoleAuthenticated(role) {
+  try {
+    const cache = await caches.open(META_CACHE);
+    const res = await cache.match(`/__sw_auth_${role}`);
+    if (!res) return false; // Unknown => safer to still deliver the notification
+    return (await res.text()) === 'in';
+  } catch {
+    return false;
+  }
+}
+
+self.addEventListener('message', (event) => {
+  const msg = event.data;
+  if (msg && msg.type === 'AUTH_STATE' && (msg.role === 'user' || msg.role === 'admin')) {
+    event.waitUntil(setAuthState(msg.role, Boolean(msg.authenticated)));
+  }
+});
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -16,7 +42,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys().catch(() => []);
-      await Promise.all(keys.filter((k) => k !== OFFLINE_CACHE).map((k) => caches.delete(k)));
+      await Promise.all(keys.filter((k) => k !== OFFLINE_CACHE && k !== META_CACHE).map((k) => caches.delete(k)));
       await self.clients.claim();
     })()
   );
@@ -92,9 +118,12 @@ self.addEventListener('push', (event) => {
             timestamp: Date.now(),
           });
         }
-        const hasFocusedAdmin = allClients.some(
-          (c) => c.focused && c.visibilityState === 'visible' && typeof c.url === 'string' && c.url.includes('#admin')
-        );
+        const adminAuthed = await isRoleAuthenticated('admin');
+        const hasFocusedAdmin =
+          adminAuthed &&
+          allClients.some(
+            (c) => c.focused && c.visibilityState === 'visible' && typeof c.url === 'string' && c.url.includes('#admin')
+          );
         if (hasFocusedAdmin) return;
 
         await self.registration.showNotification(title, {
@@ -124,7 +153,9 @@ self.addEventListener('push', (event) => {
     event.waitUntil(
       (async () => {
         const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        const hasFocusedClient = allClients.some((c) => c.focused && c.visibilityState === 'visible');
+        const userAuthed = await isRoleAuthenticated('user');
+        const hasFocusedClient =
+          userAuthed && allClients.some((c) => c.focused && c.visibilityState === 'visible' && !String(c.url || '').includes('#admin'));
         if (hasFocusedClient) return;
 
         await self.registration.showNotification(title, {
@@ -159,7 +190,9 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const hasFocusedClient = allClients.some((c) => c.focused && c.visibilityState === 'visible');
+      const userAuthed = await isRoleAuthenticated('user');
+      const hasFocusedClient =
+        userAuthed && allClients.some((c) => c.focused && c.visibilityState === 'visible' && !String(c.url || '').includes('#admin'));
       if (hasFocusedClient) return;
 
       await self.registration.showNotification(`Incoming ${callKind} call`, {

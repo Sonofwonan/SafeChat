@@ -60,7 +60,26 @@ export function AdminAlertsAndInstallControls({
   };
 
   useEffect(() => {
-    void refreshPushState();
+    void (async () => {
+      const next = await getAdminPushStatus(adminFetch);
+      let explicitlyOff = false;
+      try {
+        explicitlyOff = localStorage.getItem('safechat_admin_push_off') === '1';
+      } catch {
+        explicitlyOff = false;
+      }
+      if (!explicitlyOff && next.permission === 'granted' && next.supported && (!next.subscribedOnThisDevice || next.serverDeviceCount === 0)) {
+        await enableAdminPushAlerts(adminFetch);
+        await refreshPushState();
+        return;
+      }
+      setPushState({
+        supported: next.supported,
+        permission: next.permission,
+        subscribedOnThisDevice: next.subscribedOnThisDevice,
+        serverDeviceCount: next.serverDeviceCount,
+      });
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -69,6 +88,9 @@ export function AdminAlertsAndInstallControls({
     try {
       const result = await enableAdminPushAlerts(adminFetch);
       if (result === 'enabled') {
+        try {
+          localStorage.removeItem('safechat_admin_push_off');
+        } catch {}
         showToast('Live Admin notifications enabled on this device.');
       } else if (result === 'denied') {
         showToast('Notifications are blocked in your browser settings.', 'error');
@@ -86,6 +108,9 @@ export function AdminAlertsAndInstallControls({
   async function handleDisableAlerts() {
     setBusy(true);
     try {
+      try {
+        localStorage.setItem('safechat_admin_push_off', '1');
+      } catch {}
       await disableAdminPushAlerts(adminFetch);
       showToast('Admin alerts turned off for this device.');
       await refreshPushState();

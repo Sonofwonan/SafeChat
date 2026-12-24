@@ -449,8 +449,18 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        reg.active?.postMessage({ type: 'AUTH_STATE', role: 'admin', authenticated: true });
+      })
+      .catch(() => {});
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      navigator.serviceWorker.ready
+        .then((reg) => {
+          reg.active?.postMessage({ type: 'AUTH_STATE', role: 'admin', authenticated: false });
+        })
+        .catch(() => {});
     };
   }, []);
 
