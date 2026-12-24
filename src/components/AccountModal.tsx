@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Bell, Ban, Camera, Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Lock, LogOut, MonitorSmartphone, QrCode, RefreshCw, Save, Shield, ShieldAlert, Trash2, UserCircle2, X } from 'lucide-react';
+import { ArrowLeft, Bell, Ban, Camera, Check, ChevronRight, Copy, Eye, EyeOff, KeyRound, Lock, LogOut, MonitorSmartphone, QrCode, RefreshCw, Save, Share2, Shield, ShieldAlert, Trash2, UserCircle2, X } from 'lucide-react';
 import type { ActiveSessionInfo, BlockedContactEntry, GlobalSettings, PlanId, UserProfile } from '../../shared/types';
 import { COUNTRY_OPTIONS, formatSafeNumber, getEffectiveMediaPermissions } from '../../shared/types';
 import { compressAvatarFile } from '../lib/ws';
@@ -34,6 +34,7 @@ interface AccountModalProps {
   onProfileUpdated: (profile: UserProfile) => void;
   onSignOut: () => void;
   onLockAppNow?: () => void;
+  onOpenInvite?: () => void;
 }
 
 export function AccountModal({
@@ -47,6 +48,7 @@ export function AccountModal({
   onProfileUpdated,
   onSignOut,
   onLockAppNow,
+  onOpenInvite,
 }: AccountModalProps) {
   const mediaPerms = getEffectiveMediaPermissions(profile, settings);
   const [tab, setTab] = useState<'menu' | 'profile' | 'privacy' | 'camera' | 'security'>('menu');
@@ -406,6 +408,17 @@ export function AccountModal({
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {onOpenInvite && (
+                    <button
+                      type="button"
+                      onClick={onOpenInvite}
+                      className="inline-flex min-h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg bg-[#0084FF] text-white transition-colors hover:bg-[#0073E0]"
+                      aria-label="Invite friends to SafeChat"
+                      title="Invite friends"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setQrOpen(true)}

@@ -5,6 +5,7 @@ import { formatSafeNumber } from '../../shared/types';
 interface HomePageProps {
   dark: boolean;
   initialTargetNumber?: string;
+  inviterName?: string;
   lastSafeNumber?: string;
   onToggleDark: () => void;
   onCreateAccount: () => void;
@@ -90,6 +91,7 @@ const FEATURES = [
 export function HomePage({
   dark,
   initialTargetNumber = '',
+  inviterName = '',
   lastSafeNumber = '',
   onToggleDark,
   onCreateAccount,
@@ -166,23 +168,36 @@ export function HomePage({
       </header>
 
       <main className="flex-1">
-        {/* Contextual invite line when opened via ?number= link */}
+        {/* Contextual invite banner when opened via ?ref= or ?number= link */}
         {initialTargetNumber && (
-          <div className="w-full border-b border-[#E2E6EC] bg-[#F8FAFC] dark:border-[#1E2430] dark:bg-[#111620]">
+          <div className="w-full border-b border-[#0084FF]/20 bg-[#EFF6FF] dark:border-[#0084FF]/30 dark:bg-[#111D2E]">
             <div className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm sm:px-8 lg:px-12 xl:px-16">
-              <p className="text-[#334155] dark:text-[#CBD5E1]">
-                You were invited to message{' '}
-                <span className="font-mono font-semibold tabular-nums text-[#0F172A] dark:text-white">
-                  {formatSafeNumber(initialTargetNumber)}
-                </span>
-                . Claim a free SafeChat number to reply privately.
+              <p className="text-[#1E293B] dark:text-[#E2E8F0]">
+                {inviterName ? (
+                  <>
+                    <strong className="font-semibold text-[#0F172A] dark:text-white">{inviterName}</strong>{' '}
+                    invited you to SafeChat (
+                    <span className="font-mono font-semibold tabular-nums text-[#0084FF]">
+                      {formatSafeNumber(initialTargetNumber)}
+                    </span>
+                    ). Claim your free 9-digit number to chat privately.
+                  </>
+                ) : (
+                  <>
+                    You were invited to message{' '}
+                    <span className="font-mono font-semibold tabular-nums text-[#0F172A] dark:text-white">
+                      {formatSafeNumber(initialTargetNumber)}
+                    </span>
+                    . Claim a free SafeChat number to reply privately.
+                  </>
+                )}
               </p>
               <button
                 type="button"
                 onClick={lastSafeNumber ? onSignIn : onCreateAccount}
-                className="whitespace-nowrap shrink-0 font-semibold text-[#0084FF] transition-colors hover:text-[#0073E0]"
+                className="whitespace-nowrap shrink-0 rounded-lg bg-[#0084FF] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
               >
-                {lastSafeNumber ? 'Sign in to reply' : 'Get free number to reply'}
+                {lastSafeNumber ? 'Sign in to reply' : 'Get free number'}
               </button>
             </div>
           </div>

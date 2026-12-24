@@ -26,6 +26,7 @@ import { WhatsAppShell } from './components/WhatsAppShell';
 import { UpgradeModal } from './components/UpgradeModal';
 import { SupportChannelModal } from './components/SupportChannelModal';
 import { AccountModal } from './components/AccountModal';
+import { InviteFriendModal } from './components/InviteFriendModal';
 import { AdminAuth } from './components/AdminAuth';
 import { AdminConsole } from './components/AdminConsole';
 import { disableBackgroundCallAlerts } from './lib/pushAlerts';
@@ -366,8 +367,27 @@ export default function App() {
   } | null>(null);
   const [initialTargetNumber] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
-    return normalizeSafeNumber(params.get('number') ?? '');
+    return normalizeSafeNumber(params.get('ref') ?? params.get('number') ?? '');
   });
+  const [inviterName, setInviterName] = useState<string>('');
+  const [inviteOpen, setInviteOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialTargetNumber.length !== 9) return;
+    let active = true;
+    fetch(`/api/public/inviter/${encodeURIComponent(initialTargetNumber)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { displayName?: string } | null) => {
+        if (active && typeof d?.displayName === 'string' && d.displayName && d.displayName !== 'a friend') {
+          setInviterName(d.displayName);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [initialTargetNumber]);
+
   const [pendingInviteToken, setPendingInviteToken] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
     return (params.get('invite') ?? '').trim().slice(0, 64);
@@ -875,6 +895,7 @@ export default function App() {
             setUnreadSupportCount(0);
             setSupportOpen(true);
           }}
+          onOpenInvite={() => setInviteOpen(true)}
           onSupportMessage={(msg, serverUnread) => {
             setIncomingSupportMsg(msg);
             if (!supportOpen) {
@@ -901,6 +922,7 @@ export default function App() {
         <HomePage
           dark={dark}
           initialTargetNumber={initialTargetNumber}
+          inviterName={inviterName}
           lastSafeNumber={lastSafeNumber}
           onToggleDark={() => setDark((d) => !d)}
           onCreateAccount={() => {
@@ -1003,6 +1025,10 @@ export default function App() {
           onProfileUpdated={(updated) => setProfile(updated)}
           onSignOut={requestSignOut}
           onLockAppNow={() => setAppLocked(true)}
+          onOpenInvite={() => {
+            setAccountOpen(false);
+            setInviteOpen(true);
+          }}
         />
       )}
 
@@ -1096,6 +1122,15 @@ export default function App() {
             setUpgradeOpen(true);
           }}
           onClose={() => setSupportOpen(false)}
+        />
+      )}
+
+      {profile && (
+        <InviteFriendModal
+          open={inviteOpen}
+          userName={profile.username}
+          safeNumber={profile.safeNumber}
+          onClose={() => setInviteOpen(false)}
         />
       )}
 

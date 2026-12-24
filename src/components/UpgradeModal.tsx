@@ -981,25 +981,32 @@ export function UpgradeModal({
                 </div>
               )}
 
-              {/* CRYPTO / OTHER — clean, scannable, info tucked away */}
+              {/* CRYPTO / OTHER — calm, guided 3-step card with details tucked behind info button */}
               {activeMethod && !isGiftCard && (
-                <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                      {activeMethod.label}
-                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-[#1C1E21] dark:text-white">
+                        {activeMethod.label}
+                      </p>
+                      {activeMethod.networkOrRegion && (
+                        <p className="truncate text-[11px] font-medium text-[#0084FF]">
+                          Network: {activeMethod.networkOrRegion}
+                        </p>
+                      )}
+                    </div>
                     {isCrypto && (
                       <InfoButton
                         active={openInfo === 'crypto_help'}
                         onClick={() => toggleInfo('crypto_help')}
-                        label="Where to buy crypto"
+                        label="Where to buy crypto and sending tips"
                       />
                     )}
                   </div>
 
                   {isCrypto && (
                     <InfoDrawer open={openInfo === 'crypto_help'}>
-                      <p className="font-semibold">Buy {cryptoSymbol || 'crypto'} in {geo.country}</p>
+                      <p className="font-semibold">Need {cryptoSymbol || 'crypto'}? Buy in {geo.country}</p>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {exchangeGuides.map((guide) => (
                           <a
@@ -1023,76 +1030,114 @@ export function UpgradeModal({
                           <span>Nearby ATM</span>
                         </a>
                       </div>
+                      <p className="mt-2 text-[11px] opacity-80">
+                        Always select the matching network ({activeMethod.networkOrRegion || cryptoSymbol || 'listed above'}) before sending.
+                      </p>
                     </InfoDrawer>
                   )}
 
-                  <div className="flex items-center gap-3 rounded-xl border border-[#E4E6EB] bg-white p-2.5 dark:border-[#2A2E35] dark:bg-[#111620]">
-                    {isCrypto && cryptoQrDataUrl && (
-                      <img
-                        src={cryptoQrDataUrl}
-                        alt="Wallet QR"
-                        className="h-20 w-20 shrink-0 rounded-lg bg-white p-1 ring-1 ring-[#E4E6EB]"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      {isCrypto && cryptoEstimate && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-sm font-bold text-[#1C1E21] dark:text-white">
-                            {cryptoEstimate} {cryptoSymbol}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={copyCoinAmount}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#F0F2F5] px-2 py-1 text-[11px] font-semibold text-[#1C1E21] dark:bg-[#1D2129] dark:text-white"
-                          >
-                            {copiedAmount ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
-                            <span>{copiedAmount ? 'Copied' : 'Amount'}</span>
-                          </button>
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                          {isCrypto && cryptoAddress ? cryptoAddress : activeMethod.instructions || 'Not configured'}
-                        </span>
-                        {activeMethod.instructions && (
-                          <button
-                            type="button"
-                            onClick={copyInstructions}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0084FF]/12 px-2 py-1 text-[11px] font-semibold text-[#0084FF]"
-                          >
-                            {copiedAddr ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
-                            <span>{copiedAddr ? 'Copied' : 'Copy'}</span>
-                          </button>
-                        )}
-                      </div>
+                  {/* Step 1: Exact amount */}
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E4E6EB] bg-white px-3 py-2.5 dark:border-[#2A2E35] dark:bg-[#111620]">
+                    <div className="min-w-0">
+                      <p className="text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#94A3B8]">
+                        1. Send exact amount
+                      </p>
+                      <p className="truncate font-mono text-base font-bold tabular-nums text-[#1C1E21] dark:text-white">
+                        {isCrypto && cryptoEstimate
+                          ? `${cryptoEstimate} ${cryptoSymbol}`
+                          : `$${selectedQuote.total} USD`}
+                      </p>
                     </div>
+                    {isCrypto && cryptoEstimate && (
+                      <button
+                        type="button"
+                        onClick={copyCoinAmount}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-[#F0F2F5] px-3 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#E4E6EB] dark:bg-[#1D2129] dark:text-white"
+                      >
+                        {copiedAmount ? <Check className="h-3.5 w-3.5 text-[#16A34A]" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span>{copiedAmount ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
                   </div>
 
-                  <input
-                    id="upgrade-proof"
-                    type="text"
-                    value={proofCode}
-                    onChange={(e) => {
-                      setProofCode(e.target.value);
-                      setErrorMsg(null);
-                    }}
-                    maxLength={200}
-                    placeholder={activeMethod.proofLabel || 'Paste transaction ID / reference'}
-                    className="min-h-[40px] w-full rounded-xl border border-[#E4E6EB] bg-white px-3 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
-                  />
+                  {/* Step 2: Scannable QR & full readable wallet address */}
+                  <div className="space-y-2.5 rounded-xl border border-[#E4E6EB] bg-white p-3 dark:border-[#2A2E35] dark:bg-[#111620]">
+                    <p className="text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#94A3B8]">
+                      2. To this {isCrypto ? 'wallet address' : 'destination'}
+                    </p>
+                    {isCrypto && cryptoQrDataUrl && (
+                      <div className="flex justify-center py-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewSample({
+                              src: cryptoQrDataUrl,
+                              label: `${activeMethod.label} QR`,
+                            })
+                          }
+                          className="group relative rounded-xl bg-white p-2 ring-1 ring-[#E4E6EB] transition-shadow hover:shadow-md"
+                          aria-label="Enlarge wallet QR code"
+                        >
+                          <img
+                            src={cryptoQrDataUrl}
+                            alt="Wallet QR"
+                            className="h-32 w-32 rounded-lg bg-white"
+                          />
+                          <span className="mt-1 flex items-center justify-center gap-1 text-[10px] font-semibold text-[#64748B]">
+                            <ZoomIn className="h-3 w-3" />
+                            Tap to enlarge
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                    <p className="select-all break-all rounded-lg bg-[#F5F6F8] px-2.5 py-2 font-mono text-[11.5px] leading-snug text-[#1C1E21] dark:bg-[#191C23] dark:text-[#E2E8F0]">
+                      {isCrypto && cryptoAddress ? cryptoAddress : activeMethod.instructions || 'Not configured'}
+                    </p>
+                    {activeMethod.instructions && (
+                      <button
+                        type="button"
+                        onClick={copyInstructions}
+                        className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
+                      >
+                        {copiedAddr ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span>{copiedAddr ? 'Address copied' : isCrypto ? 'Copy wallet address' : 'Copy details'}</span>
+                      </button>
+                    )}
+                  </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-[#1C1E21] dark:bg-[#111620] dark:text-slate-200">
+                  {/* Step 3: Paste proof */}
+                  <div className="space-y-2 rounded-xl border border-[#E4E6EB] bg-white p-3 dark:border-[#2A2E35] dark:bg-[#111620]">
+                    <label
+                      htmlFor="upgrade-proof"
+                      className="block text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#94A3B8]"
+                    >
+                      3. Paste payment proof
+                    </label>
                     <input
-                      type="checkbox"
-                      checked={exactAmountConfirmed}
+                      id="upgrade-proof"
+                      type="text"
+                      value={proofCode}
                       onChange={(e) => {
-                        setExactAmountConfirmed(e.target.checked);
+                        setProofCode(e.target.value);
                         setErrorMsg(null);
                       }}
-                      className="h-4 w-4 shrink-0 accent-[#0084FF]"
+                      maxLength={200}
+                      placeholder={activeMethod.proofLabel || 'Paste transaction ID / hash'}
+                      className="min-h-[40px] w-full rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] px-3 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
                     />
-                    <span>I sent the exact amount shown</span>
-                  </label>
+                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-[#1C1E21] dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={exactAmountConfirmed}
+                        onChange={(e) => {
+                          setExactAmountConfirmed(e.target.checked);
+                          setErrorMsg(null);
+                        }}
+                        className="h-4 w-4 shrink-0 accent-[#0084FF]"
+                      />
+                      <span>I sent the exact amount shown above</span>
+                    </label>
+                  </div>
                 </div>
               )}
 

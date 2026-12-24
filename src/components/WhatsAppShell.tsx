@@ -18,6 +18,7 @@ import {
   PhoneOutgoing,
   Pin,
   Search,
+  Share2,
   Star,
   Sun,
   Trash2,
@@ -118,6 +119,7 @@ interface WhatsAppShellProps {
   hasUpgradeNotice?: boolean;
   unreadSupportCount?: number;
   onOpenSupport?: () => void;
+  onOpenInvite?: () => void;
   onSupportMessage?: (message: SupportMessage, unreadForUser?: number) => void;
   onUpgradeUpdated?: (planId?: PlanId) => void;
   initialAutoAcceptRoomId?: string;
@@ -151,6 +153,7 @@ export function WhatsAppShell({
   hasUpgradeNotice = false,
   unreadSupportCount = 0,
   onOpenSupport,
+  onOpenInvite,
   onSupportMessage,
   onUpgradeUpdated,
   initialAutoAcceptRoomId = '',
@@ -1214,6 +1217,16 @@ export function WhatsAppShell({
                   {unreadSupportCount > 9 ? '9+' : unreadSupportCount}
                 </span>
               )}
+            </button>
+          )}
+          {onOpenInvite && (
+            <button
+              type="button"
+              onClick={onOpenInvite}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F7] dark:border-[#242C3A] dark:bg-[#161C27] dark:text-[#E2E8F0] dark:hover:bg-[#1E2634]"
+            >
+              <Share2 className="h-3 w-3 shrink-0 text-[#0084FF]" />
+              <span>Invite</span>
             </button>
           )}
         </div>

@@ -158,6 +158,16 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     allowedRegions: ['us', 'asia', 'russia', 'europe', 'africa', 'other'],
   });
 
+  // Rich Subscriptions panel state
+  const [subSection, setSubSection] = useState<'requests' | 'methods' | 'plans'>('requests');
+  const [upgradeStatusFilter, setUpgradeStatusFilter] = useState<'all' | 'pending' | 'approved' | 'declined'>('all');
+  const [upgradeTypeFilter, setUpgradeTypeFilter] = useState<'all' | PaymentMethodType>('all');
+  const [upgradeSearch, setUpgradeSearch] = useState('');
+  const [subscriberSearch, setSubscriberSearch] = useState('');
+  const [reviewTarget, setReviewTarget] = useState<{ id: string; decision: 'approve' | 'decline'; userName: string } | null>(null);
+  const [reviewNoteDraft, setReviewNoteDraft] = useState('');
+  const [planBusyUserId, setPlanBusyUserId] = useState<string | null>(null);
+
   // Accounts & Bans state
   const [userSearch, setUserSearch] = useState('');
   const [banReasonDraft, setBanReasonDraft] = useState('Repeated policy violation');
@@ -501,17 +511,70 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     }
   }
 
-  async function resolveUpgrade(id: string, decision: 'approve' | 'decline') {
+  async function resolveUpgrade(id: string, decision: 'approve' | 'decline', adminNote = '') {
     try {
       await adminFetch(`/api/admin/upgrades/${encodeURIComponent(id)}/resolve`, {
         method: 'POST',
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, adminNote: adminNote.trim() || undefined }),
       });
+      setReviewTarget(null);
+      setReviewNoteDraft('');
       await refreshSnapshot();
       showToast(`Upgrade request ${decision === 'approve' ? 'approved' : 'declined'}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to process request.', 'error');
     }
+  }
+
+  async function quickChangeUserPlan(userId: string, nextPlan: PlanId, userName: string) {
+    setPlanBusyUserId(userId);
+    try {
+      await adminFetch(`/api/admin/accounts/${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ planId: nextPlan }),
+      });
+      await refreshSnapshot();
+      showToast(`${userName} moved to ${nextPlan === 'business' ? 'Plus' : nextPlan === 'pro' ? 'Standard' : 'Free'}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update user plan.', 'error');
+    } finally {
+      setPlanBusyUserId(null);
+    }
+  }
+
+  function exportUpgradesCsv() {
+    if (!snapshot) return;
+    const esc = (v: unknown) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+    const rows = [
+      ['ID', 'User', 'Room', 'Plan', 'Months', 'Amount USD', 'Method', 'Type', 'Proof', 'Status', 'Note', 'Created', 'Resolved'].map(esc).join(','),
+      ...snapshot.upgradeRequests.map((r) =>
+        [
+          r.id,
+          r.userName,
+          r.roomId,
+          r.requestedPlan,
+          r.durationMonths,
+          r.quotedTotalUsd,
+          r.paymentMethodLabel,
+          r.paymentMethodType,
+          r.proofCode,
+          r.status,
+          r.note,
+          new Date(r.createdAt).toISOString(),
+          r.resolvedAt ? new Date(r.resolvedAt).toISOString() : '',
+        ]
+          .map(esc)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `safechat-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast('Payment history exported as CSV.');
   }
 
   async function deleteUpgrade(id: string) {
@@ -2386,242 +2449,495 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               </div>
             </div>
           ) : tab === 'subscriptions' && plansDraft && settingsDraft ? (
-            <div className="space-y-6">
-              {/* Paid conversation reply access rules */}
-              <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
-                <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
-                  Paid conversation reply access
-                </h2>
-                <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                  Control how a conversation behaves when 1 user pays and texts a free user.
-                </p>
-                <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-                  {[
-                    {
-                      key: 'allowFreeReplyToPaid' as const,
-                      title: 'Allow free user to reply to paid user',
-                      desc: 'Once a paid member sends a message in a conversation, the other user can reply and answer calls freely without hitting the Free daily cap.',
-                      value: snapshot.settings.allowFreeReplyToPaid,
-                    },
-                    {
-                      key: 'sponsorSharesFeatures' as const,
-                      title: 'Share paid conversation features',
-                      desc: 'Both people in the conversation share the paid member’s higher rate limits, photos, custom themes, and call access.',
-                      value: snapshot.settings.sponsorSharesFeatures,
-                    },
-                    {
-                      key: 'blurUnpaidContent' as const,
-                      title: 'Blur photos for unpaid users',
-                      desc: 'Text messages and likes always stay clear. Only photos blur until the user subscribes or a paid member unlocks replies in that conversation.',
-                      value: snapshot.settings.blurUnpaidContent,
-                    },
-                  ].map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() =>
-                        updateSettingsPatch(
-                          { [item.key]: !item.value },
-                          `${item.title} ${!item.value ? 'enabled' : 'disabled'}.`
-                        )
-                      }
-                      className={`flex items-center justify-between gap-3 rounded-xl border p-4 text-left transition-colors ${
-                        item.value
-                          ? 'border-[#0084FF]/40 bg-[#0084FF]/5 dark:bg-[#0084FF]/10'
-                          : 'border-[#E4E6EB] bg-white hover:bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23]'
+            (() => {
+              const allRequests = snapshot.upgradeRequests;
+              const pendingReqs = allRequests.filter((r) => r.status === 'pending');
+              const approvedReqs = allRequests.filter((r) => r.status === 'approved');
+              const approvedRevenue = approvedReqs.reduce((s, r) => s + (Number(r.quotedTotalUsd) || 0), 0);
+              const pendingRevenue = pendingReqs.reduce((s, r) => s + (Number(r.quotedTotalUsd) || 0), 0);
+              const paidAccounts = snapshot.accounts.filter((a) => a.planId === 'pro' || a.planId === 'business');
+              const enabledMethods = (methodsDraft ?? []).filter((m) => m.enabled);
+              const cryptoMissingAddress = enabledMethods.filter(
+                (m) => m.type === 'crypto' && !(m.instructions || '').trim()
+              );
+              const qUpgrade = upgradeSearch.trim().toLowerCase();
+              const filteredRequests = allRequests.filter((r) => {
+                if (upgradeStatusFilter !== 'all' && r.status !== upgradeStatusFilter) return false;
+                if (upgradeTypeFilter !== 'all' && r.paymentMethodType !== upgradeTypeFilter) return false;
+                if (!qUpgrade) return true;
+                return (
+                  r.userName.toLowerCase().includes(qUpgrade) ||
+                  (r.proofCode || '').toLowerCase().includes(qUpgrade) ||
+                  (r.paymentMethodLabel || '').toLowerCase().includes(qUpgrade) ||
+                  (r.roomId || '').toLowerCase().includes(qUpgrade)
+                );
+              });
+              const qSub = subscriberSearch.trim().toLowerCase();
+              const filteredPaid = paidAccounts.filter((a) => {
+                if (!qSub) return true;
+                return (
+                  a.username.toLowerCase().includes(qSub) ||
+                  a.fullName.toLowerCase().includes(qSub) ||
+                  a.safeNumber.includes(qSub.replace(/\D/g, ''))
+                );
+              });
+
+              return (
+                <div className="space-y-5">
+                  {/* Live KPI Summary Strip */}
+                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    <div className="rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                      <p className="text-[11px] font-medium text-[#65676B] dark:text-[#A0A6AE]">Approved revenue</p>
+                      <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#16A34A]">
+                        ${approvedRevenue.toLocaleString()}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                        {approvedReqs.length} approved order{approvedReqs.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <div
+                      className={`rounded-xl border p-4 ${
+                        pendingReqs.length > 0
+                          ? 'border-[#D97706]/40 bg-[#FEF3C7]/35 dark:bg-[#3A280C]/25'
+                          : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]'
                       }`}
                     >
-                      <div>
-                        <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">{item.title}</p>
-                        <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">{item.desc}</p>
-                      </div>
-                      <span
-                        className={`shrink-0 text-xs font-semibold ${
-                          item.value ? 'text-[#0084FF]' : 'text-[#65676B]'
-                        }`}
-                      >
-                        {item.value ? 'On' : 'Off'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      <p className="text-[11px] font-medium text-[#65676B] dark:text-[#A0A6AE]">Pending queue</p>
+                      <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#D97706]">
+                        {pendingReqs.length}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                        ${pendingRevenue.toLocaleString()} awaiting review
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                      <p className="text-[11px] font-medium text-[#65676B] dark:text-[#A0A6AE]">Paid subscribers</p>
+                      <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#0084FF]">
+                        {paidAccounts.length}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                        of {snapshot.accounts.length} total accounts
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                      <p className="text-[11px] font-medium text-[#65676B] dark:text-[#A0A6AE]">Payment methods</p>
+                      <p className="mt-1 font-display text-xl font-bold tabular-nums text-[#1C1E21] dark:text-white">
+                        {enabledMethods.length}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                        active of {(methodsDraft ?? []).length} configured
+                      </p>
+                    </div>
+                  </div>
 
-              {/* Pending Upgrade Requests Queue */}
-              <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-5 py-3.5 dark:border-[#2A2E35]">
-                  <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
-                    Payment &amp; upgrade requests ({snapshot.upgradeRequests.length})
-                  </h2>
-                  {snapshot.upgradeRequests.some((r) => r.status !== 'pending') && (
-                    <button
-                      type="button"
-                      onClick={clearResolvedUpgrades}
-                      className="text-xs font-semibold text-[#65676B] hover:text-[#DC2626]"
-                    >
-                      Clear resolved
-                    </button>
+                  {/* Smart Payment Health Alert */}
+                  {(enabledMethods.length === 0 || cryptoMissingAddress.length > 0) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D97706]/40 bg-[#FEF3C7]/60 px-4 py-2.5 text-xs text-[#92400E] dark:border-[#D97706]/40 dark:bg-[#3A280C]/40 dark:text-[#FCD34D]">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        <span className="font-medium">
+                          {enabledMethods.length === 0
+                            ? 'No payment methods are enabled right now, so users cannot check out.'
+                            : `${cryptoMissingAddress.length} enabled crypto method${cryptoMissingAddress.length === 1 ? ' is' : 's are'} missing a wallet address.`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSubSection('methods')}
+                        className="font-semibold underline hover:opacity-80"
+                      >
+                        Fix in Methods
+                      </button>
+                    </div>
                   )}
-                </div>
-                {snapshot.upgradeRequests.length === 0 ? (
-                  <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                    No payment requests yet. Card, gift card, crypto, and transfer submissions appear here privately for verification.
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-[#E4E6EB] text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
-                        <tr>
-                          <th className="px-4 py-2.5 font-medium">User</th>
-                          <th className="px-4 py-2.5 font-medium">Conversation</th>
-                          <th className="px-4 py-2.5 font-medium">Plan</th>
-                          <th className="px-4 py-2.5 font-medium">Method</th>
-                          <th className="px-4 py-2.5 font-medium">Proof / Scans</th>
-                          <th className="px-4 py-2.5 font-medium">Status</th>
-                          <th className="px-4 py-2.5 text-right font-medium">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
-                        {snapshot.upgradeRequests.map((req) => (
-                          <tr key={req.id}>
-                            <td className="px-4 py-3 font-semibold text-[#1C1E21] dark:text-white">{req.userName}</td>
-                            <td className="px-4 py-3 font-mono text-[#65676B] dark:text-[#A0A6AE]">{req.roomId || 'None'}</td>
-                            <td className="px-4 py-3 font-medium text-[#0084FF]">
-                              {req.requestedPlan === 'business' ? 'PLUS' : req.requestedPlan === 'pro' ? 'STANDARD' : 'FREE'}
-                              {req.durationMonths ? ` · ${req.durationMonths} mo` : ''}
-                              {req.quotedTotalUsd ? ` · $${req.quotedTotalUsd}` : ''}
-                            </td>
-                            <td className="px-4 py-3 text-[#1C1E21] dark:text-[#E5E7EB]">
-                              <div className="space-y-0.5">
-                                <p>{req.paymentMethodLabel || 'Manual'}</p>
-                                {req.giftCardBrand && (
-                                  <p className="text-[11px] font-semibold text-[#0084FF]">
-                                    {req.giftCardBrand === 'razer_gold'
-                                      ? 'Razer Gold'
-                                      : req.giftCardBrand === 'apple'
-                                      ? 'Apple Gift Card'
-                                      : 'Steam Gift Card'}
-                                  </p>
-                                )}
-                                {req.giftCardPolicyAccepted && (
-                                  <p className="inline-flex items-center gap-1 text-[10px] font-medium text-[#16A34A]">
-                                    <ShieldCheck className="h-3 w-3" /> New &amp; ≤12h confirmed
-                                  </p>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3">
-                              {req.cardFrontImage || req.cardBackImage || req.receiptImage ? (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {(
-                                    [
-                                      { label: 'Front', src: req.cardFrontImage },
-                                      { label: 'Back', src: req.cardBackImage },
-                                      { label: 'Receipt', src: req.receiptImage },
-                                    ] as const
-                                  )
-                                    .filter(
-                                      (item): item is { label: 'Front' | 'Back' | 'Receipt'; src: string } =>
-                                        typeof item.src === 'string' &&
-                                        /^data:image\/(jpeg|png|webp);base64,/i.test(item.src)
-                                    )
-                                    .map((item) => (
-                                      <button
-                                        key={item.label}
-                                        type="button"
-                                        onClick={() =>
-                                          setProofPreview({
-                                            src: item.src,
-                                            label: `${req.userName} · ${item.label}${
-                                              req.giftCardBrand ? ` (${req.giftCardBrand.replace('_', ' ')})` : ''
-                                            }`,
-                                          })
-                                        }
-                                        className="group overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F8FAFC] text-center transition-colors hover:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#0B0E14]"
-                                        title={`Inspect ${item.label}`}
-                                      >
-                                        <img
-                                          src={item.src}
-                                          alt={`${req.userName} ${item.label}`}
-                                          className="h-10 w-14 object-cover"
-                                        />
-                                        <span className="block px-1 py-0.5 text-[9px] font-semibold text-[#65676B] group-hover:text-[#0084FF] dark:text-[#A0A6AE]">
-                                          {item.label}
-                                        </span>
-                                      </button>
-                                    ))}
-                                </div>
-                              ) : req.proofCode ? (
-                                <div className="flex items-center gap-1.5">
-                                  <span className="max-w-[180px] truncate font-mono text-[11px] text-[#1C1E21] dark:text-white" title={req.proofCode}>
-                                    {req.proofCode}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => copyProofCode(req.proofCode)}
-                                    className="rounded p-1 text-[#65676B] hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
-                                    title="Copy code"
-                                    aria-label="Copy payment code"
-                                  >
-                                    <Copy className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-[#65676B]">None</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={`font-semibold ${
-                                  req.status === 'approved'
-                                    ? 'text-[#16A34A]'
-                                    : req.status === 'declined'
-                                    ? 'text-[#DC2626]'
-                                    : 'text-[#D97706]'
+
+                  {/* Clean Sub-Navigation */}
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#E4E6EB] bg-white p-1.5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                    {([
+                      { id: 'requests' as const, label: 'Requests & Subscribers', badge: pendingReqs.length },
+                      { id: 'methods' as const, label: 'Payment Methods', badge: 0 },
+                      { id: 'plans' as const, label: 'Plans & Rules', badge: 0 },
+                    ]).map((item) => {
+                      const active = subSection === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSubSection(item.id)}
+                          className={`inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'bg-[#0084FF] text-white shadow-xs'
+                              : 'text-[#65676B] hover:bg-[#F5F6F8] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26] dark:hover:text-white'
+                          }`}
+                        >
+                          <span>{item.label}</span>
+                          {item.badge > 0 && (
+                            <span
+                              className={`inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 text-[10px] font-bold ${
+                                active ? 'bg-white text-[#0084FF]' : 'bg-[#D97706] text-white'
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* SUB-TAB 1: REQUESTS & ACTIVE PAID SUBSCRIBERS */}
+                  {subSection === 'requests' && (
+                    <div className="space-y-5">
+                      <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-4 py-3.5 dark:border-[#2A2E35]">
+                          <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                            Payment &amp; upgrade requests ({filteredRequests.length})
+                          </h2>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={exportUpgradesCsv}
+                              disabled={allRequests.length === 0}
+                              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs font-semibold text-[#1C1E21] hover:bg-[#E8EAEE] disabled:opacity-40 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              Export CSV
+                            </button>
+                            {allRequests.some((r) => r.status !== 'pending') && (
+                              <button
+                                type="button"
+                                onClick={clearResolvedUpgrades}
+                                className="text-xs font-semibold text-[#65676B] hover:text-[#DC2626]"
+                              >
+                                Clear resolved
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Search & Filter Row */}
+                        <div className="flex flex-wrap items-center gap-2 border-b border-[#E4E6EB] bg-[#F8F9FB] px-4 py-2.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                          <div className="relative min-w-[180px] flex-1">
+                            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#65676B]" />
+                            <input
+                              type="text"
+                              value={upgradeSearch}
+                              onChange={(e) => setUpgradeSearch(e.target.value)}
+                              placeholder="Search user, proof code, method..."
+                              className="min-h-[34px] w-full rounded-lg border border-[#E4E6EB] bg-white pl-8 pr-3 text-xs outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {(['all', 'pending', 'approved', 'declined'] as const).map((st) => (
+                              <button
+                                key={st}
+                                type="button"
+                                onClick={() => setUpgradeStatusFilter(st)}
+                                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold capitalize transition-colors ${
+                                  upgradeStatusFilter === st
+                                    ? 'bg-[#0084FF] text-white'
+                                    : 'bg-white text-[#65676B] ring-1 ring-[#E4E6EB] hover:text-[#1C1E21] dark:bg-[#14171D] dark:text-[#A0A6AE] dark:ring-[#2A2E35]'
                                 }`}
                               >
-                                {req.status}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {req.status === 'pending' ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => resolveUpgrade(req.id, 'approve')}
-                                      className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 py-1.5 font-semibold text-white hover:bg-[#15803D]"
-                                    >
-                                      <Check className="h-3.5 w-3.5" /> Approve
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => resolveUpgrade(req.id, 'decline')}
-                                      className="inline-flex items-center gap-1 rounded-lg border border-[#E4E6EB] px-2.5 py-1.5 font-medium text-[#DC2626] hover:bg-[#DC2626]/10 dark:border-[#2A2E35]"
-                                    >
-                                      <X className="h-3.5 w-3.5" /> Decline
-                                    </button>
-                                  </>
-                                ) : (
-                                  <span className="text-[#65676B] dark:text-[#8E95A0]">Done</span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => deleteUpgrade(req.id)}
-                                  className="rounded p-1.5 text-[#65676B] hover:bg-[#DC2626]/10 hover:text-[#DC2626]"
-                                  title="Delete request"
+                                {st}
+                              </button>
+                            ))}
+                          </div>
+                          <select
+                            value={upgradeTypeFilter}
+                            onChange={(e) => setUpgradeTypeFilter(e.target.value as 'all' | PaymentMethodType)}
+                            className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-[11px] font-semibold text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
+                            aria-label="Filter by payment type"
+                          >
+                            <option value="all">All types</option>
+                            <option value="crypto">Crypto</option>
+                            <option value="gift_card">Gift card</option>
+                            <option value="bank_transfer">Bank transfer</option>
+                            <option value="mobile_money">Mobile money</option>
+                            <option value="custom">Custom</option>
+                          </select>
+                        </div>
+
+                        {/* Optional Review Note Composer */}
+                        {reviewTarget && (
+                          <div className="flex flex-wrap items-center gap-2 border-b border-[#0084FF]/25 bg-[#EFF6FF] px-4 py-2.5 dark:bg-[#0D2540]/40">
+                            <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                              {reviewTarget.decision === 'approve' ? 'Approve' : 'Decline'} {reviewTarget.userName}:
+                            </span>
+                            <input
+                              type="text"
+                              value={reviewNoteDraft}
+                              onChange={(e) => setReviewNoteDraft(e.target.value)}
+                              maxLength={240}
+                              placeholder={
+                                reviewTarget.decision === 'decline'
+                                  ? 'Optional reason sent to user (e.g. amount short, blurry receipt)'
+                                  : 'Optional confirmation note for user'
+                              }
+                              className="min-h-[34px] min-w-[200px] flex-1 rounded-lg border border-[#0084FF]/30 bg-white px-3 text-xs outline-none focus:border-[#0084FF] dark:bg-[#111318] dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void resolveUpgrade(reviewTarget.id, reviewTarget.decision, reviewNoteDraft)}
+                              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold text-white ${
+                                reviewTarget.decision === 'approve'
+                                  ? 'bg-[#16A34A] hover:bg-[#15803D]'
+                                  : 'bg-[#DC2626] hover:bg-[#B91C1C]'
+                              }`}
+                            >
+                              Confirm {reviewTarget.decision}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReviewTarget(null);
+                                setReviewNoteDraft('');
+                              }}
+                              className="min-h-[34px] rounded-lg px-2.5 text-xs font-semibold text-[#65676B] hover:bg-white/60 dark:text-[#A0A6AE]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+
+                        {filteredRequests.length === 0 ? (
+                          <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                            {allRequests.length === 0
+                              ? 'No payment requests yet. Crypto, gift card, and transfer submissions appear here for verification.'
+                              : 'No requests match your current filters.'}
+                          </p>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs">
+                              <thead className="border-b border-[#E4E6EB] text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
+                                <tr>
+                                  <th className="px-4 py-2.5 font-medium">User</th>
+                                  <th className="px-4 py-2.5 font-medium">Plan</th>
+                                  <th className="px-4 py-2.5 font-medium">Method</th>
+                                  <th className="px-4 py-2.5 font-medium">Proof / Scans</th>
+                                  <th className="px-4 py-2.5 font-medium">Status</th>
+                                  <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                                {filteredRequests.map((req) => (
+                                  <tr key={req.id}>
+                                    <td className="px-4 py-3">
+                                      <p className="font-semibold text-[#1C1E21] dark:text-white">{req.userName}</p>
+                                      <p className="text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                                        {formatTime(req.createdAt)}
+                                        {req.roomId ? ` · ${req.roomId}` : ''}
+                                      </p>
+                                      {req.note && (
+                                        <p className="mt-1 max-w-[200px] truncate rounded bg-[#F5F6F8] px-1.5 py-0.5 text-[10.5px] italic text-[#475569] dark:bg-[#1C1F26] dark:text-[#CBD5E1]" title={req.note}>
+                                          “{req.note}”
+                                        </p>
+                                      )}
+                                    </td>
+                                    <td className="px-4 py-3 font-medium text-[#0084FF]">
+                                      <p>{req.requestedPlan === 'business' ? 'PLUS' : req.requestedPlan === 'pro' ? 'STANDARD' : 'FREE'}</p>
+                                      <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                                        {req.durationMonths} mo · ${req.quotedTotalUsd}
+                                      </p>
+                                    </td>
+                                    <td className="px-4 py-3 text-[#1C1E21] dark:text-[#E5E7EB]">
+                                      <div className="space-y-0.5">
+                                        <p className="font-medium">{req.paymentMethodLabel || 'Manual'}</p>
+                                        {req.giftCardBrand && (
+                                          <p className="text-[11px] font-semibold text-[#0084FF]">
+                                            {req.giftCardBrand === 'razer_gold'
+                                              ? 'Razer Gold'
+                                              : req.giftCardBrand === 'apple'
+                                              ? 'Apple Gift Card'
+                                              : 'Steam Gift Card'}
+                                          </p>
+                                        )}
+                                        {req.giftCardPolicyAccepted && (
+                                          <p className="inline-flex items-center gap-1 text-[10px] font-medium text-[#16A34A]">
+                                            <ShieldCheck className="h-3 w-3" /> New &amp; ≤12h confirmed
+                                          </p>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="px-4 py-3">
+                                      {req.cardFrontImage || req.cardBackImage || req.receiptImage ? (
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {(
+                                            [
+                                              { label: 'Front', src: req.cardFrontImage },
+                                              { label: 'Back', src: req.cardBackImage },
+                                              { label: 'Receipt', src: req.receiptImage },
+                                            ] as const
+                                          )
+                                            .filter(
+                                              (item): item is { label: 'Front' | 'Back' | 'Receipt'; src: string } =>
+                                                typeof item.src === 'string' &&
+                                                /^data:image\/(jpeg|png|webp);base64,/i.test(item.src)
+                                            )
+                                            .map((item) => (
+                                              <button
+                                                key={item.label}
+                                                type="button"
+                                                onClick={() =>
+                                                  setProofPreview({
+                                                    src: item.src,
+                                                    label: `${req.userName} · ${item.label}${
+                                                      req.giftCardBrand ? ` (${req.giftCardBrand.replace('_', ' ')})` : ''
+                                                    }`,
+                                                  })
+                                                }
+                                                className="group overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F8FAFC] text-center transition-colors hover:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#0B0E14]"
+                                                title={`Inspect ${item.label}`}
+                                              >
+                                                <img
+                                                  src={item.src}
+                                                  alt={`${req.userName} ${item.label}`}
+                                                  className="h-10 w-14 object-cover"
+                                                />
+                                                <span className="block px-1 py-0.5 text-[9px] font-semibold text-[#65676B] group-hover:text-[#0084FF] dark:text-[#A0A6AE]">
+                                                  {item.label}
+                                                </span>
+                                              </button>
+                                            ))}
+                                        </div>
+                                      ) : req.proofCode ? (
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="max-w-[180px] truncate font-mono text-[11px] text-[#1C1E21] dark:text-white" title={req.proofCode}>
+                                            {req.proofCode}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => copyProofCode(req.proofCode)}
+                                            className="rounded p-1 text-[#65676B] hover:bg-[#F0F2F5] dark:hover:bg-[#23272F]"
+                                            title="Copy code"
+                                            aria-label="Copy payment code"
+                                          >
+                                            <Copy className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <span className="text-[#65676B]">None</span>
+                                      )}
+                                    </td>
+                                    <td className="px-4 py-3">
+                                      <span
+                                        className={`font-semibold capitalize ${
+                                          req.status === 'approved'
+                                            ? 'text-[#16A34A]'
+                                            : req.status === 'declined'
+                                            ? 'text-[#DC2626]'
+                                            : 'text-[#D97706]'
+                                        }`}
+                                      >
+                                        {req.status}
+                                      </span>
+                                    </td>
+                                    <td className="px-4 py-3 text-right">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        {req.status === 'pending' ? (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() => void resolveUpgrade(req.id, 'approve')}
+                                              className="inline-flex items-center gap-1 rounded-lg bg-[#16A34A] px-2.5 py-1.5 font-semibold text-white hover:bg-[#15803D]"
+                                            >
+                                              <Check className="h-3.5 w-3.5" /> Approve
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setReviewTarget({ id: req.id, decision: 'decline', userName: req.userName });
+                                                setReviewNoteDraft('');
+                                              }}
+                                              className="inline-flex items-center gap-1 rounded-lg border border-[#E4E6EB] px-2.5 py-1.5 font-medium text-[#DC2626] hover:bg-[#DC2626]/10 dark:border-[#2A2E35]"
+                                            >
+                                              <X className="h-3.5 w-3.5" /> Decline
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <span className="text-[#65676B] dark:text-[#8E95A0]">Done</span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => deleteUpgrade(req.id)}
+                                          className="rounded p-1.5 text-[#65676B] hover:bg-[#DC2626]/10 hover:text-[#DC2626]"
+                                          title="Delete request"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Active Paid Subscribers Quick Manager */}
+                      <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-4 py-3 dark:border-[#2A2E35]">
+                          <div>
+                            <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                              Active paid subscribers ({paidAccounts.length})
+                            </h3>
+                            <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                              Change any user’s tier instantly.
+                            </p>
+                          </div>
+                          <div className="relative w-full max-w-[220px]">
+                            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#65676B]" />
+                            <input
+                              type="text"
+                              value={subscriberSearch}
+                              onChange={(e) => setSubscriberSearch(e.target.value)}
+                              placeholder="Filter subscribers..."
+                              className="min-h-[32px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] pl-8 pr-3 text-xs outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        {filteredPaid.length === 0 ? (
+                          <p className="px-4 py-6 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                            {paidAccounts.length === 0
+                              ? 'No paid subscribers yet. Approve a payment request above or upgrade a user in Accounts.'
+                              : 'No matching paid subscribers.'}
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                            {filteredPaid.map((acc) => (
+                              <div key={acc.userId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <Avatar name={acc.username || acc.fullName} color={acc.avatarColor} imageUrl={acc.avatarUrl} size="sm" />
+                                  <div className="min-w-0">
+                                    <p className="truncate font-semibold text-[#1C1E21] dark:text-white">{acc.username || acc.fullName}</p>
+                                    <p className="font-mono text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                                      {formatSafeNumber(acc.safeNumber)} · {acc.online ? 'Online' : 'Offline'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <select
+                                  value={acc.planId}
+                                  disabled={planBusyUserId === acc.userId}
+                                  onChange={(e) => void quickChangeUserPlan(acc.userId, e.target.value as PlanId, acc.username || acc.fullName)}
+                                  className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs font-semibold text-[#0084FF] disabled:opacity-50 dark:border-[#2A2E35] dark:bg-[#1C1F26]"
+                                  aria-label={`Change plan for ${acc.username}`}
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                  <option value="free">Free</option>
+                                  <option value="pro">Standard</option>
+                                  <option value="business">Plus</option>
+                                </select>
                               </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SUB-TAB 2: PAYMENT METHODS & CRYPTO EXCHANGES */}
+                  {subSection === 'methods' && (
+                    <div className="space-y-5">
 
               {/* Payment Methods Manager (Crypto, Gift Cards, Bank Transfer, Mobile Money, Custom) */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
@@ -3205,6 +3521,70 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               </div>
 
               {/* Editable Plan Tier Cards */}
+              </div>
+                  )}
+
+                  {/* SUB-TAB 3: PLANS, PRICING & CONVERSATION RULES */}
+                  {subSection === 'plans' && (
+                    <div className="space-y-5">
+                      <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                        <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                          Paid conversation reply access
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                          Control how a conversation behaves when 1 user pays and texts a free user.
+                        </p>
+                        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+                          {[
+                            {
+                              key: 'allowFreeReplyToPaid' as const,
+                              title: 'Allow free user to reply to paid user',
+                              desc: 'Once a paid member sends a message, the other user can reply and answer calls freely.',
+                              value: snapshot.settings.allowFreeReplyToPaid,
+                            },
+                            {
+                              key: 'sponsorSharesFeatures' as const,
+                              title: 'Share paid conversation features',
+                              desc: 'Both people share higher rate limits, photos, custom themes, and call access.',
+                              value: snapshot.settings.sponsorSharesFeatures,
+                            },
+                            {
+                              key: 'blurUnpaidContent' as const,
+                              title: 'Blur photos for unpaid users',
+                              desc: 'Text and likes stay clear; photos blur until someone subscribes.',
+                              value: snapshot.settings.blurUnpaidContent,
+                            },
+                          ].map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() =>
+                                updateSettingsPatch(
+                                  { [item.key]: !item.value },
+                                  `${item.title} ${!item.value ? 'enabled' : 'disabled'}.`
+                                )
+                              }
+                              className={`flex items-center justify-between gap-3 rounded-xl border p-4 text-left transition-colors ${
+                                item.value
+                                  ? 'border-[#0084FF]/40 bg-[#0084FF]/5 dark:bg-[#0084FF]/10'
+                                  : 'border-[#E4E6EB] bg-white hover:bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23]'
+                              }`}
+                            >
+                              <div>
+                                <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">{item.title}</p>
+                                <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">{item.desc}</p>
+                              </div>
+                              <span
+                                className={`shrink-0 text-xs font-semibold ${
+                                  item.value ? 'text-[#0084FF]' : 'text-[#65676B]'
+                                }`}
+                              >
+                                {item.value ? 'On' : 'Off'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
                 {(['free', 'pro', 'business'] as PlanId[]).map((planId) => {
                   const p = plansDraft[planId];
@@ -3397,7 +3777,11 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                   </button>
                 </div>
               </div>
-            </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()
           ) : tab === 'users' ? (
             <div className="space-y-6">
               <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">

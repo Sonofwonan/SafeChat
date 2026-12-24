@@ -2785,6 +2785,10 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
     res.status(400).json({ error: 'Decision must be approve or decline.' });
     return;
   }
+  const adminNote =
+    typeof req.body?.adminNote === 'string'
+      ? req.body.adminNote.trim().slice(0, 240)
+      : '';
   target.status = decision === 'approve' ? 'approved' : 'declined';
   target.resolvedAt = Date.now();
 
@@ -2808,7 +2812,9 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
         safeSend(s.ws, {
           type: 'plan:updated',
           planId: target.requestedPlan,
-          message: `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}.`,
+          message: adminNote
+            ? `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}. Note: ${adminNote}`
+            : `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}.`,
         });
       }
     }
@@ -2816,7 +2822,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
       'subscription',
       'info',
       'Admin',
-      `Approved ${target.userName}'s upgrade to ${store.plans[target.requestedPlan].name}.`,
+      `Approved ${target.userName}'s upgrade to ${store.plans[target.requestedPlan].name}.${adminNote ? ` Note: ${adminNote}` : ''}`,
       target.roomId || undefined
     );
   } else {
@@ -2826,7 +2832,9 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
         safeSend(s.ws, {
           type: 'plan:updated',
           planId: store.getUserPlanId(target.userId),
-          message: `Your upgrade request for ${store.plans[target.requestedPlan].name} was declined by the admin.`,
+          message: adminNote
+            ? `Your upgrade request for ${store.plans[target.requestedPlan].name} was declined: ${adminNote}`
+            : `Your upgrade request for ${store.plans[target.requestedPlan].name} was declined by the admin.`,
         });
       }
     }
@@ -2834,7 +2842,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
       'subscription',
       'warning',
       'Admin',
-      `Declined ${target.userName}'s upgrade request for ${store.plans[target.requestedPlan].name}.`,
+      `Declined ${target.userName}'s upgrade request for ${store.plans[target.requestedPlan].name}.${adminNote ? ` Reason: ${adminNote}` : ''}`,
       target.roomId || undefined
     );
   }
@@ -4585,6 +4593,29 @@ adminWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
   });
 });
 
+app.get('/api/public/inviter/:safeNumber', (req: Request, res: Response) => {
+  const num = normalizeSafeNumber(String(req.params.safeNumber ?? ''));
+  if (num.length !== 9) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  const uid = store.userIdBySafeNumber.get(num);
+  const acc = uid ? store.accountsByUserId.get(uid) : undefined;
+  if (!acc) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  const privacy = store.getUserPrivacySettings(acc.userId);
+  if (privacy.allowNumberDiscovery === false) {
+    res.json({ safeNumber: num, displayName: 'a friend' });
+    return;
+  }
+  res.json({
+    safeNumber: num,
+    displayName: (acc.username || 'SafeChat user').slice(0, 32),
+  });
+});
+
 // --- Frontend Serving (Vite Dev Middleware or Static Production dist/) ---
 async function start() {
   await store.hydrateFromPersistence();
@@ -4607,6 +4638,15 @@ async function start() {
       const indexPath = path.join(distDir, 'index.html');
       const cachedHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf-8') : '';
       app.use(express.static(distDir, { index: false }));
+
+      const escapeHtmlAttr = (val: string) =>
+        val
+          .replaceAll('&', '&amp;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+
       app.get('*', (req: Request, res: Response) => {
         if (req.path.startsWith('/api/')) {
           res.status(404).json({ error: 'Not found' });
@@ -4640,14 +4680,83 @@ async function start() {
           res.type('html').send(cachedHtml);
           return;
         }
+
+        const ogImageUrl = `${origin}/og-image.jpg`;
         const logoUrl = `${origin}/safechat-logo.jpg`;
-        const pageUrl = `${origin}/`;
+
+        let pageTitle = 'SafeChat – Private Messaging with Your Own Number';
+        let pageDescription =
+          "Hey! I'm using SafeChat for private texting and calls. Grab your free 9-digit SafeChat number and chat with me.";
+        let pageUrl = `${origin}/`;
+
+        const refParam = normalizeSafeNumber(String(req.query.ref ?? req.query.number ?? ''));
+        const inviteParam = String(req.query.invite ?? '').trim().slice(0, 64);
+
+        if (refParam.length === 9) {
+          const refUid = store.userIdBySafeNumber.get(refParam);
+          const acc = refUid ? store.accountsByUserId.get(refUid) : undefined;
+          const privacy = acc ? store.getUserPrivacySettings(acc.userId) : null;
+          const inviterName =
+            acc && privacy?.allowNumberDiscovery !== false
+              ? (acc.username || 'a friend').slice(0, 32)
+              : '';
+          if (inviterName) {
+            pageTitle = `Join ${inviterName} on SafeChat`;
+            pageDescription = `Hey! I'm using SafeChat for private texting and calls. Get your free 9-digit SafeChat number and chat with ${inviterName}.`;
+          } else {
+            pageTitle = 'You are invited to SafeChat';
+            pageDescription =
+              "Hey! I'm using SafeChat for private texting and calls. Claim your free 9-digit SafeChat number in seconds.";
+          }
+          pageUrl = `${origin}/?ref=${encodeURIComponent(refParam)}`;
+        } else if (inviteParam) {
+          const group = Array.from(store.rooms.values()).find(
+            (r) => r.kind === 'group' && r.inviteEnabled !== false && r.inviteToken === inviteParam
+          );
+          if (group?.title) {
+            pageTitle = `Join "${group.title.slice(0, 40)}" on SafeChat`;
+            pageDescription =
+              'You are invited to a private SafeChat group conversation. Tap to claim your free 9-digit number and join.';
+          } else {
+            pageTitle = 'Group Invite – SafeChat';
+            pageDescription =
+              'You are invited to a private SafeChat group conversation. Tap to join in seconds.';
+          }
+          pageUrl = `${origin}/?invite=${encodeURIComponent(inviteParam)}`;
+        }
+
+        const safeTitle = escapeHtmlAttr(pageTitle);
+        const safeDesc = escapeHtmlAttr(pageDescription);
+        const safeUrl = escapeHtmlAttr(pageUrl);
+
         const enriched = cachedHtml
+          .replace(/<title>[^<]*<\/title>/, `<title>${safeTitle}</title>`)
+          .replace(
+            /(<meta\s+name="description"\s+content=")[^"]*(")/,
+            `$1${safeDesc}$2`
+          )
+          .replace(
+            /(<meta\s+property="og:title"\s+content=")[^"]*(")/,
+            `$1${safeTitle}$2`
+          )
+          .replace(
+            /(<meta\s+property="og:description"\s+content=")[^"]*(")/,
+            `$1${safeDesc}$2`
+          )
+          .replace(
+            /(<meta\s+name="twitter:title"\s+content=")[^"]*(")/,
+            `$1${safeTitle}$2`
+          )
+          .replace(
+            /(<meta\s+name="twitter:description"\s+content=")[^"]*(")/,
+            `$1${safeDesc}$2`
+          )
+          .replaceAll('content="/og-image.jpg"', `content="${ogImageUrl}"`)
           .replaceAll('content="/safechat-logo.jpg"', `content="${logoUrl}"`)
-          .replaceAll('"image": "/safechat-logo.jpg"', `"image": "${logoUrl}"`)
+          .replaceAll('"image": "/og-image.jpg"', `"image": "${ogImageUrl}"`)
           .replace(
             '</head>',
-            `    <meta property="og:url" content="${pageUrl}" />\n    <link rel="canonical" href="${pageUrl}" />\n  </head>`
+            `    <meta property="og:url" content="${safeUrl}" />\n    <link rel="canonical" href="${safeUrl}" />\n  </head>`
           );
         res.type('html').send(enriched);
       });
