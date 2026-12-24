@@ -130,12 +130,14 @@
 .sc-user-root[data-sc-text="compact"] .text-sm   { font-size: calc(0.875rem * 0.9); }
 .sc-user-root[data-sc-text="compact"] .text-base { font-size: calc(1rem * 0.9); }
 .sc-user-root[data-sc-text="compact"] .text-lg   { font-size: calc(1.125rem * 0.9); }
+.sc-user-root[data-sc-text="compact"] .text-\[14\.5px\] { font-size: 13px; }
 
 .sc-user-root[data-sc-text="large"] .text-xs   { font-size: calc(0.75rem * 1.12); }
 .sc-user-root[data-sc-text="large"] .text-sm   { font-size: calc(0.875rem * 1.12); }
 .sc-user-root[data-sc-text="large"] .text-base { font-size: calc(1rem * 1.12); }
 .sc-user-root[data-sc-text="large"] .text-lg   { font-size: calc(1.125rem * 1.1); }
 .sc-user-root[data-sc-text="large"] .text-\[13\.5px\],
+.sc-user-root[data-sc-text="large"] .text-\[14\.5px\],
 .sc-user-root[data-sc-text="large"] .text-\[15px\] { font-size: 16.5px; }
 
 .sc-user-root[data-sc-text="xlarge"] .text-xs   { font-size: calc(0.75rem * 1.24); }
@@ -143,15 +145,16 @@
 .sc-user-root[data-sc-text="xlarge"] .text-base { font-size: calc(1rem * 1.2); }
 .sc-user-root[data-sc-text="xlarge"] .text-lg   { font-size: calc(1.125rem * 1.16); }
 .sc-user-root[data-sc-text="xlarge"] .text-\[13\.5px\],
+.sc-user-root[data-sc-text="xlarge"] .text-\[14\.5px\],
 .sc-user-root[data-sc-text="xlarge"] .text-\[15px\] { font-size: 18px; }
 
-/* Icon sizing */
-.sc-user-root[data-sc-icons="small"] svg.lucide { transform: scale(0.82); transform-origin: center; }
-.sc-user-root[data-sc-icons="large"] svg.lucide { transform: scale(1.24); transform-origin: center; }
+/* Icon sizing (mobile-safe bounds to avoid cramping at 320px) */
+.sc-user-root[data-sc-icons="small"] svg.lucide { transform: scale(0.85); transform-origin: center; }
+.sc-user-root[data-sc-icons="large"] svg.lucide { transform: scale(1.15); transform-origin: center; }
 
 /* Avatar sizing & visibility */
-.sc-user-root[data-sc-avatars="small"] .sc-avatar { transform: scale(0.84); transform-origin: center; }
-.sc-user-root[data-sc-avatars="large"] .sc-avatar { transform: scale(1.18); transform-origin: center; }
+.sc-user-root[data-sc-avatars="small"] .sc-avatar { transform: scale(0.86); transform-origin: center; }
+.sc-user-root[data-sc-avatars="large"] .sc-avatar { transform: scale(1.12); transform-origin: center; }
 .sc-user-root[data-sc-show-avatars="false"] .sc-avatar { display: none !important; }
 
 /* Timestamps visibility */

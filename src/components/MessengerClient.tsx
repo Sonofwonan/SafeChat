@@ -3266,7 +3266,7 @@ export function MessengerClient({
                         <span className={`font-medium ${isMissed ? 'text-[#DC2626] dark:text-[#F87171]' : ''}`}>
                           {label}
                         </span>
-                        <span className="text-[10.5px] tabular-nums text-[#65676B] dark:text-[#8E95A0]">
+                        <span className="sc-timestamp text-[10.5px] tabular-nums text-[#65676B] dark:text-[#8E95A0]">
                           {formatTime(msg.createdAt)}
                         </span>
                       </div>
@@ -3468,7 +3468,7 @@ export function MessengerClient({
                           >
                             <Ban className="h-3.5 w-3.5 shrink-0 opacity-70" />
                             <span>This message was deleted</span>
-                            <span className="ml-1 text-[10px] not-italic tabular-nums opacity-75">
+                            <span className="sc-timestamp ml-1 text-[10px] not-italic tabular-nums opacity-75">
                               {formattedMsgTime}
                             </span>
                           </div>
@@ -3490,7 +3490,7 @@ export function MessengerClient({
                           >
                             <VoiceNotePlayer src={msg.audioData} durationSec={msg.audioDuration} isOwn={isOwn} />
                             <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#8E95A0]'}`}>
-                              <span>{formattedMsgTime}</span>
+                              <span className="sc-timestamp">{formattedMsgTime}</span>
                               {renderStatusIcon('onBlue')}
                             </div>
                           </div>
@@ -3503,7 +3503,7 @@ export function MessengerClient({
                               className="max-h-60 w-full max-w-[260px] bg-black object-contain"
                             />
                             <div className="flex items-center justify-end gap-1 bg-black/70 px-2 py-1 text-[10px] text-white/90 tabular-nums">
-                              <span>{formattedMsgTime}</span>
+                              <span className="sc-timestamp">{formattedMsgTime}</span>
                               {renderStatusIcon('onMedia')}
                             </div>
                           </div>
@@ -3528,7 +3528,8 @@ export function MessengerClient({
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-xs font-semibold">{msg.fileName || 'Document'}</p>
                               <p className={`text-[10px] tabular-nums ${isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#A0A6AE]'}`}>
-                                {msg.fileSize ? `${Math.max(1, Math.round(msg.fileSize / 1024))} KB` : 'File'} · {formattedMsgTime}
+                                {msg.fileSize ? `${Math.max(1, Math.round(msg.fileSize / 1024))} KB` : 'File'}
+                                <span className="sc-timestamp"> · {formattedMsgTime}</span>
                               </p>
                             </div>
                             <a
@@ -3552,7 +3553,7 @@ export function MessengerClient({
                               👍
                             </button>
                             <span className="mt-0.5 inline-flex items-center gap-1 px-1 text-[10.5px] leading-none tabular-nums text-[#65676B] dark:text-[#8E95A0]">
-                              <span>{formattedMsgTime}</span>
+                              <span className="sc-timestamp">{formattedMsgTime}</span>
                               {renderStatusIcon('onLight')}
                             </span>
                           </div>
@@ -3593,7 +3594,7 @@ export function MessengerClient({
                                         : 'View once photo'}
                                     </span>
                                   </span>
-                                  <span className="text-[10.5px] opacity-80 tabular-nums">
+                                  <span className="sc-timestamp text-[10.5px] opacity-80 tabular-nums">
                                     {formattedMsgTime}
                                   </span>
                                 </button>
@@ -3660,7 +3661,7 @@ export function MessengerClient({
                                   </span>
                                 )}
                                 <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10.5px] leading-none text-white tabular-nums backdrop-blur-[2px]">
-                                  <span>{formattedMsgTime}</span>
+                                  <span className="sc-timestamp">{formattedMsgTime}</span>
                                   {renderStatusIcon('onMedia')}
                                 </span>
                               </button>
@@ -3745,7 +3746,7 @@ export function MessengerClient({
                                 {msg.poll.options.reduce((s, o) => s + o.votes.length, 0)} vote
                                 {msg.poll.options.reduce((s, o) => s + o.votes.length, 0) === 1 ? '' : 's'}
                               </span>
-                              <span className="tabular-nums">{formattedMsgTime}</span>
+                              <span className="sc-timestamp tabular-nums">{formattedMsgTime}</span>
                             </p>
                           </div>
                         ) : (
@@ -3779,7 +3780,7 @@ export function MessengerClient({
                               }`}
                             >
                               {isStarred && <Star className="h-2.5 w-2.5 fill-current text-[#FBBF24]" />}
-                              <span>{formattedMsgTime}</span>
+                              <span className="sc-timestamp">{formattedMsgTime}</span>
                               {isFailed ? (
                                 <span className="font-semibold text-[#FEE2E2]">Failed</span>
                               ) : (

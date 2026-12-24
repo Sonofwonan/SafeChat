@@ -110,7 +110,7 @@ export function HomePage({
             aria-label="SafeChat home"
           >
             <img
-              src="/src/assets/images/safechat_logo_1797715603791.jpg"
+              src="/safechat-logo.jpg"
               alt="SafeChat logo"
               referrerPolicy="no-referrer"
               className="h-8 w-8 rounded-[9px] object-cover shadow-xs"
@@ -485,7 +485,7 @@ export function HomePage({
         <div className="flex w-full flex-wrap items-center justify-between gap-4 px-5 py-8 text-sm text-[#64748B] sm:px-8 lg:px-12 xl:px-16 dark:text-[#94A3B8]">
           <div className="flex items-center gap-2.5">
             <img
-              src="/src/assets/images/safechat_logo_1797715603791.jpg"
+              src="/safechat-logo.jpg"
               alt="SafeChat logo"
               referrerPolicy="no-referrer"
               className="h-6 w-6 rounded-md object-cover"

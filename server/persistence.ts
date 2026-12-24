@@ -1,4 +1,5 @@
 import type {
+  AuditEntry,
   BanEntry,
   ChatMessage,
   ConversationItem,
@@ -643,6 +644,54 @@ export const persistence = {
     );
   },
 
+  async loadRoomMessagesPage(
+    roomId: string,
+    opts?: { before?: number; limit?: number }
+  ): Promise<{ messages: Array<{ id: string; room_id: string; text: string; created_at: number }>; hasMore: boolean }> {
+    if (!getSupabaseConfig()) return { messages: [], hasMore: false };
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? 50)));
+    const params = new URLSearchParams({
+      select: 'id,room_id,text,created_at',
+      room_id: `eq.${roomId}`,
+      order: 'created_at.desc',
+      limit: String(safeLimit + 1),
+    });
+    if (typeof opts?.before === 'number' && Number.isFinite(opts.before) && opts.before > 0) {
+      params.append('created_at', `lt.${Math.floor(opts.before)}`);
+    }
+    const rows = await sbSelectAll<Record<string, unknown>>('safechat_messages', params.toString());
+    const hasMore = rows.length > safeLimit;
+    const trimmed = rows.slice(0, safeLimit).reverse();
+    return {
+      messages: trimmed
+        .filter((r) => typeof r.id === 'string' && typeof r.room_id === 'string')
+        .map((r) => ({
+          id: String(r.id),
+          room_id: String(r.room_id),
+          text: String(r.text ?? ''),
+          created_at: Number(r.created_at) || 0,
+        })),
+      hasMore,
+    };
+  },
+
+  saveAuditEntry(entry: AuditEntry): void {
+    if (!getSupabaseConfig()) return;
+    void sbUpsert(
+      'safechat_audit_logs',
+      {
+        id: entry.id,
+        timestamp: entry.timestamp,
+        category: entry.category,
+        severity: entry.severity,
+        actor: entry.actor,
+        summary: entry.summary,
+        room_id: entry.roomId ?? null,
+      },
+      'id'
+    );
+  },
+
   saveSetting(
     key:
       | 'settings'
@@ -660,7 +709,8 @@ export const persistence = {
       | 'roomPolicies'
       | 'statusUpdates'
       | 'supportThreads'
-      | 'cryptoExchangeGuides',
+      | 'cryptoExchangeGuides'
+      | 'auditLog',
     value:
       | GlobalSettings
       | RateLimitConfig

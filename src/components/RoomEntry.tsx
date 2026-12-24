@@ -417,7 +417,7 @@ export function RoomEntry({
             className="rounded-2xl transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-4 dark:focus-visible:ring-offset-[#0B0E14]"
           >
             <img
-              src="/src/assets/images/safechat_logo_1797715603791.jpg"
+              src="/safechat-logo.jpg"
               alt="SafeChat logo"
               referrerPolicy="no-referrer"
               className="h-14 w-14 rounded-2xl object-cover shadow-md sm:h-16 sm:w-16"

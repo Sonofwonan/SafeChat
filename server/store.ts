@@ -844,9 +844,27 @@ export class SafeChatStore {
       }
     }
 
+    const rawAudit = data.settingsMap.auditLog;
+    if (Array.isArray(rawAudit)) {
+      this.auditLog = rawAudit
+        .filter((item): item is AuditEntry => {
+          if (!item || typeof item !== 'object') return false;
+          const a = item as Partial<AuditEntry>;
+          return (
+            typeof a.id === 'string' &&
+            typeof a.timestamp === 'number' &&
+            typeof a.category === 'string' &&
+            typeof a.severity === 'string' &&
+            typeof a.actor === 'string' &&
+            typeof a.summary === 'string'
+          );
+        })
+        .slice(0, MAX_AUDIT_ENTRIES);
+    }
+
     this.persistenceReady = true;
     console.log(
-      `[SafeChat] Synced from Supabase: ${this.accountsByUserId.size} accounts, ${this.rooms.size} rooms.`
+      `[SafeChat] Synced from Supabase: ${this.accountsByUserId.size} accounts, ${this.rooms.size} rooms, ${this.auditLog.length} audit entries.`
     );
   }
 
@@ -3628,7 +3646,18 @@ export class SafeChatStore {
     if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
       this.auditLog.length = MAX_AUDIT_ENTRIES;
     }
+    this.scheduleAuditPersist();
     return entry;
+  }
+
+  private auditPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private scheduleAuditPersist(): void {
+    if (this.auditPersistTimer) return;
+    this.auditPersistTimer = setTimeout(() => {
+      this.auditPersistTimer = null;
+      persistence.saveSetting('auditLog', this.auditLog.slice(0, MAX_AUDIT_ENTRIES));
+    }, 2500);
   }
 
   public getPublicConfig(): PublicAppConfig {

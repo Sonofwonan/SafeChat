@@ -1847,6 +1847,38 @@ app.delete('/api/status/:id', requireUser, (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+app.get('/api/rooms/:id/messages', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; safeNumber: string };
+  const roomId = normalizeConversationId(req.params.id);
+  const room = store.rooms.get(roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Chat not found.' });
+    return;
+  }
+  const isMember =
+    room.kind === 'group'
+      ? room.memberIds.has(user.userId)
+      : Boolean(getDirectNumbersFromId(room.id)?.includes(user.safeNumber));
+  if (!isMember) {
+    res.status(403).json({ error: 'Not a member of this chat.' });
+    return;
+  }
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
+  const rawBefore = Number(req.query.before);
+  const before = Number.isFinite(rawBefore) && rawBefore > 0 ? rawBefore : Number.POSITIVE_INFINITY;
+  const filtered = room.messages
+    .filter((m) => m.createdAt < before)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  const hasMore = filtered.length > limit;
+  const page = hasMore ? filtered.slice(filtered.length - limit) : filtered;
+  res.json({
+    messages: page,
+    hasMore,
+    oldestTimestamp: page.length > 0 ? page[0].createdAt : null,
+  });
+});
+
 app.post('/api/rooms/:id/forward', requireUser, (req: Request, res: Response) => {
   const user = res.locals.user as { userId: string; username: string; safeNumber: string };
   const sourceRoomId = normalizeConversationId(req.params.id);

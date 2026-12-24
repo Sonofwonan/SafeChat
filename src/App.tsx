@@ -198,7 +198,7 @@ function AdminPortal({
       <header className="sticky top-0 z-40 flex h-14 shrink-0 items-center justify-between border-b border-[#E4E6EB] bg-white px-4 lg:px-6 dark:border-[#2A2E35] dark:bg-[#111318]">
         <div className="flex items-center gap-2.5">
           <img
-            src="/src/assets/images/safechat_logo_1797715603791.jpg"
+            src="/safechat-logo.jpg"
             alt="SafeChat logo"
             referrerPolicy="no-referrer"
             className="h-8 w-8 rounded-[9px] object-cover shadow-xs"
@@ -930,7 +930,7 @@ export default function App() {
               className="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF]"
             >
               <img
-                src="/src/assets/images/safechat_logo_1797715603791.jpg"
+                src="/safechat-logo.jpg"
                 alt="SafeChat logo"
                 referrerPolicy="no-referrer"
                 className="h-8 w-8 rounded-[9px] object-cover shadow-xs"

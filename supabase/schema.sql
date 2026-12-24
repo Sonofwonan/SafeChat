@@ -162,3 +162,84 @@ alter table public.safechat_messages enable row level security;
 alter table public.safechat_bans enable row level security;
 alter table public.safechat_upgrade_requests enable row level security;
 alter table public.safechat_settings enable row level security;
+
+-- Dedicated tables for growing operational data (replacing single-row JSON blobs over time)
+create table if not exists public.safechat_audit_logs (
+  id text primary key,
+  timestamp bigint not null,
+  category text not null,
+  severity text not null,
+  actor text not null,
+  summary text not null,
+  room_id text
+);
+
+create index if not exists idx_safechat_audit_logs_timestamp
+  on public.safechat_audit_logs (timestamp desc);
+
+create table if not exists public.safechat_support_threads (
+  user_id text primary key references public.safechat_users(user_id) on delete cascade,
+  payload jsonb not null default '{}'::jsonb,
+  updated_at bigint not null
+);
+
+create table if not exists public.safechat_status_updates (
+  id text primary key,
+  user_id text not null references public.safechat_users(user_id) on delete cascade,
+  kind text not null default 'text',
+  payload jsonb not null default '{}'::jsonb,
+  created_at bigint not null,
+  expires_at bigint not null
+);
+
+create index if not exists idx_safechat_status_updates_expires
+  on public.safechat_status_updates (expires_at asc);
+
+create table if not exists public.safechat_spam_reports (
+  id text primary key,
+  reporter_id text not null,
+  status text not null default 'open',
+  payload jsonb not null default '{}'::jsonb,
+  created_at bigint not null
+);
+
+create index if not exists idx_safechat_spam_reports_status_created
+  on public.safechat_spam_reports (status, created_at desc);
+
+create table if not exists public.safechat_push_subscriptions (
+  user_id text not null references public.safechat_users(user_id) on delete cascade,
+  endpoint text not null,
+  subscription jsonb not null,
+  created_at bigint not null,
+  primary key (user_id, endpoint)
+);
+
+create table if not exists public.safechat_user_prefs (
+  user_id text primary key references public.safechat_users(user_id) on delete cascade,
+  chat_prefs jsonb not null default '{}'::jsonb,
+  privacy_settings jsonb not null default '{}'::jsonb,
+  feature_flags jsonb not null default '{}'::jsonb,
+  idle_timeout_minutes integer,
+  updated_at bigint not null
+);
+
+create table if not exists public.safechat_room_policies (
+  room_id text primary key references public.safechat_rooms(id) on delete cascade,
+  announcement_only boolean not null default false,
+  disappearing_timer text not null default 'off',
+  updated_at bigint not null
+);
+
+alter table public.safechat_audit_logs enable row level security;
+alter table public.safechat_support_threads enable row level security;
+alter table public.safechat_status_updates enable row level security;
+alter table public.safechat_spam_reports enable row level security;
+alter table public.safechat_push_subscriptions enable row level security;
+alter table public.safechat_user_prefs enable row level security;
+alter table public.safechat_room_policies enable row level security;
+
+-- Optional: private Storage bucket for moving base64 images, voice notes, files, and payment proofs out of Postgres rows.
+-- Set SUPABASE_STORAGE_BUCKET=safechat-media in your server environment after creating the bucket:
+-- insert into storage.buckets (id, name, public)
+-- values ('safechat-media', 'safechat-media', false)
+-- on conflict (id) do nothing;
