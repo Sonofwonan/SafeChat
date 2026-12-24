@@ -24,6 +24,7 @@ import type {
 } from './shared/types.ts';
 import {
   AVATAR_COLORS,
+  DEFAULT_DISPLAY_SETTINGS,
   DEFAULT_GEO_INFO,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
@@ -35,6 +36,7 @@ import {
   isDirectConversationId,
   isGroupConversationId,
   makeDirectRoomId,
+  normalizeDisplaySettings,
   normalizeSafeNumber,
 } from './shared/types.ts';
 import {
@@ -2273,6 +2275,12 @@ app.patch('/api/admin/settings', requireAdmin, (req: Request, res: Response) => 
   }
   if (typeof body.welcomeNotice === 'string') {
     store.settings.welcomeNotice = sanitizeText(body.welcomeNotice, 200);
+  }
+  if (body.display && typeof body.display === 'object') {
+    store.settings.display = normalizeDisplaySettings(
+      body.display,
+      store.settings.display ?? DEFAULT_DISPLAY_SETTINGS
+    );
   }
   store.addAudit('settings', 'info', 'Admin', 'Updated global SafeChat platform settings.');
   persistence.saveSetting('settings', store.settings);

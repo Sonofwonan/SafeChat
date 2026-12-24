@@ -43,7 +43,7 @@ export function Avatar({
   const showImage = Boolean(imageUrl) && !imgFailed;
 
   return (
-    <div className="relative inline-flex shrink-0 select-none">
+    <div className="sc-avatar relative inline-flex shrink-0 select-none">
       {showImage ? (
         <img
           src={imageUrl}

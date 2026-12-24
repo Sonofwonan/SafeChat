@@ -46,6 +46,7 @@ import type {
 import {
   AVATAR_COLORS,
   DEFAULT_CRYPTO_EXCHANGE_GUIDES,
+  DEFAULT_DISPLAY_SETTINGS,
   DEFAULT_IDLE_TIMEOUT_MINUTES,
   DEFAULT_PRIVACY_SETTINGS,
   GIFT_CARD_BRAND_IDS,
@@ -297,6 +298,7 @@ export const DEFAULT_SETTINGS: GlobalSettings = {
   upgradeHeadline: 'Unlock full private chat',
   upgradeSubtitle: 'Choose a plan starting from 3 months. Once one person subscribes, the other can reply and answer calls freely.',
   welcomeNotice: 'Private one on one conversations and invite only groups with your dedicated SafeChat number.',
+  display: { ...DEFAULT_DISPLAY_SETTINGS },
 };
 
 function makeId(prefix = 'id'): string {

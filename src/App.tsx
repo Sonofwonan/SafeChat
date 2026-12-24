@@ -11,10 +11,12 @@ import type {
   UserUpgradeHistoryItem,
 } from '../shared/types';
 import {
+  DEFAULT_DISPLAY_SETTINGS,
   DEFAULT_GEO_INFO,
   DEFAULT_IDLE_TIMEOUT_MINUTES,
   THEME_PRESETS,
   formatIdleTimeoutLabel,
+  normalizeDisplaySettings,
   normalizeIdleTimeoutMinutes,
   normalizeSafeNumber,
 } from '../shared/types';
@@ -438,11 +440,21 @@ export default function App() {
       .catch(() => {});
   }, [profile?.userId, sessionToken, upgradeRefreshKey, computeUpgradeNotice]);
 
-  // Sync Tailwind v4 dark mode class on <html>
+  const displaySettings = normalizeDisplaySettings(config.settings.display, DEFAULT_DISPLAY_SETTINGS);
+  const effectiveDark =
+    !isAdminRoute && displaySettings.forcedThemeMode !== 'user'
+      ? displaySettings.forcedThemeMode === 'dark'
+      : dark;
+
+  // Sync Tailwind v4 dark mode class on <html>, honoring admin forced theme outside #admin
   useEffect(() => {
     const root = document.documentElement;
-    if (dark) root.classList.add('dark');
+    if (effectiveDark) root.classList.add('dark');
     else root.classList.remove('dark');
+  }, [effectiveDark]);
+
+  // Persist user's personal theme choice independently from admin overrides
+  useEffect(() => {
     try {
       localStorage.setItem('safechat_theme', dark ? 'dark' : 'light');
     } catch {
@@ -814,7 +826,20 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]">
+    <div
+      className="sc-user-root flex min-h-dvh w-full flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]"
+      data-sc-text={displaySettings.textSize}
+      data-sc-icons={displaySettings.iconSize}
+      data-sc-avatars={displaySettings.avatarSize}
+      data-sc-show-avatars={String(displaySettings.showAvatars)}
+      data-sc-show-timestamps={String(displaySettings.showTimestamps)}
+      data-sc-weight={displaySettings.fontWeightMode}
+      data-sc-radius={displaySettings.bubbleRadius}
+      data-sc-density={displaySettings.uiDensity}
+      data-sc-compact-list={String(displaySettings.compactChatList)}
+      data-sc-contrast={displaySettings.highContrast ? 'high' : 'normal'}
+      data-sc-motion={displaySettings.reduceMotion ? 'reduced' : 'normal'}
+    >
       {authChecking ? (
         <div className="flex min-h-dvh w-full items-center justify-center bg-white dark:bg-[#0B0E14]">
           <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#E2E6EC] border-t-[#0084FF] dark:border-[#242C3A] dark:border-t-[#0084FF]" aria-label="Loading" />

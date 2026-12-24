@@ -955,6 +955,93 @@ export function filterPaymentMethodsForRegion(
   });
 }
 
+export type DisplayTextSize = 'compact' | 'normal' | 'large' | 'xlarge';
+export type DisplayIconSize = 'small' | 'normal' | 'large';
+export type DisplayDensity = 'compact' | 'comfortable' | 'spacious';
+export type DisplayBubbleRadius = 'sharp' | 'rounded' | 'pill';
+export type DisplayAvatarSize = 'small' | 'normal' | 'large';
+export type DisplayFontWeight = 'normal' | 'medium' | 'bold';
+
+export interface DisplaySettings {
+  textSize: DisplayTextSize;
+  iconSize: DisplayIconSize;
+  uiDensity: DisplayDensity;
+  bubbleRadius: DisplayBubbleRadius;
+  avatarSize: DisplayAvatarSize;
+  fontWeightMode: DisplayFontWeight;
+  highContrast: boolean;
+  reduceMotion: boolean;
+  compactChatList: boolean;
+  showTimestamps: boolean;
+  showAvatars: boolean;
+  forcedThemeMode: 'user' | 'light' | 'dark';
+}
+
+export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
+  textSize: 'normal',
+  iconSize: 'normal',
+  uiDensity: 'comfortable',
+  bubbleRadius: 'rounded',
+  avatarSize: 'normal',
+  fontWeightMode: 'normal',
+  highContrast: false,
+  reduceMotion: false,
+  compactChatList: false,
+  showTimestamps: true,
+  showAvatars: true,
+  forcedThemeMode: 'user',
+};
+
+export function normalizeDisplaySettings(
+  raw: unknown,
+  base: DisplaySettings = DEFAULT_DISPLAY_SETTINGS
+): DisplaySettings {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const textSize: DisplayTextSize =
+    src.textSize === 'compact' || src.textSize === 'normal' || src.textSize === 'large' || src.textSize === 'xlarge'
+      ? src.textSize
+      : base.textSize;
+  const iconSize: DisplayIconSize =
+    src.iconSize === 'small' || src.iconSize === 'normal' || src.iconSize === 'large'
+      ? src.iconSize
+      : base.iconSize;
+  const uiDensity: DisplayDensity =
+    src.uiDensity === 'compact' || src.uiDensity === 'comfortable' || src.uiDensity === 'spacious'
+      ? src.uiDensity
+      : base.uiDensity;
+  const bubbleRadius: DisplayBubbleRadius =
+    src.bubbleRadius === 'sharp' || src.bubbleRadius === 'rounded' || src.bubbleRadius === 'pill'
+      ? src.bubbleRadius
+      : base.bubbleRadius;
+  const avatarSize: DisplayAvatarSize =
+    src.avatarSize === 'small' || src.avatarSize === 'normal' || src.avatarSize === 'large'
+      ? src.avatarSize
+      : base.avatarSize;
+  const fontWeightMode: DisplayFontWeight =
+    src.fontWeightMode === 'normal' || src.fontWeightMode === 'medium' || src.fontWeightMode === 'bold'
+      ? src.fontWeightMode
+      : base.fontWeightMode;
+  const forcedThemeMode: 'user' | 'light' | 'dark' =
+    src.forcedThemeMode === 'user' || src.forcedThemeMode === 'light' || src.forcedThemeMode === 'dark'
+      ? src.forcedThemeMode
+      : base.forcedThemeMode;
+
+  return {
+    textSize,
+    iconSize,
+    uiDensity,
+    bubbleRadius,
+    avatarSize,
+    fontWeightMode,
+    highContrast: typeof src.highContrast === 'boolean' ? src.highContrast : base.highContrast,
+    reduceMotion: typeof src.reduceMotion === 'boolean' ? src.reduceMotion : base.reduceMotion,
+    compactChatList: typeof src.compactChatList === 'boolean' ? src.compactChatList : base.compactChatList,
+    showTimestamps: typeof src.showTimestamps === 'boolean' ? src.showTimestamps : base.showTimestamps,
+    showAvatars: typeof src.showAvatars === 'boolean' ? src.showAvatars : base.showAvatars,
+    forcedThemeMode,
+  };
+}
+
 export interface GlobalSettings {
   maintenanceMode: boolean;
   allowRegistrations: boolean;
@@ -976,6 +1063,7 @@ export interface GlobalSettings {
   upgradeHeadline: string;
   upgradeSubtitle: string;
   welcomeNotice: string;
+  display?: DisplaySettings;
   // Legacy optional compatibility flags (no longer used in UI)
   pauseNewRooms?: boolean;
   allowGuestAccess?: boolean;
