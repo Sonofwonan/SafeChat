@@ -597,6 +597,25 @@ export default function App() {
     };
   }, []);
 
+  // Swap PWA manifest & theme tags on #admin so "Add to Home Screen" installs the Admin Portal directly
+  useEffect(() => {
+    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+    if (manifestLink) {
+      manifestLink.href = isAdminRoute ? '/admin-manifest.json' : '/manifest.json';
+    }
+    if (themeMeta) {
+      themeMeta.content = isAdminRoute ? '#0F172A' : '#0084FF';
+    }
+    if (appleTitleMeta) {
+      appleTitleMeta.content = isAdminRoute ? 'SC Admin' : 'SafeChat';
+    }
+    if (isAdminRoute) {
+      document.title = 'SafeChat Admin Portal';
+    }
+  }, [isAdminRoute]);
+
   // Automatically open incoming call room when launched from a background push notification
   useEffect(() => {
     if (!profile || showReveal || !pendingCallLink) return;

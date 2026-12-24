@@ -6,7 +6,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(OFFLINE_CACHE)
-      .then((cache) => cache.addAll(['/pwa-192x192.png', '/apple-touch-icon.png', '/manifest.json']))
+      .then((cache) => cache.addAll(['/pwa-192x192.png', '/apple-touch-icon.png', '/manifest.json', '/admin-manifest.json']))
       .catch(() => {})
   );
   self.skipWaiting();
@@ -66,6 +66,53 @@ self.addEventListener('push', (event) => {
       self.registration.getNotifications({ tag }).then((list) => {
         list.forEach((n) => n.close());
       })
+    );
+    return;
+  }
+
+  if (data.type === 'admin_alert') {
+    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'SafeChat Admin Update';
+    const body = typeof data.body === 'string' && data.body.trim() ? data.body.trim() : 'New activity in the Admin Portal.';
+    const tab = typeof data.tab === 'string' && data.tab.trim() ? data.tab.trim() : 'overview';
+    const category = typeof data.category === 'string' && data.category.trim() ? data.category.trim() : 'general';
+    const urgent = Boolean(data.urgent);
+    const tag = `safechat-admin-${category}-${Date.now()}`;
+    event.waitUntil(
+      (async () => {
+        const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const client of allClients) {
+          client.postMessage({
+            type: 'ADMIN_PUSH',
+            title,
+            body,
+            tab,
+            roomId,
+            category,
+            urgent,
+            timestamp: Date.now(),
+          });
+        }
+        const hasFocusedAdmin = allClients.some(
+          (c) => c.focused && c.visibilityState === 'visible' && typeof c.url === 'string' && c.url.includes('#admin')
+        );
+        if (hasFocusedAdmin) return;
+
+        await self.registration.showNotification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag,
+          renotify: true,
+          requireInteraction: urgent,
+          vibrate: urgent ? [200, 100, 200] : [120, 60, 120],
+          data: {
+            kind: 'admin',
+            tab,
+            roomId,
+            category,
+          },
+        });
+      })()
     );
     return;
   }
@@ -145,6 +192,32 @@ self.addEventListener('notificationclick', (event) => {
   const info = notif.data || {};
   const roomId = typeof info.roomId === 'string' ? info.roomId : '';
   notif.close();
+
+  if (info.kind === 'admin') {
+    const tab = typeof info.tab === 'string' && info.tab ? info.tab : 'overview';
+    const targetUrl = `/#admin`;
+    event.waitUntil(
+      (async () => {
+        const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const client of allClients) {
+          if ('focus' in client && typeof client.url === 'string' && client.url.includes('#admin')) {
+            await client.focus();
+            client.postMessage({ type: 'OPEN_ADMIN_TAB', tab, roomId });
+            return;
+          }
+        }
+        if (self.clients.openWindow) {
+          const opened = await self.clients.openWindow(targetUrl);
+          if (opened) {
+            setTimeout(() => {
+              opened.postMessage({ type: 'OPEN_ADMIN_TAB', tab, roomId });
+            }, 800);
+          }
+        }
+      })()
+    );
+    return;
+  }
 
   if (info.kind === 'message') {
     const targetUrl = roomId ? `/?openRoom=${encodeURIComponent(roomId)}` : '/';

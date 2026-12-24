@@ -699,6 +699,7 @@ export const persistence = {
       | 'plans'
       | 'paymentMethods'
       | 'pushSubscriptions'
+      | 'adminPushSubscriptions'
       | 'vapidKeys'
       | 'userFeatureFlags'
       | 'userIdleTimeouts'

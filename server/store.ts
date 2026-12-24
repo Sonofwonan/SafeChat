@@ -475,6 +475,12 @@ export class SafeChatStore {
     string,
     Array<{ endpoint: string; keys: { p256dh: string; auth: string }; updatedAt: number }>
   >();
+  private adminPushSubscriptions: Array<{
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    deviceLabel?: string;
+    updatedAt: number;
+  }> = [];
   private vapidKeys: { publicKey: string; privateKey: string } | null = null;
   private userFeatureFlags = new Map<
     string,
@@ -638,6 +644,28 @@ export class SafeChatStore {
           .slice(0, 10);
         if (cleaned.length > 0) this.pushSubscriptionsByUser.set(uid, cleaned);
       }
+    }
+    this.adminPushSubscriptions = [];
+    if (Array.isArray(data.settingsMap.adminPushSubscriptions)) {
+      this.adminPushSubscriptions = data.settingsMap.adminPushSubscriptions
+        .filter((item): item is { endpoint: string; keys: { p256dh: string; auth: string }; deviceLabel?: string; updatedAt?: number } => {
+          if (!item || typeof item !== 'object') return false;
+          const obj = item as Record<string, unknown>;
+          const keys = obj.keys as Record<string, unknown> | undefined;
+          return (
+            typeof obj.endpoint === 'string' &&
+            obj.endpoint.startsWith('https://') &&
+            typeof keys?.p256dh === 'string' &&
+            typeof keys?.auth === 'string'
+          );
+        })
+        .map((item) => ({
+          endpoint: item.endpoint,
+          keys: { p256dh: item.keys.p256dh, auth: item.keys.auth },
+          deviceLabel: typeof item.deviceLabel === 'string' ? item.deviceLabel.slice(0, 80) : 'Admin device',
+          updatedAt: Number(item.updatedAt) || Date.now(),
+        }))
+        .slice(0, 20);
     }
     this.userFeatureFlags.clear();
     if (data.settingsMap.userFeatureFlags && typeof data.settingsMap.userFeatureFlags === 'object') {
@@ -3491,6 +3519,38 @@ export class SafeChatStore {
     if (next.length === 0) this.pushSubscriptionsByUser.delete(userId);
     else this.pushSubscriptionsByUser.set(userId, next);
     this.persistPushSubscriptions();
+  }
+
+  public getAdminPushSubscriptions(): Array<{
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    deviceLabel?: string;
+    updatedAt: number;
+  }> {
+    return this.adminPushSubscriptions;
+  }
+
+  public saveAdminPushSubscription(sub: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    deviceLabel?: string;
+  }): void {
+    const filtered = this.adminPushSubscriptions.filter((s) => s.endpoint !== sub.endpoint);
+    filtered.unshift({
+      endpoint: sub.endpoint,
+      keys: sub.keys,
+      deviceLabel: sub.deviceLabel ? sub.deviceLabel.slice(0, 80) : 'Admin device',
+      updatedAt: Date.now(),
+    });
+    this.adminPushSubscriptions = filtered.slice(0, 20);
+    persistence.saveSetting('adminPushSubscriptions', this.adminPushSubscriptions);
+  }
+
+  public removeAdminPushSubscription(endpoint: string): void {
+    const next = this.adminPushSubscriptions.filter((s) => s.endpoint !== endpoint);
+    if (next.length === this.adminPushSubscriptions.length) return;
+    this.adminPushSubscriptions = next;
+    persistence.saveSetting('adminPushSubscriptions', this.adminPushSubscriptions);
   }
 
   public removeConversationFromAllUsers(roomId: string): void {

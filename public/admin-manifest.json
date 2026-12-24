@@ -1,0 +1,33 @@
+{
+  "id": "/#admin",
+  "name": "SafeChat Admin Portal",
+  "short_name": "SC Admin",
+  "description": "Live moderation, payment verification, support, and security alerts for SafeChat admins.",
+  "start_url": "/#admin",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0F172A",
+  "background_color": "#0D0F14",
+  "categories": ["business", "utilities"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

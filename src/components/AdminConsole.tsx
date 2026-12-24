@@ -73,8 +73,10 @@ import {
 } from '../../shared/types';
 import { formatTime, getWsUrl } from '../lib/ws';
 import { Avatar } from './Avatar';
+import { AdminAlertsAndInstallControls } from './AdminAlertsAndInstallControls';
 import { AdminUserControlCenter } from './AdminUserControlCenter';
 import { DisplaySettingsTab } from './DisplaySettingsTab';
+import { type AdminAlertItem, showAdminDesktopNotification } from '../lib/adminPushAlerts';
 
 type AdminTab =
   | 'overview'
@@ -121,6 +123,8 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   const [wsLive, setWsLive] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+  const [adminAlerts, setAdminAlerts] = useState<AdminAlertItem[]>([]);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
   const adminWsRef = useRef<WebSocket | null>(null);
 
   // Live Monitor state
@@ -358,6 +362,28 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               })
               .catch(() => {});
           }
+        } else if (data.type === 'admin:alert' && data.alert) {
+          const raw = data.alert as Partial<AdminAlertItem>;
+          const item: AdminAlertItem = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            title: String(raw.title || 'Admin Update'),
+            body: String(raw.body || 'New activity in SafeChat.'),
+            tab: String(raw.tab || 'overview'),
+            roomId: typeof raw.roomId === 'string' && raw.roomId ? raw.roomId : undefined,
+            category: String(raw.category || 'general'),
+            urgent: Boolean(raw.urgent),
+            timestamp: Number(raw.timestamp) || Date.now(),
+          };
+          setAdminAlerts((prev) => [item, ...prev].slice(0, 40));
+          setUnreadAlerts((n) => n + 1);
+          showToast(`${item.title}: ${item.body}`);
+          if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) {
+            showAdminDesktopNotification(item, () => {
+              const validTabs: AdminTab[] = ['overview', 'monitor', 'support', 'rate_limits', 'subscriptions', 'users', 'broadcast', 'display', 'audit'];
+              if (validTabs.includes(item.tab as AdminTab)) setTab(item.tab as AdminTab);
+              if (item.roomId) setSelectedRoomId(item.roomId);
+            });
+          }
         }
       };
       ws.onclose = () => {
@@ -376,6 +402,55 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       if (timer) clearTimeout(timer);
       ws?.close();
       adminWsRef.current = null;
+    };
+  }, []);
+
+  // Route tapped background push notifications straight to the target Admin tab & room
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const validTabs: AdminTab[] = ['overview', 'monitor', 'support', 'rate_limits', 'subscriptions', 'users', 'broadcast', 'display', 'audit'];
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data as {
+        type?: string;
+        tab?: string;
+        roomId?: string;
+        title?: string;
+        body?: string;
+        category?: string;
+        urgent?: boolean;
+        timestamp?: number;
+      } | null;
+      if (!msg) return;
+      if (msg.type === 'OPEN_ADMIN_TAB') {
+        if (msg.tab && validTabs.includes(msg.tab as AdminTab)) {
+          setTab(msg.tab as AdminTab);
+        }
+        if (msg.roomId) {
+          setSelectedRoomId(msg.roomId);
+        }
+      } else if (msg.type === 'ADMIN_PUSH') {
+        const item: AdminAlertItem = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          title: msg.title || 'Admin Update',
+          body: msg.body || 'New activity in SafeChat.',
+          tab: msg.tab || 'overview',
+          roomId: msg.roomId || undefined,
+          category: msg.category || 'general',
+          urgent: Boolean(msg.urgent),
+          timestamp: Number(msg.timestamp) || Date.now(),
+        };
+        setAdminAlerts((prev) => {
+          // Avoid duplicates when both WS and SW push arrive close together
+          if (prev.some((p) => p.title === item.title && p.body === item.body && Math.abs(p.timestamp - item.timestamp) < 5000)) {
+            return prev;
+          }
+          return [item, ...prev].slice(0, 40);
+        });
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
     };
   }, []);
 
@@ -1517,6 +1592,18 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
             </h1>
           </div>
           <div className="flex items-center gap-2">
+            <AdminAlertsAndInstallControls
+              adminFetch={adminFetch}
+              showToast={showToast}
+              alerts={adminAlerts}
+              unreadCount={unreadAlerts}
+              onClearUnread={() => setUnreadAlerts(0)}
+              onNavigateAlert={(nextTab, roomId) => {
+                const validTabs: AdminTab[] = ['overview', 'monitor', 'support', 'rate_limits', 'subscriptions', 'users', 'broadcast', 'display', 'audit'];
+                if (validTabs.includes(nextTab as AdminTab)) setTab(nextTab as AdminTab);
+                if (roomId) setSelectedRoomId(roomId);
+              }}
+            />
             <button
               type="button"
               disabled={refreshing}

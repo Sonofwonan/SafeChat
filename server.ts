@@ -445,6 +445,63 @@ function sendPushToUser(userId: string, payload: Record<string, unknown>): void 
   }
 }
 
+function notifyAdmins(alert: {
+  title: string;
+  body: string;
+  tab?: string;
+  roomId?: string;
+  category?: string;
+  urgent?: boolean;
+}): void {
+  const payload = {
+    type: 'admin_alert',
+    title: alert.title,
+    body: alert.body,
+    tab: alert.tab || 'overview',
+    roomId: alert.roomId || '',
+    category: alert.category || 'general',
+    urgent: Boolean(alert.urgent),
+    timestamp: Date.now(),
+  };
+
+  // Real-time update for open Admin Console tabs
+  broadcastToAdmins({
+    type: 'admin:alert',
+    alert: payload,
+  });
+
+  // Background Web Push for closed browsers / installed Admin PWA
+  if (!activeVapidPublicKey) return;
+  const subs = store.getAdminPushSubscriptions();
+  if (subs.length === 0) return;
+  const encoded = JSON.stringify(payload);
+  for (const sub of subs) {
+    if (!isSafePushEndpoint(sub.endpoint)) {
+      store.removeAdminPushSubscription(sub.endpoint);
+      continue;
+    }
+    sendNotification(
+      {
+        endpoint: sub.endpoint,
+        keys: sub.keys,
+      },
+      encoded,
+      {
+        TTL: 60 * 60 * 24,
+        urgency: payload.urgent ? 'high' : 'normal',
+      }
+    ).catch((err: unknown) => {
+      const statusCode =
+        err && typeof err === 'object' && 'statusCode' in err
+          ? Number((err as { statusCode?: unknown }).statusCode)
+          : 0;
+      if (statusCode === 404 || statusCode === 410) {
+        store.removeAdminPushSubscription(sub.endpoint);
+      }
+    });
+  }
+}
+
 function clearPendingCall(roomId: string, notifyPeer = true): PendingCallOffer | null {
   const existing = pendingCalls.get(roomId);
   if (!existing) return null;
@@ -1004,6 +1061,12 @@ app.post('/api/account/register', (req: Request, res: Response) => {
   }
   store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
   scheduleAdminSnapshot();
+  notifyAdmins({
+    title: 'New SafeChat Account',
+    body: `${result.profile.username} (${result.profile.safeNumber}) just joined.`,
+    tab: 'users',
+    category: 'account',
+  });
   res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token, getSessionCookieMaxAgeSeconds(result.profile.userId));
   res.status(201).json({
@@ -1271,6 +1334,14 @@ app.post('/api/reports', requireUser, (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
+  notifyAdmins({
+    title: 'New Safety Report',
+    body: `${result.report.reporterName} reported ${result.report.reportedName}: ${result.report.reason}`,
+    tab: 'users',
+    roomId: result.report.roomId,
+    category: 'report',
+    urgent: true,
+  });
   res.status(201).json({ ok: true, reportId: result.report.id });
 });
 
@@ -1405,6 +1476,19 @@ app.get('/sw.js', (_req: Request, res: Response) => {
   res.sendFile(filePath);
 });
 
+app.get('/admin-manifest.json', (_req: Request, res: Response) => {
+  const distPath = path.resolve(__dirname, 'dist', 'admin-manifest.json');
+  const publicPath = path.resolve(__dirname, 'public', 'admin-manifest.json');
+  const filePath = IS_PROD && fs.existsSync(distPath) ? distPath : publicPath;
+  if (!fs.existsSync(filePath)) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(filePath);
+});
+
 const CONSENT_COOKIE_NAME = 'safechat_consent';
 
 app.get('/api/consent/status', (req: Request, res: Response) => {
@@ -1470,6 +1554,71 @@ app.post('/api/push/unsubscribe', requireUser, (req: Request, res: Response) => 
     store.removePushSubscription(user.userId, endpoint);
   }
   res.json({ ok: true });
+});
+
+// Admin Portal Web Push alerts (works when Admin PWA is closed)
+app.get('/api/admin/push/status', requireAdmin, (_req: Request, res: Response) => {
+  const subs = store.getAdminPushSubscriptions();
+  res.json({
+    supported: Boolean(activeVapidPublicKey),
+    publicKey: activeVapidPublicKey || '',
+    deviceCount: subs.length,
+    devices: subs.map((s) => ({
+      deviceLabel: s.deviceLabel || 'Admin device',
+      updatedAt: s.updatedAt,
+    })),
+  });
+});
+
+app.post('/api/admin/push/subscribe', requireAdmin, (req: Request, res: Response) => {
+  if (!activeVapidPublicKey) {
+    res.status(503).json({ error: 'Background push alerts are not configured.' });
+    return;
+  }
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  const p256dh = typeof req.body?.keys?.p256dh === 'string' ? req.body.keys.p256dh.trim() : '';
+  const auth = typeof req.body?.keys?.auth === 'string' ? req.body.keys.auth.trim() : '';
+  const base64UrlRe = /^[A-Za-z0-9_-]+={0,2}$/;
+
+  if (
+    !isSafePushEndpoint(endpoint) ||
+    !base64UrlRe.test(p256dh) ||
+    p256dh.length < 16 ||
+    p256dh.length > 200 ||
+    !base64UrlRe.test(auth) ||
+    auth.length < 8 ||
+    auth.length > 100
+  ) {
+    res.status(400).json({ error: 'Invalid push subscription.' });
+    return;
+  }
+
+  store.saveAdminPushSubscription({
+    endpoint,
+    keys: { p256dh, auth },
+    deviceLabel: formatDeviceLabelFromUA(req.headers['user-agent']),
+  });
+  res.json({ ok: true, deviceCount: store.getAdminPushSubscriptions().length });
+});
+
+app.post('/api/admin/push/unsubscribe', requireAdmin, (req: Request, res: Response) => {
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  if (endpoint) {
+    store.removeAdminPushSubscription(endpoint);
+  }
+  res.json({ ok: true, deviceCount: store.getAdminPushSubscriptions().length });
+});
+
+app.post('/api/admin/push/test', requireAdmin, (_req: Request, res: Response) => {
+  const subs = store.getAdminPushSubscriptions();
+  notifyAdmins({
+    title: 'Admin Alert Test',
+    body: 'Live SafeChat Admin notifications are working on this device.',
+    tab: 'overview',
+    category: 'test',
+    urgent: false,
+  });
+  res.json({ ok: true, deviceCount: subs.length });
 });
 
 // Allow declining an incoming call directly from an OS / Service Worker notification action
@@ -1625,6 +1774,13 @@ app.post('/api/groups/create', requireUser, (req: Request, res: Response) => {
   }
   pushConversationsToUsers(result.group.memberIds);
   scheduleAdminSnapshot();
+  notifyAdmins({
+    title: 'New Group Created',
+    body: `${result.group.title || 'Untitled group'} was created.`,
+    tab: 'monitor',
+    roomId: result.group.id,
+    category: 'group',
+  });
   res.status(201).json({
     conversationId: result.group.id,
     inviteToken: result.group.inviteToken,
@@ -2123,6 +2279,13 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
+  notifyAdmins({
+    title: 'New Payment Request',
+    body: `${result.request.userName} requested ${result.request.requestedPlan.toUpperCase()} ($${result.request.quotedTotalUsd.toFixed(2)}) via ${result.request.paymentMethodLabel}.`,
+    tab: 'subscriptions',
+    category: 'payment',
+    urgent: true,
+  });
   // Return sanitized confirmation (do not echo raw gift card codes or uploaded images)
   res.status(201).json({
     request: {
@@ -2711,6 +2874,13 @@ app.post('/api/support/message', requireUser, (req: Request, res: Response) => {
   }
   scheduleAdminSnapshot();
   broadcastToAdmins({ type: 'support:updated', userId: user.userId });
+  notifyAdmins({
+    title: 'New Support Message',
+    body: `${user.username || 'User'}: ${(rawText || 'Sent a screenshot').slice(0, 90)}`,
+    tab: 'support',
+    category: 'support',
+    urgent: true,
+  });
   res.status(201).json({ thread: store.getOrCreateSupportThread(user.userId) });
 });
 
