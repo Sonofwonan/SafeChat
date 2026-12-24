@@ -29,6 +29,14 @@
   .font-display {
     font-family: var(--font-display);
   }
+
+  @media (max-width: 640px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
 }
 
 /* Cross-device viewport lock: falls back from 100dvh to 100vh/100% for older iOS (iPhone 6/8) & Android WebViews */

@@ -390,6 +390,7 @@ export default function App() {
     return (params.get('openRoom') ?? '').trim().slice(0, 80);
   });
   const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const pendingPostSignupSetupRef = useRef(false);
   const [roomId, setRoomId] = useState<string>('');
   const [currentPlanId, setCurrentPlanId] = useState<PlanId>('free');
 
@@ -732,6 +733,7 @@ export default function App() {
     setSessionToken(payload.token);
     setConversations(payload.conversations);
     setShowReveal(payload.isNewAccount);
+    pendingPostSignupSetupRef.current = payload.isNewAccount;
     setLastSafeNumber(payload.profile.safeNumber);
     lastActivityRef.current = Date.now();
     lastHeartbeatRef.current = Date.now();
@@ -946,7 +948,13 @@ export default function App() {
                 window.scrollTo({ top: 0, behavior: 'auto' });
               }}
               onAuthenticated={handleAuthenticated}
-              onFinishReveal={() => setShowReveal(false)}
+              onFinishReveal={() => {
+                setShowReveal(false);
+                if (pendingPostSignupSetupRef.current) {
+                  pendingPostSignupSetupRef.current = false;
+                  setSetupModalOpen(true);
+                }
+              }}
             />
           </main>
         </div>

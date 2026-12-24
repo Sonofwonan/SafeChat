@@ -378,9 +378,14 @@ export function CardScanner({
                     className="aspect-[3/2] w-full rounded-lg object-cover"
                   />
                   {sampleLabel && (
-                    <p className="mt-1 truncate text-center text-[10px] font-medium text-slate-200">
-                      {sampleLabel}
-                    </p>
+                    <div className="mt-1 text-center">
+                      <p className="truncate text-[10px] font-medium text-slate-200">
+                        {sampleLabel}
+                      </p>
+                      <p className="text-[9px] text-amber-300">
+                        Example only. Match your plan total.
+                      </p>
+                    </div>
                   )}
                 </div>
               )}

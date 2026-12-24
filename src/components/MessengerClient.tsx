@@ -136,6 +136,7 @@ interface MessengerClientProps {
   onConfigUpdate?: (config: PublicAppConfig) => void;
   onProfileUpdate?: (profile: UserProfile) => void;
   onLeave: () => void;
+  onDeleteConversation?: () => void;
   onGroupUpdated?: () => void;
   onRequestUpgrade: (suggestedPlan: PlanId, reason?: string) => void;
   onPlanChange?: (planId: PlanId) => void;
@@ -166,6 +167,7 @@ export function MessengerClient({
   onConfigUpdate,
   onProfileUpdate,
   onLeave,
+  onDeleteConversation,
   onGroupUpdated,
   onRequestUpgrade,
   onPlanChange,
@@ -1411,6 +1413,23 @@ export function MessengerClient({
     }
   }
 
+  function blurAfterSendOnMobile() {
+    if (typeof window === 'undefined') return;
+    const isTouchOrMobile =
+      window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 768;
+    if (isTouchOrMobile) {
+      inputRef.current?.blur();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      window.setTimeout(() => {
+        if (window.scrollY !== 0) window.scrollTo(0, 0);
+      }, 60);
+    } else {
+      inputRef.current?.focus();
+    }
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (composerDisabled) return;
@@ -1433,11 +1452,12 @@ export function MessengerClient({
       setDraft('');
       setShowEmojiPicker(false);
       sendTyping(false);
-      inputRef.current?.focus();
+      blurAfterSendOnMobile();
       return;
     }
     if (!draft.trim()) {
       sendPayload('like', '👍');
+      blurAfterSendOnMobile();
       return;
     }
     const text = draft.trim();
@@ -1445,7 +1465,7 @@ export function MessengerClient({
     setRoomDraft(roomId, '');
     setShowEmojiPicker(false);
     sendPayload('text', text);
-    inputRef.current?.focus();
+    blurAfterSendOnMobile();
   }
 
   async function handleStartCall(kind: 'voice' | 'video') {
@@ -2914,6 +2934,17 @@ export function MessengerClient({
             >
               <FolderOpen className="h-4.5 w-4.5" />
             </button>
+            {onDeleteConversation && (
+              <button
+                type="button"
+                onClick={onDeleteConversation}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#65676B] transition-colors hover:bg-[#FEE2E2] hover:text-[#DC2626] sm:h-10 sm:w-10 dark:text-[#A0A6AE] dark:hover:bg-[#2B171A] dark:hover:text-[#F87171]"
+                title="Delete chat"
+                aria-label="Delete chat"
+              >
+                <Trash2 className="h-4.5 w-4.5" />
+              </button>
+            )}
             {onToggleDark && (
               <button
                 type="button"
@@ -4285,8 +4316,24 @@ export function MessengerClient({
               <input
                 ref={inputRef}
                 type="text"
+                enterKeyHint="send"
                 value={draft}
                 onChange={(e) => handleDraftChange(e.target.value)}
+                onFocus={() => {
+                  const isTouchOrMobile =
+                    typeof window !== 'undefined' &&
+                    (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 768);
+                  if (isTouchOrMobile) {
+                    window.setTimeout(() => {
+                      if (window.scrollY !== 0) window.scrollTo(0, 0);
+                      scrollToBottom();
+                    }, 120);
+                    window.setTimeout(() => {
+                      if (window.scrollY !== 0) window.scrollTo(0, 0);
+                      scrollToBottom();
+                    }, 320);
+                  }
+                }}
                 onBlur={() => sendTyping(false)}
                 maxLength={config.rateLimits.maxMessageLength}
                 disabled={composerDisabled}
@@ -5334,6 +5381,20 @@ export function MessengerClient({
                   </button>
                 )}
               </div>
+
+              {onDeleteConversation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContactProfile(null);
+                    onDeleteConversation();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#DC2626]/30 bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#FEE2E2] dark:border-[#7F1D1D] dark:bg-[#2B171A] dark:text-[#F87171] dark:hover:bg-[#3B1D22]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete chat</span>
+                </button>
+              )}
 
               {contactProfile.safeNumber && (() => {
                 const blockedIds = profile?.blockedUserIds ?? [];

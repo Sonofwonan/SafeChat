@@ -1585,6 +1585,20 @@ app.post('/api/direct/start', requireUser, (req: Request, res: Response) => {
   });
 });
 
+app.delete('/api/conversations/:roomId', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string };
+  const roomId = normalizeRoomCode(req.params.roomId);
+  if (!roomId) {
+    res.status(400).json({ error: 'Invalid conversation ID.' });
+    return;
+  }
+  store.deleteConversationForUser(user.userId, roomId);
+  const conversations = store.getUserConversations(user.userId);
+  pushConversationsToUsers([user.userId]);
+  scheduleAdminSnapshot();
+  res.json({ ok: true, conversations });
+});
+
 // --- Invite-Link Group Conversation Endpoints ---
 app.post('/api/groups/create', requireUser, (req: Request, res: Response) => {
   if (!checkIpLimit(req, 20)) {

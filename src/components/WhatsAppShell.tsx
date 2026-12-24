@@ -168,6 +168,16 @@ export function WhatsAppShell({
   const [chatPrefs, setChatPrefs] = useState<ChatPrefsState>(() => loadChatPrefs());
   const [rowMenuRoomId, setRowMenuRoomId] = useState<string | null>(null);
   const [nicknameTarget, setNicknameTarget] = useState<{ key: string; fallback: string; value: string } | null>(null);
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
+    roomId: string;
+    name: string;
+    isGroup: boolean;
+  } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [viewportBox, setViewportBox] = useState<{ top: number; height: number } | null>(null);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement>(null);
   const [drawerMode, setDrawerMode] = useState<'none' | 'direct' | 'group'>(
     initialTargetNumber ? 'direct' : 'none'
   );
@@ -176,6 +186,68 @@ export function WhatsAppShell({
   const [groupDescription, setGroupDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHeaderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [headerMenuOpen]);
+
+  // Pin shell to the active visual viewport so mobile keyboards never push the top header off screen
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let rafId = 0;
+
+    const syncViewport = () => {
+      cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        const isNarrowOrTouch =
+          window.innerWidth < 768 || window.matchMedia?.('(pointer: coarse)').matches;
+        if (!isNarrowOrTouch) {
+          setViewportBox(null);
+          return;
+        }
+        const fullHeight = window.innerHeight || vv.height;
+        const keyboardOpen = fullHeight - vv.height > 80 || vv.offsetTop > 0;
+        if (keyboardOpen) {
+          setViewportBox({
+            top: Math.max(0, Math.round(vv.offsetTop)),
+            height: Math.max(240, Math.round(vv.height)),
+          });
+        } else {
+          setViewportBox(null);
+        }
+      });
+    };
+
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      cancelAnimationFrame(rafId);
+      vv.removeEventListener('resize', syncViewport);
+      vv.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeChatPrefs(() => setChatPrefs(loadChatPrefs()));
@@ -763,6 +835,41 @@ export function WhatsAppShell({
     }
   }
 
+  async function handleConfirmDeleteConversation() {
+    if (!deleteConfirmTarget || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    const targetRoomId = deleteConfirmTarget.roomId;
+    try {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(targetRoomId)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: {
+          'X-Requested-With': 'SafeChat',
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDeleteError(data.error || 'Could not delete this chat.');
+        return;
+      }
+      if (Array.isArray(data.conversations) && onConversationsSync) {
+        onConversationsSync(data.conversations);
+      } else {
+        onRefreshConversations?.();
+      }
+      if (activeRoomId === targetRoomId) {
+        onCloseChat();
+      }
+      setDeleteConfirmTarget(null);
+    } catch {
+      setDeleteError('Could not connect right now. Please try again.');
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   async function handleCreateGroup(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -866,7 +973,16 @@ export function WhatsAppShell({
   }
 
   return (
-    <div className="safechat-shell fixed inset-0 flex w-full overflow-hidden bg-white dark:bg-[#0B0E14]">
+    <div
+      style={
+        viewportBox
+          ? { top: `${viewportBox.top}px`, height: `${viewportBox.height}px`, bottom: 'auto' }
+          : undefined
+      }
+      className={`${
+        viewportBox ? '' : 'safechat-shell'
+      } fixed inset-x-0 top-0 bottom-0 flex w-full overflow-hidden bg-white dark:bg-[#0B0E14]`}
+    >
       {/* Left Sidebar: Chat list */}
       <aside
         className={`flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-[#E2E6EC] bg-white md:w-[360px] lg:w-[400px] dark:border-[#1E2430] dark:bg-[#0E131B] ${
@@ -899,15 +1015,15 @@ export function WhatsAppShell({
                   type="button"
                   onClick={() => {
                     if (onOpenPlanStatus) {
-                      onOpenPlanStatus(currentPlanId === 'free' ? 'plan' : 'status');
+                      onOpenPlanStatus('plan');
                     } else {
                       onRequestUpgrade(currentPlanId === 'pro' ? 'business' : 'pro');
                     }
                   }}
                   title={
                     currentPlanId === 'free'
-                      ? 'Your plan is Free. Tap to upgrade.'
-                      : `Your plan is ${currentPlanId === 'business' ? 'Plus' : 'Standard'}. Tap to manage.`
+                      ? 'Your plan is Free. Tap to view plans and upgrade.'
+                      : `Your plan is ${currentPlanId === 'business' ? 'Plus' : 'Standard'}. Tap to view plans and upgrade.`
                   }
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none transition-colors ${
                     currentPlanId === 'free'
@@ -931,6 +1047,7 @@ export function WhatsAppShell({
             <button
               type="button"
               onClick={() => {
+                setHeaderMenuOpen(false);
                 setDrawerMode((m) => (m === 'direct' ? 'none' : 'direct'));
                 setError(null);
               }}
@@ -944,77 +1061,132 @@ export function WhatsAppShell({
             >
               <MessageSquarePlus className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDrawerMode((m) => (m === 'group' ? 'none' : 'group'));
-                setError(null);
-              }}
-              aria-label="New group"
-              title="New group"
-              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
-                drawerMode === 'group'
-                  ? 'bg-[#0084FF]/15 text-[#0084FF]'
-                  : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
-              }`}
-            >
-              <Users className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setSoundsMuted(!chatPrefs.muteSounds)}
-              aria-label={chatPrefs.muteSounds ? 'Unmute call and alert sounds' : 'Mute call and alert sounds'}
-              title={chatPrefs.muteSounds ? 'Sounds muted' : 'Mute sounds'}
-              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
-                chatPrefs.muteSounds
-                  ? 'bg-[#FEE2E2] text-[#DC2626] dark:bg-[#2B171A] dark:text-[#F87171]'
-                  : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
-              }`}
-            >
-              {chatPrefs.muteSounds ? <VolumeX className="h-4.5 w-4.5" /> : <Volume2 className="h-4.5 w-4.5" />}
-            </button>
-            {!pwaInstall.isInstalled && (
+
+            <div ref={headerMenuRef} className="relative">
               <button
                 type="button"
-                onClick={async () => {
-                  if (pwaInstall.isInstallable) {
-                    const outcome = await pwaInstall.install();
-                    if (outcome === 'unavailable') onOpenSetup?.();
-                  } else {
-                    onOpenSetup?.();
-                  }
-                }}
-                aria-label="Add SafeChat to Home Screen"
-                title="Add to Home Screen"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#0084FF] transition-colors hover:bg-[#0084FF]/12 sm:h-10 sm:w-10"
+                onClick={() => setHeaderMenuOpen((open) => !open)}
+                aria-label="More options"
+                aria-haspopup="menu"
+                aria-expanded={headerMenuOpen}
+                title="More options"
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
+                  headerMenuOpen
+                    ? 'bg-[#0084FF]/15 text-[#0084FF]'
+                    : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
+                }`}
               >
-                <Download className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
+                <MoreVertical className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onToggleDark}
-              aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={dark ? 'Light mode' : 'Dark mode'}
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] sm:h-10 sm:w-10 dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
-            >
-              {dark ? <Sun className="h-4.5 w-4.5" /> : <Moon className="h-4.5 w-4.5" />}
-            </button>
+
+              {headerMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Chat actions"
+                  className="absolute right-0 top-11 z-50 w-52 rounded-xl border border-[#E2E6EC] bg-white p-1.5 shadow-xl dark:border-[#242C3A] dark:bg-[#141A24]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      setError(null);
+                      setDrawerMode('group');
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                  >
+                    <Users className="h-4 w-4 text-[#0084FF]" />
+                    <span>Create group</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      setError(null);
+                      setDrawerMode('direct');
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                  >
+                    <MessageSquarePlus className="h-4 w-4 text-[#64748B] dark:text-[#94A3B8]" />
+                    <span>New chat</span>
+                  </button>
+                  <div className="my-1 border-t border-[#F1F5F9] dark:border-[#1E2430]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSoundsMuted(!chatPrefs.muteSounds);
+                      setHeaderMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                  >
+                    {chatPrefs.muteSounds ? (
+                      <VolumeX className="h-4 w-4 text-[#DC2626]" />
+                    ) : (
+                      <Volume2 className="h-4 w-4 text-[#64748B] dark:text-[#94A3B8]" />
+                    )}
+                    <span>{chatPrefs.muteSounds ? 'Unmute sounds' : 'Mute sounds'}</span>
+                  </button>
+                  {!pwaInstall.isInstalled && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setHeaderMenuOpen(false);
+                        if (pwaInstall.isInstallable) {
+                          const outcome = await pwaInstall.install();
+                          if (outcome === 'unavailable') onOpenSetup?.();
+                        } else {
+                          onOpenSetup?.();
+                        }
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                    >
+                      <Download className="h-4 w-4 text-[#0084FF]" />
+                      <span>Add to Home Screen</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onToggleDark();
+                      setHeaderMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
+                  >
+                    {dark ? (
+                      <Sun className="h-4 w-4 text-[#F59E0B]" />
+                    ) : (
+                      <Moon className="h-4 w-4 text-[#64748B] dark:text-[#94A3B8]" />
+                    )}
+                    <span>{dark ? 'Light mode' : 'Dark mode'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
         {/* Quick touch screen bar for Upgrade and live Support */}
-        <div className="flex shrink-0 items-center gap-2 border-b border-[#E2E6EC] bg-white px-3 py-2 dark:border-[#1E2430] dark:bg-[#0F131A]">
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-[#E2E6EC] bg-white px-3 py-1.5 dark:border-[#1E2430] dark:bg-[#0F131A]">
           <button
             type="button"
-            onClick={() => onRequestUpgrade(currentPlanId === 'pro' ? 'business' : 'pro')}
-            className={`relative flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold transition-colors active:scale-[0.99] ${
+            onClick={() => {
+              if (onOpenPlanStatus) {
+                onOpenPlanStatus('plan');
+              } else {
+                onRequestUpgrade(currentPlanId === 'pro' ? 'business' : 'pro');
+              }
+            }}
+            className={`relative inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
               currentPlanId === 'free'
-                ? 'bg-[#0084FF] text-white shadow-xs hover:bg-[#0073E0]'
+                ? 'bg-[#0084FF] text-white hover:bg-[#0073E0]'
                 : 'border border-[#0084FF]/30 bg-[#0084FF]/10 text-[#0084FF] hover:bg-[#0084FF]/15'
             }`}
           >
-            <Crown className="h-4 w-4 shrink-0" />
+            <Crown className="h-3 w-3 shrink-0" />
             <span>
               {currentPlanId === 'free'
                 ? 'Upgrade plan'
@@ -1025,7 +1197,7 @@ export function WhatsAppShell({
             {hasUpgradeNotice && (
               <span
                 aria-label="Payment status update"
-                className="absolute right-2.5 top-2 h-2 w-2 rounded-full bg-[#F59E0B] ring-2 ring-white dark:ring-[#0F131A]"
+                className="ml-0.5 h-1.5 w-1.5 rounded-full bg-[#F59E0B]"
               />
             )}
           </button>
@@ -1033,12 +1205,12 @@ export function WhatsAppShell({
             <button
               type="button"
               onClick={onOpenSupport}
-              className="relative flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F7] active:scale-[0.99] dark:border-[#242C3A] dark:bg-[#161C27] dark:text-[#E2E8F0] dark:hover:bg-[#1E2634]"
+              className="relative inline-flex items-center justify-center gap-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F7] dark:border-[#242C3A] dark:bg-[#161C27] dark:text-[#E2E8F0] dark:hover:bg-[#1E2634]"
             >
-              <Headphones className="h-4 w-4 shrink-0 text-[#0084FF]" />
+              <Headphones className="h-3 w-3 shrink-0 text-[#0084FF]" />
               <span>Support</span>
               {unreadSupportCount > 0 && (
-                <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                <span className="ml-0.5 inline-flex min-w-[14px] items-center justify-center rounded-full bg-[#DC2626] px-1 text-[9px] font-bold leading-tight text-white">
                   {unreadSupportCount > 9 ? '9+' : unreadSupportCount}
                 </span>
               )}
@@ -1162,7 +1334,7 @@ export function WhatsAppShell({
                   placeholder="Enter 9 digit SafeChat number"
                   autoFocus
                   autoComplete="off"
-                  className="min-h-[42px] flex-1 rounded-xl border border-[#D8DEE8] bg-white px-3 py-2 font-mono text-sm tracking-wider text-[#0F172A] outline-none transition-colors placeholder:font-sans placeholder:tracking-normal placeholder:text-[#94A3B8] focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                  className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#D8DEE8] bg-white px-3 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors placeholder:font-sans placeholder:text-sm placeholder:tracking-normal placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                 />
                 <button
                   type="submit"
@@ -1171,49 +1343,6 @@ export function WhatsAppShell({
                 >
                   <UserPlus className="h-4 w-4" />
                   <span>{busy ? '...' : 'Chat'}</span>
-                </button>
-              </div>
-              {error && (
-                <p className="text-xs font-medium text-[#DC2626]" role="alert">
-                  {error}
-                </p>
-              )}
-            </form>
-          </div>
-        )}
-
-        {/* Toggleable Create Group drawer */}
-        {drawerMode === 'group' && (
-          <div className="shrink-0 border-b border-[#E2E6EC] bg-[#F8FAFC] px-3.5 py-3 dark:border-[#1E2430] dark:bg-[#111620]">
-            <form onSubmit={handleCreateGroup} className="space-y-2">
-              <input
-                type="text"
-                maxLength={60}
-                value={groupName}
-                onChange={(e) => setGroupName(e.target.value)}
-                placeholder="Group name"
-                autoFocus
-                className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 py-1.5 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:min-h-[40px] sm:py-2 sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
-              />
-              <input
-                type="text"
-                maxLength={200}
-                value={groupDescription}
-                onChange={(e) => setGroupDescription(e.target.value)}
-                placeholder="Short description (optional)"
-                className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 py-1.5 text-xs text-[#0F172A] outline-none transition-colors placeholder:text-[#94A3B8] focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
-              />
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  People join only with your invite link.
-                </span>
-                <button
-                  type="submit"
-                  disabled={busy || config.settings.maintenanceMode || config.settings.pauseNewGroups}
-                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  <span>{busy ? '...' : 'Create group'}</span>
                 </button>
               </div>
               {error && (
@@ -1731,6 +1860,22 @@ export function WhatsAppShell({
                           <Archive className="h-3.5 w-3.5 text-[#64748B]" />
                           <span>{isArchived ? 'Unarchive chat' : 'Archive chat'}</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteConfirmTarget({
+                              roomId: item.roomId,
+                              name: displayName,
+                              isGroup: item.kind === 'group',
+                            });
+                            setRowMenuRoomId(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#DC2626] hover:bg-[#FEE2E2] dark:text-[#F87171] dark:hover:bg-[#2B171A]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete chat</span>
+                        </button>
                       </div>
                     )}
                   </li>
@@ -1817,6 +1962,14 @@ export function WhatsAppShell({
             onConfigUpdate={onConfigUpdate}
             onProfileUpdate={onProfileUpdate}
             onLeave={onCloseChat}
+            onDeleteConversation={() => {
+              setDeleteError(null);
+              setDeleteConfirmTarget({
+                roomId: activeRoomId,
+                name: activePeer.name,
+                isGroup: activePeer.kind === 'group',
+              });
+            }}
             onGroupUpdated={onRefreshConversations}
             onPlanChange={onPlanChange}
             onRequestUpgrade={onRequestUpgrade}
@@ -2062,6 +2215,161 @@ export function WhatsAppShell({
                 className="rounded-xl bg-[#0084FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0073E0]"
               >
                 Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Chat Confirmation Modal */}
+      {deleteConfirmTarget && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => {
+            if (!deleteBusy) setDeleteConfirmTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete chat confirmation"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl border border-[#E2E6EC] bg-white p-4 shadow-2xl dark:border-[#242C3A] dark:bg-[#111620]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                {deleteConfirmTarget.isGroup ? 'Delete group chat?' : 'Delete chat?'}
+              </h3>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={deleteBusy}
+                onClick={() => setDeleteConfirmTarget(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+              {deleteConfirmTarget.isGroup
+                ? `Remove ${deleteConfirmTarget.name} from your chats and leave this group?`
+                : `Remove your conversation with ${deleteConfirmTarget.name} from your chat list?`}
+            </p>
+            {deleteError && (
+              <p className="mt-2 text-xs font-medium text-[#DC2626]" role="alert">
+                {deleteError}
+              </p>
+            )}
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteConfirmTarget(null)}
+                className="rounded-xl px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9] disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => void handleConfirmDeleteConversation()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#DC2626] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{deleteBusy ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create Group Modal (opened from the 3 dot menu) */}
+      {drawerMode === 'group' && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!busy) {
+              setDrawerMode('none');
+              setError(null);
+            }
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create group"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleCreateGroup}
+            className="w-full max-w-sm rounded-2xl border border-[#E2E6EC] bg-white p-4 shadow-2xl dark:border-[#242C3A] dark:bg-[#111620]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0084FF]/12 text-[#0084FF]">
+                  <Users className="h-4 w-4" />
+                </div>
+                <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+                  Create group
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close create group"
+                disabled={busy}
+                onClick={() => {
+                  setDrawerMode('none');
+                  setError(null);
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#64748B] hover:bg-[#F1F5F9] disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
+              People join only with your invite link.
+            </p>
+            <div className="mt-3 space-y-2.5">
+              <input
+                type="text"
+                maxLength={60}
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="Group name"
+                autoFocus
+                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              />
+              <input
+                type="text"
+                maxLength={200}
+                value={groupDescription}
+                onChange={(e) => setGroupDescription(e.target.value)}
+                placeholder="Short description (optional)"
+                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              />
+            </div>
+            {error && (
+              <p className="mt-2.5 text-xs font-medium text-[#DC2626]" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setDrawerMode('none');
+                  setError(null);
+                }}
+                className="rounded-xl px-3 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F1F5F9] disabled:opacity-50 dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy || config.settings.maintenanceMode || config.settings.pauseNewGroups}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>{busy ? 'Creating...' : 'Create group'}</span>
               </button>
             </div>
           </form>

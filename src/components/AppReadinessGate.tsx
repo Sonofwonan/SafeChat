@@ -253,10 +253,10 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                 id="safechat-setup-title"
                 className="font-display text-base font-bold text-[#0F172A] dark:text-white"
               >
-                {allReady ? 'SafeChat is all set' : 'Optional app setup'}
+                {allReady ? 'SafeChat is ready' : 'Install SafeChat'}
               </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                {completedCount} of 3 enabled. Every option is up to you.
+                {completedCount} of 3 set up. Add SafeChat to your Home Screen for quick access and alerts.
               </p>
             </div>
           </div>
@@ -278,57 +278,12 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
         </div>
 
         <div className="mt-4 space-y-3">
-          {/* Option 1: Essential Cookies & Local Storage */}
-          <div
-            className={`rounded-xl border p-3.5 transition-colors ${
-              cookiesAccepted
-                ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10'
-                : 'border-[#E2E8F0] bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24]'
-            }`}
-          >
-            <div className="flex items-start gap-2.5">
-              <div
-                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                  cookiesAccepted
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-[#0084FF]/12 text-[#0084FF]'
-                }`}
-              >
-                {cookiesAccepted ? <Check className="h-4 w-4" /> : <Cookie className="h-4 w-4" />}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-[#0F172A] dark:text-white">
-                  Essential cookies & storage
-                </p>
-                <p className="mt-0.5 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                  Helps keep you signed in, save drafts and preferences, and deliver alerts reliably. No ad tracking.
-                </p>
-                {storageBlocked && (
-                  <p className="mt-2 rounded-lg bg-[#FEE2E2] px-2.5 py-1.5 text-xs font-medium text-[#991B1B] dark:bg-[#2B171A] dark:text-[#FCA5A5]">
-                    Your browser appears to be blocking cookies or site storage for this page.
-                  </p>
-                )}
-                {!cookiesAccepted && (
-                  <button
-                    type="button"
-                    disabled={acceptingCookies}
-                    onClick={handleAcceptCookies}
-                    className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-60"
-                  >
-                    <ShieldCheck className="h-4 w-4" />
-                    {acceptingCookies ? 'Saving...' : 'Allow cookies'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Option 2: Add to Home Screen */}
+          {/* Option 1: Add to Home Screen (recommended right after signup) */}
           <div
             className={`rounded-xl border p-3.5 transition-colors ${
               isInstalled
                 ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10'
-                : 'border-[#E2E8F0] bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24]'
+                : 'border-[#0084FF]/35 bg-[#EFF6FF]/60 dark:border-[#0084FF]/40 dark:bg-[#132033]/60'
             }`}
           >
             <div className="flex items-start gap-2.5">
@@ -336,7 +291,7 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                 className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                   isInstalled
                     ? 'bg-emerald-600 text-white'
-                    : 'bg-[#0084FF]/12 text-[#0084FF]'
+                    : 'bg-[#0084FF] text-white'
                 }`}
               >
                 {isInstalled ? <Check className="h-4 w-4" /> : <Smartphone className="h-4 w-4" />}
@@ -349,8 +304,8 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                   {isInstalled
                     ? 'SafeChat is installed on this device.'
                     : isIOS
-                    ? 'Recommended on iPhone and iPad for message and call alerts when closed.'
-                    : 'Opens full screen like an app and keeps alerts reliable even when the browser is closed.'}
+                    ? 'Put SafeChat on your iPhone or iPad Home Screen for fast access and message alerts.'
+                    : 'Install SafeChat on your device for one tap access and reliable message and call alerts.'}
                 </p>
 
                 {!isInstalled && isInstallable && (
@@ -358,10 +313,10 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                     type="button"
                     disabled={installing}
                     onClick={handleInstallApp}
-                    className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F172A] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1E293B] disabled:opacity-50 dark:bg-white dark:text-[#0F172A] dark:hover:bg-[#E2E8F0]"
+                    className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
                   >
                     <Download className="h-4 w-4" />
-                    {installing ? 'Opening prompt...' : 'Add SafeChat to Home Screen'}
+                    {installing ? 'Opening prompt...' : 'Install SafeChat'}
                   </button>
                 )}
 
@@ -388,7 +343,7 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                       <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0084FF]/15 text-[10px] font-bold text-[#0084FF]">
                         3
                       </span>
-                      <span>Open SafeChat from your Home Screen icon</span>
+                      <span>Tap <strong>Add</strong>, then open SafeChat from your Home Screen</span>
                     </li>
                   </ol>
                 )}
@@ -398,15 +353,32 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                     {isInIframe ? (
                       <p className="flex items-start gap-1.5">
                         <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
-                        <span>Open SafeChat in its own browser tab, then choose <strong>Install app</strong> or <strong>Add to Home Screen</strong> from the menu.</span>
+                        <span>Open SafeChat in its own tab, then choose <strong>Install</strong> or <strong>Add to Home Screen</strong> from the menu.</span>
                       </p>
                     ) : isAndroid ? (
-                      <span>
-                        Tap the browser menu (<strong>⋮</strong>) and choose <strong>Add to Home screen</strong> or <strong>Install app</strong>.
-                      </span>
+                      <ol className="space-y-1.5">
+                        <li className="flex items-center gap-2">
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0084FF]/15 text-[10px] font-bold text-[#0084FF]">
+                            1
+                          </span>
+                          <span>Tap the menu button (<strong>⋮</strong>) at the top corner</span>
+                        </li>
+                        <li className="flex items-center gap-2">
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0084FF]/15 text-[10px] font-bold text-[#0084FF]">
+                            2
+                          </span>
+                          <span>Choose <strong>Install SafeChat</strong> or <strong>Add to Home screen</strong></span>
+                        </li>
+                        <li className="flex items-center gap-2">
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0084FF]/15 text-[10px] font-bold text-[#0084FF]">
+                            3
+                          </span>
+                          <span>Confirm to place the icon on your Home Screen</span>
+                        </li>
+                      </ol>
                     ) : (
                       <span>
-                        Click the install icon in your address bar (or browser menu) to add SafeChat to your device.
+                        Click the install icon in the address bar or open the menu to install SafeChat on this device.
                       </span>
                     )}
                   </div>
@@ -419,7 +391,7 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
             </div>
           </div>
 
-          {/* Option 3: Background Notifications */}
+          {/* Option 2: Background Notifications */}
           <div
             className={`rounded-xl border p-3.5 transition-colors ${
               notificationsReady
@@ -443,8 +415,8 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                 </p>
                 <p className="mt-0.5 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
                   {notificationsReady
-                    ? 'You will receive message and call alerts even when the browser is closed.'
-                    : 'Get incoming messages and calls even when SafeChat or your browser is closed.'}
+                    ? 'You will receive message and call alerts even when SafeChat is closed.'
+                    : 'Receive incoming messages and calls even when SafeChat is closed.'}
                 </p>
 
                 {!notificationsReady && (
@@ -486,6 +458,51 @@ export const AppReadinessGate: React.FC<AppReadinessGateProps> = ({
                   <p className="mt-2 text-xs font-medium text-[#475569] dark:text-[#CBD5E1]">
                     {notifMessage}
                   </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Option 3: Essential Cookies & Local Storage */}
+          <div
+            className={`rounded-xl border p-3.5 transition-colors ${
+              cookiesAccepted
+                ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10'
+                : 'border-[#E2E8F0] bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#141A24]'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <div
+                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                  cookiesAccepted
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[#0084FF]/12 text-[#0084FF]'
+                }`}
+              >
+                {cookiesAccepted ? <Check className="h-4 w-4" /> : <Cookie className="h-4 w-4" />}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-[#0F172A] dark:text-white">
+                  Essential cookies & storage
+                </p>
+                <p className="mt-0.5 text-xs leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+                  Helps keep you signed in, save drafts and preferences, and deliver alerts reliably. No ad tracking.
+                </p>
+                {storageBlocked && (
+                  <p className="mt-2 rounded-lg bg-[#FEE2E2] px-2.5 py-1.5 text-xs font-medium text-[#991B1B] dark:bg-[#2B171A] dark:text-[#FCA5A5]">
+                    Cookies or site storage appear to be blocked for this page.
+                  </p>
+                )}
+                {!cookiesAccepted && (
+                  <button
+                    type="button"
+                    disabled={acceptingCookies}
+                    onClick={handleAcceptCookies}
+                    className="mt-3 flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-60"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    {acceptingCookies ? 'Saving...' : 'Allow cookies'}
+                  </button>
                 )}
               </div>
             </div>

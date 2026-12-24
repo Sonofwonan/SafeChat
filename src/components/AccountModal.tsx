@@ -396,11 +396,11 @@ export function AccountModal({
                         type="button"
                         onClick={() => {
                           onClose();
-                          onOpenPlan(currentPlanId === 'free' ? 'plan' : 'status');
+                          onOpenPlan('plan');
                         }}
                         className="mt-1 text-[11px] font-semibold text-[#0084FF] hover:underline"
                       >
-                        {currentPlanId === 'free' ? 'Upgrade plan' : 'View plan and payment status'}
+                        {currentPlanId === 'free' ? 'Upgrade plan' : 'View plan and upgrade'}
                       </button>
                     )}
                   </div>

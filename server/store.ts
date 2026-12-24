@@ -2274,6 +2274,21 @@ export class SafeChatStore {
     }
   }
 
+  public deleteConversationForUser(userId: string, roomId: string): boolean {
+    const cleanRoomId = normalizeRoomCode(roomId);
+    if (!userId || !cleanRoomId) return false;
+    const map = this.conversationsByUserId.get(userId);
+    const hadEntry = Boolean(map?.delete(cleanRoomId));
+    persistence.deleteConversation(userId, cleanRoomId);
+    const grp = this.rooms.get(cleanRoomId);
+    if (grp && (grp.kind === 'group' || isGroupConversationId(cleanRoomId))) {
+      grp.memberIds.delete(userId);
+      grp.adminIds.delete(userId);
+      this.persistRoom(grp);
+    }
+    return hadEntry || Boolean(grp);
+  }
+
   public getUserConversations(userId: string): ConversationItem[] {
     const map = this.conversationsByUserId.get(userId);
     if (!map) return [];

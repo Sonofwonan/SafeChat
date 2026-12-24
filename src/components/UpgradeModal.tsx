@@ -172,6 +172,7 @@ export function UpgradeModal({
       : `Choose a popular gift card or crypto option for ${geo.country} (${geo.currencyCode}). Top crypto: ${recommendedCrypto.label}.`;
 
   const [step, setStep] = useState<'plan' | 'pay' | 'status'>(initialTab);
+  const [payStage, setPayStage] = useState<1 | 2 | 3>(1);
   const [planView, setPlanView] = useState<'cards' | 'compare'>('cards');
   const [selectedPlan, setSelectedPlan] = useState<PlanId>(
     suggestedPlanId === 'free' ? 'pro' : suggestedPlanId
@@ -179,6 +180,7 @@ export function UpgradeModal({
   const [durationMonths, setDurationMonths] = useState<BillingDurationMonths>(3);
   const [selectedMethodId, setSelectedMethodId] = useState<string>(enabledMethods[0]?.id ?? '');
   const [proofCode, setProofCode] = useState('');
+  const [exactAmountConfirmed, setExactAmountConfirmed] = useState(false);
   const [note, setNote] = useState('');
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
@@ -239,6 +241,8 @@ export function UpgradeModal({
   useEffect(() => {
     if (open) {
       setStep(initialTab);
+      setPayStage(1);
+      setExactAmountConfirmed(false);
       setSelectedPlan(suggestedPlanId === 'free' ? 'pro' : suggestedPlanId);
       setErrorMsg(null);
       setSubmittedMsg(null);
@@ -418,12 +422,18 @@ export function UpgradeModal({
         return;
       }
       if (!giftCardPolicyAccepted) {
-        setErrorMsg('Please confirm the card is brand new, unused, and purchased within the last 12 hours.');
+        setErrorMsg('Please confirm the card is brand new, unused, matches the exact amount, and the receipt is from the last 12 hours.');
         return;
       }
-    } else if (activeMethod.requiresProofCode && !proofCode.trim()) {
-      setErrorMsg(`Please enter your ${activeMethod.proofLabel}.`);
-      return;
+    } else {
+      if (activeMethod.requiresProofCode && !proofCode.trim()) {
+        setErrorMsg(`Please enter your ${activeMethod.proofLabel}.`);
+        return;
+      }
+      if (!exactAmountConfirmed) {
+        setErrorMsg('Please confirm that you sent the exact payment amount shown above.');
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -484,6 +494,8 @@ export function UpgradeModal({
       setCardBackImage('');
       setReceiptImage('');
       setGiftCardPolicyAccepted(false);
+      setExactAmountConfirmed(false);
+      setPayStage(1);
       setNote('');
       void loadHistory(true);
       setStep('status');
@@ -547,7 +559,11 @@ export function UpgradeModal({
             <button
               type="button"
               disabled={selectedPlan === 'free' || selectedPlan === currentPlanId}
-              onClick={() => setStep('pay')}
+              onClick={() => {
+                setStep('pay');
+                setPayStage(1);
+                setErrorMsg(null);
+              }}
               className={`rounded-lg py-1.5 text-xs font-semibold transition-colors disabled:opacity-45 ${
                 step === 'pay'
                   ? 'bg-white text-[#1C1E21] shadow-xs dark:bg-[#2A2F3A] dark:text-white'
@@ -853,146 +869,157 @@ export function UpgradeModal({
             </div>
           ) : step === 'pay' ? (
             <div className="space-y-3.5">
-              {/* Selected plan summary bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] px-3.5 py-2.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-[#1C1E21] dark:text-white">
-                    {activePlanObj.name} · {durationMonths} months
-                  </p>
-                  <p className="font-mono text-[11px] font-semibold tabular-nums text-[#0084FF]">
-                    Total: {formatLocalPrice(selectedQuote.total, geo)}
-                    {!isUsd && ` ($${selectedQuote.total} USD)`}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStep('plan')}
-                  className="text-[11px] font-semibold text-[#0084FF] hover:underline"
-                >
-                  Change plan
-                </button>
-              </div>
-
-              {/* Clear simple privacy reason on checkout */}
-              {showPrivacyReason && (
-                <div className="rounded-xl border border-[#16A34A]/30 bg-[#F0FDF4] p-3 text-[11.5px] leading-relaxed text-[#14532D] dark:border-[#16A34A]/30 dark:bg-[#0D2115] dark:text-[#BBF7D0]">
-                  <div className="flex items-start gap-2.5">
-                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
-                    <div>
-                      <p className="font-bold text-[#14532D] dark:text-[#DCFCE7]">
-                        Why we ask for gift cards or crypto
-                      </p>
-                      <p className="mt-0.5">
-                        We do this to protect you. You never have to enter bank details, debit cards, credit cards, or personal information online. Keeping your banking information completely off the internet is the safest way to stay private.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                  Choose how you want to pay
-                </p>
-                <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">{regionNote}</p>
-              </div>
-
-              {enabledMethods.length === 0 ? (
-                <p className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
-                  No payment options are turned on right now. Please check back soon.
-                </p>
-              ) : (
-                <>
-                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
-                  {enabledMethods.map((method) => {
-                    const active = activeMethod?.id === method.id;
-                    const sym = (method.cryptoSymbol || '').toUpperCase();
-                    const isTopCrypto =
-                      method.type === 'crypto' &&
-                      (sym === recommendedCrypto.symbol ||
-                        method.label.toUpperCase().includes(recommendedCrypto.symbol));
-                    const displayBadge = method.badgeText || (isTopCrypto ? 'Popular' : '');
+              {/* Compact step progress inside Checkout */}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 1 as const, label: 'Method' },
+                      { id: 2 as const, label: 'Send exact' },
+                      { id: 3 as const, label: 'Upload proof' },
+                    ]
+                  ).map((item, idx) => {
+                    const current = payStage === item.id;
+                    const done = payStage > item.id;
+                    const canJump =
+                      item.id < payStage ||
+                      (item.id === 2 && Boolean(activeMethod) && (!isGiftCard || Boolean(giftCardBrand))) ||
+                      (item.id === 3 && Boolean(activeMethod) && (!isGiftCard || Boolean(giftCardBrand)));
                     return (
-                      <button
-                        key={method.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedMethodId(method.id);
-                          setProofCode('');
-                        }}
-                        className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                          active
-                            ? 'border-[#0084FF] bg-[#0084FF]/10 text-[#0084FF]'
-                            : 'border-[#E4E6EB] bg-white text-[#1C1E21] hover:bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E5E7EB]'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <PaymentIcon type={method.type} />
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold">{method.label}</p>
-                            <p className="truncate text-[10px] opacity-75">
-                              {method.networkOrRegion}
-                              {method.currencyHint ? ` · ${method.currencyHint}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                        {displayBadge && (
-                          <span className="shrink-0 rounded-md bg-[#0084FF]/12 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-[#0084FF]">
-                            {displayBadge}
+                      <div key={item.id} className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!canJump}
+                          onClick={() => {
+                            setErrorMsg(null);
+                            setPayStage(item.id);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-40 ${
+                            current
+                              ? 'bg-[#0084FF] text-white'
+                              : done
+                              ? 'bg-[#16A34A]/15 text-[#15803D] dark:text-[#4ADE80]'
+                              : 'text-[#65676B] hover:bg-[#E4E6EB]/70 dark:text-[#A0A6AE] dark:hover:bg-[#23272F]'
+                          }`}
+                        >
+                          <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/10 text-[10px] font-bold dark:bg-white/15">
+                            {done ? <Check className="h-2.5 w-2.5" /> : item.id}
                           </span>
-                        )}
-                      </button>
+                          <span>{item.label}</span>
+                        </button>
+                        {idx < 2 && <span className="text-[10px] text-[#CBD5E1] dark:text-[#3B4252]">›</span>}
+                      </div>
                     );
                   })}
                 </div>
+                <span className="hidden font-mono text-[11px] font-bold tabular-nums text-[#0084FF] sm:inline">
+                  {formatLocalPrice(selectedQuote.total, geo)}
+                </span>
+              </div>
 
-                {activeMethod && activeMethod.type === 'gift_card' ? (
-                  <div className="mt-4 space-y-5 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-4 sm:p-5 dark:border-[#2A2E35] dark:bg-[#191C23]">
-                    {/* Policy notice and collapsible photo tips */}
-                    <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] p-3 text-xs text-[#92400E] dark:border-[#F59E0B]/30 dark:bg-[#2A2010] dark:text-[#FDE68A]">
-                      <div className="flex items-start gap-2.5">
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <p className="font-semibold text-[#78350F] dark:text-[#FEF3C7]">
-                            {giftCardCopy.title}
-                          </p>
-                          <p className="text-[11px] leading-relaxed">
-                            Brand new, unused card only, with a clear store receipt from the last 12 hours. {giftCardCopy.currencyNote}
-                          </p>
+              {/* STAGE 1: Choose method (and gift card brand) */}
+              {payStage === 1 && (
+                <div className="space-y-3.5">
+                  {/* Selected plan summary bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E6EB] bg-white px-3.5 py-2.5 dark:border-[#2A2E35] dark:bg-[#111620]">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#1C1E21] dark:text-white">
+                        {activePlanObj.name} · {durationMonths} months
+                      </p>
+                      <p className="font-mono text-[11px] font-semibold tabular-nums text-[#0084FF]">
+                        Exact total: {formatLocalPrice(selectedQuote.total, geo)}
+                        {!isUsd && ` ($${selectedQuote.total} USD)`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStep('plan')}
+                      className="text-[11px] font-semibold text-[#0084FF] hover:underline"
+                    >
+                      Change plan
+                    </button>
+                  </div>
+
+                  {/* Short privacy promise */}
+                  {showPrivacyReason && (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-[#16A34A]/30 bg-[#F0FDF4] px-3 py-2.5 text-[11px] leading-relaxed text-[#14532D] dark:border-[#16A34A]/30 dark:bg-[#0D2115] dark:text-[#BBF7D0]">
+                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]" />
+                      <p>
+                        <strong className="font-semibold">Stay private:</strong> We use gift cards and crypto so you never have to enter bank details or cards online.
+                      </p>
+                    </div>
+                  )}
+
+                  <div>
+                    <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
+                      Choose how you want to pay
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">{regionNote}</p>
+                  </div>
+
+                  {enabledMethods.length === 0 ? (
+                    <p className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                      No payment options are turned on right now. Please check back soon.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
+                      {enabledMethods.map((method) => {
+                        const active = activeMethod?.id === method.id;
+                        const sym = (method.cryptoSymbol || '').toUpperCase();
+                        const isTopCrypto =
+                          method.type === 'crypto' &&
+                          (sym === recommendedCrypto.symbol ||
+                            method.label.toUpperCase().includes(recommendedCrypto.symbol));
+                        const displayBadge = method.badgeText || (isTopCrypto ? 'Popular' : '');
+                        return (
                           <button
+                            key={method.id}
                             type="button"
-                            onClick={() => setShowPhotoTips((v) => !v)}
-                            className="inline-flex items-center gap-1 pt-0.5 text-[11px] font-semibold text-[#B45309] hover:underline dark:text-[#FCD34D]"
+                            onClick={() => {
+                              setSelectedMethodId(method.id);
+                              setProofCode('');
+                              setExactAmountConfirmed(false);
+                              setErrorMsg(null);
+                            }}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                              active
+                                ? 'border-[#0084FF] bg-[#0084FF]/10 text-[#0084FF]'
+                                : 'border-[#E4E6EB] bg-white text-[#1C1E21] hover:bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E5E7EB]'
+                            }`}
                           >
-                            <span>Photo tips (5 quick checks)</span>
-                            {showPhotoTips ? (
-                              <ChevronUp className="h-3.5 w-3.5" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5" />
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <PaymentIcon type={method.type} />
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold">{method.label}</p>
+                                <p className="truncate text-[10px] opacity-75">
+                                  {method.networkOrRegion}
+                                  {method.currencyHint ? ` · ${method.currencyHint}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                            {displayBadge && (
+                              <span className="shrink-0 rounded-md bg-[#0084FF]/12 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-[#0084FF]">
+                                {displayBadge}
+                              </span>
                             )}
                           </button>
-                          {showPhotoTips && (
-                            <ol className="list-decimal space-y-0.5 pl-4 pt-1 text-[11px] leading-relaxed">
-                              <li>Place the card and receipt flat on a plain table.</li>
-                              <li>Use bright indoor light and tilt away from glare.</li>
-                              <li>Keep all 4 corners inside the camera frame.</li>
-                              <li>Scratch the back panel gently so every digit is sharp.</li>
-                              <li>Make sure the store name, total, and purchase time are readable.</li>
-                            </ol>
-                          )}
-                        </div>
-                      </div>
+                        );
+                      })}
                     </div>
+                  )}
 
-                    {/* Step 1: Select card brand */}
-                    <div>
-                      <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                        1. Choose the most popular gift card in {geo.country}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                        {giftCardCopy.subtitle}
-                      </p>
-                      <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {/* If Gift Card selected, pick brand right here before clicking Next */}
+                  {activeMethod && activeMethod.type === 'gift_card' && (
+                    <div className="space-y-2.5 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                      <div>
+                        <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
+                          Pick your gift card brand
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                          Photos below are examples only. On the next step you will see the exact amount to buy.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
                         {GIFT_CARD_BRAND_OPTIONS.map((brand) => {
                           const selected = giftCardBrand === brand.id;
                           const sample = GIFT_CARD_SAMPLE_IMAGES[brand.id];
@@ -1013,21 +1040,21 @@ export function UpgradeModal({
                               <div className="relative aspect-[3/2] w-full overflow-hidden bg-[#EEF1F5] dark:bg-[#0B0E14]">
                                 <img
                                   src={sample.front}
-                                  alt={`${brand.label} sample`}
+                                  alt={`${brand.label} example photo`}
                                   className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                                 />
+                                <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                                  Sample only
+                                </span>
                                 {selected && (
-                                  <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-[#0084FF] text-white shadow-sm">
-                                    <Check className="h-3.5 w-3.5" />
+                                  <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#0084FF] text-white shadow-sm">
+                                    <Check className="h-3 w-3" />
                                   </span>
                                 )}
                               </div>
-                              <div className="px-3 py-2.5">
-                                <p className="text-xs font-bold text-[#1C1E21] dark:text-white">
+                              <div className="px-2 py-2">
+                                <p className="truncate text-[11px] font-bold text-[#1C1E21] dark:text-white">
                                   {brand.label}
-                                </p>
-                                <p className="mt-0.5 text-[10px] leading-snug text-[#65676B] dark:text-[#A0A6AE]">
-                                  {brand.tagline}
                                 </p>
                               </div>
                             </button>
@@ -1035,415 +1062,488 @@ export function UpgradeModal({
                         })}
                       </div>
                     </div>
+                  )}
+                </div>
+              )}
 
-                    {/* Step 2 & 3 only unlock cleanly once a card brand is picked */}
-                    {selectedBrandOption && selectedBrandSamples ? (
-                      <>
-                        {/* Step 2: Sample front & back reference */}
-                        <div className="rounded-xl border border-[#E4E6EB] bg-white p-3.5 dark:border-[#2A2E35] dark:bg-[#111620]">
-                          <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                            2. Sample {selectedBrandOption.label} (what to buy &amp; capture)
-                          </p>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-[#65676B] dark:text-[#A0A6AE]">
-                            {selectedBrandOption.codeHint}
-                          </p>
-                          <div className="mt-3 grid grid-cols-2 gap-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewSample({
-                                  src: selectedBrandSamples.front,
-                                  label: `${selectedBrandOption.label} Sample Front`,
-                                })
-                              }
-                              className="group relative overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F4F6F9] text-left dark:border-[#2A2E35] dark:bg-[#0B0E14]"
-                            >
-                              <img
-                                src={selectedBrandSamples.front}
-                                alt={`${selectedBrandOption.label} sample front`}
-                                className="aspect-[3/2] w-full object-cover"
-                              />
-                              <span className="flex items-center justify-between px-2 py-1.5 text-[10px] font-semibold text-[#1C1E21] dark:text-slate-200">
-                                <span>Sample Front</span>
-                                <ZoomIn className="h-3 w-3 text-[#65676B] group-hover:text-[#0084FF]" />
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewSample({
-                                  src: selectedBrandSamples.back,
-                                  label: `${selectedBrandOption.label} Sample Back`,
-                                })
-                              }
-                              className="group relative overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F4F6F9] text-left dark:border-[#2A2E35] dark:bg-[#0B0E14]"
-                            >
-                              <img
-                                src={selectedBrandSamples.back}
-                                alt={`${selectedBrandOption.label} sample back`}
-                                className="aspect-[3/2] w-full object-cover"
-                              />
-                              <span className="flex items-center justify-between px-2 py-1.5 text-[10px] font-semibold text-[#1C1E21] dark:text-slate-200">
-                                <span>Sample Back (scratch strip)</span>
-                                <ZoomIn className="h-3 w-3 text-[#65676B] group-hover:text-[#0084FF]" />
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Step 3: 3 required scan / upload slots */}
-                        <div className="space-y-2.5">
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                              3. Scan or upload card front, back &amp; receipt
-                            </p>
-                            <span className="inline-flex items-center gap-1 text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
-                              <Clock className="h-3 w-3 text-[#D97706]" />
-                              Receipt must be ≤ 12 hours old
-                            </span>
-                          </div>
-
-                          <input
-                            ref={frontInputRef}
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={(e) => handleSlotFileSelect('front', e)}
-                            className="hidden"
-                          />
-                          <input
-                            ref={backInputRef}
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={(e) => handleSlotFileSelect('back', e)}
-                            className="hidden"
-                          />
-                          <input
-                            ref={receiptInputRef}
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={(e) => handleSlotFileSelect('receipt', e)}
-                            className="hidden"
-                          />
-
-                          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                            {(
-                              [
-                                {
-                                  slot: 'front' as const,
-                                  title: 'Card Front',
-                                  desc: 'Full front inside frame',
-                                  image: cardFrontImage,
-                                  inputRef: frontInputRef,
-                                  clear: () => setCardFrontImage(''),
-                                  icon: 'card' as const,
-                                },
-                                {
-                                  slot: 'back' as const,
-                                  title: 'Card Back',
-                                  desc: 'Scratch strip revealed & sharp',
-                                  image: cardBackImage,
-                                  inputRef: backInputRef,
-                                  clear: () => setCardBackImage(''),
-                                  icon: 'card' as const,
-                                },
-                                {
-                                  slot: 'receipt' as const,
-                                  title: 'Purchase Receipt',
-                                  desc: 'Store, total & date ≤ 12h',
-                                  image: receiptImage,
-                                  inputRef: receiptInputRef,
-                                  clear: () => setReceiptImage(''),
-                                  icon: 'receipt' as const,
-                                },
-                              ]
-                            ).map((item) => {
-                              const done = Boolean(item.image);
-                              const busySlot = uploadingSlot === item.slot;
-                              return (
-                                <div
-                                  key={item.slot}
-                                  className={`flex flex-col rounded-xl border p-3 transition-colors ${
-                                    done
-                                      ? 'border-[#16A34A]/50 bg-[#16A34A]/5 dark:bg-[#16A34A]/10'
-                                      : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#111620]'
-                                  }`}
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="min-w-0">
-                                      <p className="flex items-center gap-1.5 text-xs font-semibold text-[#1C1E21] dark:text-white">
-                                        {item.icon === 'receipt' ? (
-                                          <Receipt className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
-                                        ) : (
-                                          <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
-                                        )}
-                                        <span className="truncate">{item.title}</span>
-                                      </p>
-                                      <p className="mt-0.5 text-[10px] text-[#65676B] dark:text-[#A0A6AE]">
-                                        {item.desc}
-                                      </p>
-                                    </div>
-                                    {done && (
-                                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#16A34A] text-white">
-                                        <Check className="h-3 w-3" />
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {item.image ? (
-                                    <div className="mt-2.5 overflow-hidden rounded-lg border border-[#E4E6EB] bg-black/5 dark:border-[#2A2E35]">
-                                      <img
-                                        src={item.image}
-                                        alt={`${item.title} captured`}
-                                        className="aspect-[3/2] w-full object-cover"
-                                      />
-                                    </div>
-                                  ) : (
-                                    <div className="mt-2.5 flex aspect-[3/2] items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] dark:border-[#2A3342] dark:bg-[#0B0E14] dark:text-[#94A3B8]">
-                                      <span className="flex flex-col items-center gap-1 text-[10px] font-medium">
-                                        <Camera className="h-4 w-4 opacity-70" />
-                                        <span>Not scanned yet</span>
-                                      </span>
-                                    </div>
-                                  )}
-
-                                  <div className="mt-2.5 flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={busySlot}
-                                      onClick={() => setScannerSlot(item.slot)}
-                                      className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#0084FF] px-2 text-[11px] font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
-                                    >
-                                      <Camera className="h-3.5 w-3.5 shrink-0" />
-                                      <span>{done ? 'Rescan' : 'Scan'}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busySlot}
-                                      onClick={() => item.inputRef.current?.click()}
-                                      className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2 text-[11px] font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] disabled:opacity-50 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-slate-100 dark:hover:bg-[#23272F]"
-                                    >
-                                      <Upload className="h-3.5 w-3.5 shrink-0" />
-                                      <span>{busySlot ? '...' : 'Upload'}</span>
-                                    </button>
-                                    {done && (
-                                      <button
-                                        type="button"
-                                        onClick={item.clear}
-                                        className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-[#E4E6EB] text-[#65676B] hover:border-[#DC2626]/40 hover:text-[#DC2626] dark:border-[#2A2E35] dark:text-[#A0A6AE]"
-                                        title={`Remove ${item.title}`}
-                                        aria-label={`Remove ${item.title}`}
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Step 4: Policy confirmation checkbox */}
-                        <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#E4E6EB] bg-white p-3 text-xs text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#111620] dark:text-slate-200">
-                          <input
-                            type="checkbox"
-                            checked={giftCardPolicyAccepted}
-                            onChange={(e) => {
-                              setGiftCardPolicyAccepted(e.target.checked);
-                              setErrorMsg(null);
-                            }}
-                            className="mt-0.5 h-4 w-4 shrink-0 accent-[#0084FF]"
-                          />
-                          <span className="leading-relaxed">
-                            <ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-[#16A34A]" />
-                            I confirm this <strong>{selectedBrandOption.label}</strong> is brand new, has never been used or partially redeemed, and the receipt shows purchase within the last <strong>12 hours</strong>.
-                          </span>
-                        </label>
-
-                        <div>
-                          <label
-                            htmlFor="upgrade-note"
-                            className="mb-1 block text-xs font-medium text-[#65676B] dark:text-[#A0A6AE]"
-                          >
-                            Optional note (e.g. card face value or store name)
-                          </label>
-                          <input
-                            id="upgrade-note"
-                            type="text"
-                            value={note}
-                            onChange={(e) => setNote(e.target.value)}
-                            maxLength={240}
-                            placeholder={roomId ? `Chat ${roomId} upgrade` : 'Any extra details'}
-                            className="min-h-[40px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <p className="rounded-xl border border-dashed border-[#CBD5E1] bg-white/70 px-4 py-5 text-center text-xs text-[#64748B] dark:border-[#2A3342] dark:bg-[#111620]/60 dark:text-[#94A3B8]">
-                        Select Apple, Razer Gold, or Steam above to view sample photos and open the camera scanner.
-                      </p>
-                    )}
-                  </div>
-                ) : activeMethod ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-4 dark:border-[#2A2E35] dark:bg-[#191C23]">
-                    {isCrypto && (cryptoQrDataUrl || cryptoEstimate) && (
-                      <div className="flex flex-col items-center gap-3 rounded-xl border border-[#E4E6EB] bg-white p-3 sm:flex-row sm:items-start dark:border-[#2A2E35] dark:bg-[#111620]">
-                        {cryptoQrDataUrl && (
-                          <div className="shrink-0 rounded-xl bg-white p-1.5 shadow-xs ring-1 ring-[#E4E6EB]">
-                            <img
-                              src={cryptoQrDataUrl}
-                              alt={`${cryptoSymbol} wallet QR code`}
-                              className="h-28 w-28 object-contain"
-                            />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1 space-y-2 text-center sm:text-left">
-                          {cryptoEstimate && (
-                            <div>
-                              <p className="text-[10.5px] font-medium uppercase tracking-wide text-[#65676B] dark:text-[#94A3B8]">
-                                Estimated amount to send
-                              </p>
-                              <div className="mt-0.5 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-                                <span className="font-mono text-base font-bold tabular-nums text-[#1C1E21] dark:text-white">
-                                  {cryptoEstimate} {cryptoSymbol}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={copyCoinAmount}
-                                  className="inline-flex items-center gap-1 rounded-md border border-[#E4E6EB] bg-[#F8F9FB] px-2 py-0.5 text-[10.5px] font-semibold text-[#1C1E21] hover:bg-[#EEF2F7] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
-                                >
-                                  {copiedAmount ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
-                                  <span>{copiedAmount ? 'Copied' : 'Copy amount'}</span>
-                                </button>
-                              </div>
-                              <p className="mt-0.5 text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">
-                                Equals ${selectedQuote.total} USD
-                                {cryptoRates?.source === 'live' ? ' at live rate' : ' at estimated rate'}.
-                              </p>
-                            </div>
-                          )}
-                          <p className="text-[11px] leading-relaxed text-[#65676B] dark:text-[#A0A6AE]">
-                            Scan the QR code with your wallet app or copy the address below, then paste your transaction hash.
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                          Payment instructions · {activeMethod.label}
+              {/* STAGE 2: Exact amount warning & payment instructions */}
+              {payStage === 2 && activeMethod && (
+                <div className="space-y-3.5">
+                  {/* Prominent exact amount warning */}
+                  <div className="rounded-xl border border-[#DC2626]/35 bg-[#FEF2F2] p-3 text-[#7F1D1D] dark:border-[#DC2626]/40 dark:bg-[#2B1517] dark:text-[#FECACA]">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 h-4.5 w-4.5 shrink-0 text-[#DC2626] dark:text-[#F87171]" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-bold text-[#991B1B] dark:text-[#FEE2E2]">
+                          Pay exactly {formatLocalPrice(selectedQuote.total, geo)}
+                          {!isUsd ? ` ($${selectedQuote.total} USD)` : ''}
                         </p>
-                        <p className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-[#65676B] dark:text-[#D5D9DF]">
-                          {activeMethod.instructions || 'Details will appear here once added.'}
+                        <p className="text-[11px] leading-relaxed">
+                          Please pay this exact amount. Paying less than the required amount will delay your payment processing and require an admin to manually review and process it.
                         </p>
                       </div>
-                      {activeMethod.instructions && (
-                        <button
-                          type="button"
-                          onClick={copyInstructions}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#1C1E21] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#14171D] dark:text-white"
-                        >
-                          {copiedAddr ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
-                          <span>{copiedAddr ? 'Copied address' : isCrypto ? 'Copy address' : 'Copy'}</span>
-                        </button>
-                      )}
                     </div>
+                  </div>
 
-                    {isCrypto && (
-                      <div className="rounded-xl border border-[#0084FF]/20 bg-white p-3 dark:border-[#0084FF]/25 dark:bg-[#111620]">
-                        <p className="text-[11.5px] font-bold text-[#1C1E21] dark:text-white">
-                          New to crypto? Quick ways to buy in {geo.country} ({geo.currencyCode})
+                  {activeMethod.type === 'gift_card' && selectedBrandOption && selectedBrandSamples ? (
+                    <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                      <div>
+                        <p className="text-xs font-bold text-[#1C1E21] dark:text-white">
+                          Buy a {selectedBrandOption.label} for {formatLocalPrice(selectedQuote.total, geo)}
+                          {!isUsd ? ` ($${selectedQuote.total} USD)` : ''}
                         </p>
                         <p className="mt-0.5 text-[11px] leading-relaxed text-[#65676B] dark:text-[#A0A6AE]">
-                          Buy {cryptoSymbol || 'crypto'} on a trusted app below or with cash at a nearby ATM, then send it here so your bank or card details never touch SafeChat.
+                          {selectedBrandOption.codeHint} Keep your store receipt from the last 12 hours. {giftCardCopy.currencyNote}
                         </p>
-                        {exchangeGuides.length > 0 && (
-                          <div className="mt-2.5 flex flex-wrap gap-1.5">
-                            {exchangeGuides.map((guide) => (
-                              <a
-                                key={guide.id}
-                                href={guide.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={guide.note || guide.name}
-                                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-2.5 text-[11px] font-semibold text-[#1C1E21] transition-colors hover:border-[#0084FF] hover:text-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-slate-100"
-                              >
-                                <span>{guide.name}</span>
-                                <ExternalLink className="h-3 w-3 opacity-70" />
-                              </a>
-                            ))}
-                          </div>
-                        )}
-                        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[#E4E6EB] pt-2.5 dark:border-[#2A2E35]">
-                          <a
-                            href={googleMapsAtmUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[#0084FF]/10 px-3 text-[11px] font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/15"
+                      </div>
+
+                      <div className="rounded-xl border border-[#E4E6EB] bg-white p-3 dark:border-[#2A2E35] dark:bg-[#111620]">
+                        <p className="text-[11px] font-semibold text-[#1C1E21] dark:text-white">
+                          Sample photos (for guidance only)
+                        </p>
+                        <p className="mt-0.5 text-[10.5px] text-[#B45309] dark:text-[#FCD34D]">
+                          Always buy the exact plan price shown above, never an example amount.
+                        </p>
+                        <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSample({
+                                src: selectedBrandSamples.front,
+                                label: `${selectedBrandOption.label} sample front (example only)`,
+                              })
+                            }
+                            className="group relative overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F4F6F9] text-left dark:border-[#2A2E35] dark:bg-[#0B0E14]"
                           >
-                            <MapPin className="h-3.5 w-3.5" />
-                            <span>Find a nearby crypto ATM</span>
-                          </a>
-                          <a
-                            href="https://coinatmradar.com/"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#65676B] hover:text-[#0084FF] hover:underline dark:text-[#94A3B8]"
+                            <img
+                              src={selectedBrandSamples.front}
+                              alt={`${selectedBrandOption.label} sample front`}
+                              className="aspect-[3/2] w-full object-cover"
+                            />
+                            <span className="flex items-center justify-between px-2 py-1.5 text-[10px] font-semibold text-[#1C1E21] dark:text-slate-200">
+                              <span>Front example</span>
+                              <ZoomIn className="h-3 w-3 text-[#65676B] group-hover:text-[#0084FF]" />
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSample({
+                                src: selectedBrandSamples.back,
+                                label: `${selectedBrandOption.label} sample back (example only)`,
+                              })
+                            }
+                            className="group relative overflow-hidden rounded-lg border border-[#E4E6EB] bg-[#F4F6F9] text-left dark:border-[#2A2E35] dark:bg-[#0B0E14]"
                           >
-                            <span>Check coin fees on Coin ATM Radar</span>
-                            <ExternalLink className="h-2.5 w-2.5" />
-                          </a>
+                            <img
+                              src={selectedBrandSamples.back}
+                              alt={`${selectedBrandOption.label} sample back`}
+                              className="aspect-[3/2] w-full object-cover"
+                            />
+                            <span className="flex items-center justify-between px-2 py-1.5 text-[10px] font-semibold text-[#1C1E21] dark:text-slate-200">
+                              <span>Back example</span>
+                              <ZoomIn className="h-3 w-3 text-[#65676B] group-hover:text-[#0084FF]" />
+                            </span>
+                          </button>
                         </div>
                       </div>
-                    )}
 
-                    <div>
-                      <label
-                        htmlFor="upgrade-proof"
-                        className="mb-1 block text-xs font-medium text-[#1C1E21] dark:text-[#E5E7EB]"
-                      >
-                        {activeMethod.proofLabel}
-                        {activeMethod.requiresProofCode ? ' *' : ' (optional)'}
-                      </label>
-                      <input
-                        id="upgrade-proof"
-                        type="text"
-                        value={proofCode}
-                        onChange={(e) => setProofCode(e.target.value)}
-                        maxLength={200}
-                        placeholder={
-                          activeMethod.type === 'crypto'
-                            ? 'Paste transaction hash'
-                            : activeMethod.type === 'card'
-                            ? 'Enter card payment reference / receipt ID'
-                            : 'Enter payment reference'
-                        }
-                        className="min-h-[42px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
-                      />
+                      <div className="rounded-xl border border-[#F59E0B]/35 bg-[#FFFBEB] p-2.5 text-[11px] text-[#92400E] dark:border-[#F59E0B]/30 dark:bg-[#2A2010] dark:text-[#FDE68A]">
+                        <button
+                          type="button"
+                          onClick={() => setShowPhotoTips((v) => !v)}
+                          className="flex w-full items-center justify-between font-semibold text-[#78350F] dark:text-[#FEF3C7]"
+                        >
+                          <span>Quick photo tips (5 checks)</span>
+                          {showPhotoTips ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {showPhotoTips && (
+                          <ol className="mt-1.5 list-decimal space-y-0.5 pl-4 leading-relaxed">
+                            <li>Place the card and receipt flat on a plain table.</li>
+                            <li>Use bright indoor light and tilt away from glare.</li>
+                            <li>Keep all 4 corners inside the camera frame.</li>
+                            <li>Scratch the back panel gently so every digit is sharp.</li>
+                            <li>Make sure the store name, exact total, and purchase time are readable.</li>
+                          </ol>
+                        )}
+                      </div>
                     </div>
+                  ) : (
+                    <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                      {isCrypto && (cryptoQrDataUrl || cryptoEstimate) && (
+                        <div className="flex flex-col items-center gap-3 rounded-xl border border-[#E4E6EB] bg-white p-3 sm:flex-row sm:items-start dark:border-[#2A2E35] dark:bg-[#111620]">
+                          {cryptoQrDataUrl && (
+                            <div className="shrink-0 rounded-xl bg-white p-1.5 shadow-xs ring-1 ring-[#E4E6EB]">
+                              <img
+                                src={cryptoQrDataUrl}
+                                alt={`${cryptoSymbol} wallet QR code`}
+                                className="h-28 w-28 object-contain"
+                              />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-2 text-center sm:text-left">
+                            {cryptoEstimate && (
+                              <div>
+                                <p className="text-[10.5px] font-medium uppercase tracking-wide text-[#65676B] dark:text-[#94A3B8]">
+                                  Exact estimated amount to send
+                                </p>
+                                <div className="mt-0.5 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                                  <span className="font-mono text-base font-bold tabular-nums text-[#1C1E21] dark:text-white">
+                                    {cryptoEstimate} {cryptoSymbol}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={copyCoinAmount}
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#E4E6EB] bg-[#F8F9FB] px-2 py-0.5 text-[10.5px] font-semibold text-[#1C1E21] hover:bg-[#EEF2F7] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+                                  >
+                                    {copiedAmount ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
+                                    <span>{copiedAmount ? 'Copied' : 'Copy amount'}</span>
+                                  </button>
+                                </div>
+                                <p className="mt-0.5 text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">
+                                  Equals ${selectedQuote.total} USD
+                                  {cryptoRates?.source === 'live' ? ' at live rate' : ' at estimated rate'}.
+                                </p>
+                              </div>
+                            )}
+                            <p className="text-[11px] leading-relaxed text-[#65676B] dark:text-[#A0A6AE]">
+                              Send the exact amount to the address below, then click Next to paste your transaction proof.
+                            </p>
+                          </div>
+                        </div>
+                      )}
 
-                    <div>
-                      <label
-                        htmlFor="upgrade-note"
-                        className="mb-1 block text-xs font-medium text-[#65676B] dark:text-[#A0A6AE]"
-                      >
-                        Optional note
-                      </label>
-                      <input
-                        id="upgrade-note"
-                        type="text"
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        maxLength={240}
-                        placeholder={roomId ? `Chat ${roomId} upgrade` : 'Any extra details'}
-                        className="min-h-[40px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
-                      />
+                      <div className="flex items-start justify-between gap-3 rounded-xl border border-[#E4E6EB] bg-white p-3 dark:border-[#2A2E35] dark:bg-[#111620]">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
+                            {activeMethod.label} details
+                          </p>
+                          <p className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-[#65676B] dark:text-[#D5D9DF]">
+                            {activeMethod.instructions || 'Details will appear here once added.'}
+                          </p>
+                        </div>
+                        {activeMethod.instructions && (
+                          <button
+                            type="button"
+                            onClick={copyInstructions}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-2.5 py-1.5 text-[11px] font-medium text-[#1C1E21] hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+                          >
+                            {copiedAddr ? <Check className="h-3 w-3 text-[#16A34A]" /> : <Copy className="h-3 w-3" />}
+                            <span>{copiedAddr ? 'Copied' : isCrypto ? 'Copy address' : 'Copy'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {isCrypto && (
+                        <div className="rounded-xl border border-[#0084FF]/20 bg-white p-3 dark:border-[#0084FF]/25 dark:bg-[#111620]">
+                          <p className="text-[11.5px] font-bold text-[#1C1E21] dark:text-white">
+                            New to crypto? Quick ways to buy in {geo.country} ({geo.currencyCode})
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-[#65676B] dark:text-[#A0A6AE]">
+                            Buy {cryptoSymbol || 'crypto'} on a trusted app below or with cash at a nearby ATM, then send the exact amount above.
+                          </p>
+                          {exchangeGuides.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {exchangeGuides.map((guide) => (
+                                <a
+                                  key={guide.id}
+                                  href={guide.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={guide.note || guide.name}
+                                  className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-2.5 text-[11px] font-semibold text-[#1C1E21] transition-colors hover:border-[#0084FF] hover:text-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-slate-100"
+                                >
+                                  <span>{guide.name}</span>
+                                  <ExternalLink className="h-3 w-3 opacity-70" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[#E4E6EB] pt-2 dark:border-[#2A2E35]">
+                            <a
+                              href={googleMapsAtmUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-[#0084FF]/10 px-2.5 text-[11px] font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/15"
+                            >
+                              <MapPin className="h-3.5 w-3.5" />
+                              <span>Find a nearby crypto ATM</span>
+                            </a>
+                            <a
+                              href="https://coinatmradar.com/"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#65676B] hover:text-[#0084FF] hover:underline dark:text-[#94A3B8]"
+                            >
+                              <span>Check fees on Coin ATM Radar</span>
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          </div>
+                        </div>
+                      )}
                     </div>
+                  )}
+                </div>
+              )}
+
+              {/* STAGE 3: Upload receipt / proof & confirm */}
+              {payStage === 3 && activeMethod && (
+                <div className="space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] px-3.5 py-2 text-[11px] dark:border-[#2A2E35] dark:bg-[#191C23]">
+                    <span className="font-semibold text-[#1C1E21] dark:text-white">
+                      {selectedBrandOption ? `${selectedBrandOption.label} · ` : ''}
+                      {activeMethod.label}
+                    </span>
+                    <span className="font-mono font-bold tabular-nums text-[#0084FF]">
+                      Exact total: {formatLocalPrice(selectedQuote.total, geo)}
+                      {!isUsd ? ` ($${selectedQuote.total} USD)` : ''}
+                    </span>
                   </div>
-                ) : null}
-              </>
-            )}
+
+                  <div className="flex items-start gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-3 py-2 text-[11px] text-[#92400E] dark:border-[#F59E0B]/30 dark:bg-[#2A2010] dark:text-[#FDE68A]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D97706]" />
+                    <span>
+                      Double check that your payment matches <strong>{formatLocalPrice(selectedQuote.total, geo)}</strong>. Sending less delays approval and requires manual admin review.
+                    </span>
+                  </div>
+
+                  {activeMethod.type === 'gift_card' && selectedBrandOption ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
+                          Upload card front, back, and store receipt
+                        </p>
+                        <span className="inline-flex items-center gap-1 text-[10.5px] text-[#65676B] dark:text-[#A0A6AE]">
+                          <Clock className="h-3 w-3 text-[#D97706]" />
+                          Receipt within 12 hours
+                        </span>
+                      </div>
+
+                      <input
+                        ref={frontInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => handleSlotFileSelect('front', e)}
+                        className="hidden"
+                      />
+                      <input
+                        ref={backInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => handleSlotFileSelect('back', e)}
+                        className="hidden"
+                      />
+                      <input
+                        ref={receiptInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => handleSlotFileSelect('receipt', e)}
+                        className="hidden"
+                      />
+
+                      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                        {(
+                          [
+                            {
+                              slot: 'front' as const,
+                              title: 'Card Front',
+                              desc: 'Full front inside frame',
+                              image: cardFrontImage,
+                              inputRef: frontInputRef,
+                              clear: () => setCardFrontImage(''),
+                              icon: 'card' as const,
+                            },
+                            {
+                              slot: 'back' as const,
+                              title: 'Card Back',
+                              desc: 'Code revealed and sharp',
+                              image: cardBackImage,
+                              inputRef: backInputRef,
+                              clear: () => setCardBackImage(''),
+                              icon: 'card' as const,
+                            },
+                            {
+                              slot: 'receipt' as const,
+                              title: 'Purchase Receipt',
+                              desc: 'Total and date within 12h',
+                              image: receiptImage,
+                              inputRef: receiptInputRef,
+                              clear: () => setReceiptImage(''),
+                              icon: 'receipt' as const,
+                            },
+                          ]
+                        ).map((item) => {
+                          const done = Boolean(item.image);
+                          const busySlot = uploadingSlot === item.slot;
+                          return (
+                            <div
+                              key={item.slot}
+                              className={`flex flex-col rounded-xl border p-2.5 transition-colors ${
+                                done
+                                  ? 'border-[#16A34A]/50 bg-[#16A34A]/5 dark:bg-[#16A34A]/10'
+                                  : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#111620]'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="flex items-center gap-1.5 text-xs font-semibold text-[#1C1E21] dark:text-white">
+                                    {item.icon === 'receipt' ? (
+                                      <Receipt className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                                    ) : (
+                                      <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                                    )}
+                                    <span className="truncate">{item.title}</span>
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] text-[#65676B] dark:text-[#A0A6AE]">
+                                    {item.desc}
+                                  </p>
+                                </div>
+                                {done && (
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#16A34A] text-white">
+                                    <Check className="h-3 w-3" />
+                                  </span>
+                                )}
+                              </div>
+
+                              {item.image ? (
+                                <div className="mt-2 overflow-hidden rounded-lg border border-[#E4E6EB] bg-black/5 dark:border-[#2A2E35]">
+                                  <img
+                                    src={item.image}
+                                    alt={`${item.title} captured`}
+                                    className="aspect-[3/2] w-full object-cover"
+                                  />
+                                </div>
+                              ) : (
+                                <div className="mt-2 flex aspect-[3/2] items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] dark:border-[#2A3342] dark:bg-[#0B0E14] dark:text-[#94A3B8]">
+                                  <span className="flex flex-col items-center gap-1 text-[10px] font-medium">
+                                    <Camera className="h-4 w-4 opacity-70" />
+                                    <span>Not added yet</span>
+                                  </span>
+                                </div>
+                              )}
+
+                              <div className="mt-2 flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busySlot}
+                                  onClick={() => setScannerSlot(item.slot)}
+                                  className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#0084FF] px-2 text-[11px] font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                                >
+                                  <Camera className="h-3.5 w-3.5 shrink-0" />
+                                  <span>{done ? 'Rescan' : 'Scan'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busySlot}
+                                  onClick={() => item.inputRef.current?.click()}
+                                  className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2 text-[11px] font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] disabled:opacity-50 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-slate-100 dark:hover:bg-[#23272F]"
+                                >
+                                  <Upload className="h-3.5 w-3.5 shrink-0" />
+                                  <span>{busySlot ? '...' : 'Upload'}</span>
+                                </button>
+                                {done && (
+                                  <button
+                                    type="button"
+                                    onClick={item.clear}
+                                    className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-[#E4E6EB] text-[#65676B] hover:border-[#DC2626]/40 hover:text-[#DC2626] dark:border-[#2A2E35] dark:text-[#A0A6AE]"
+                                    title={`Remove ${item.title}`}
+                                    aria-label={`Remove ${item.title}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#E4E6EB] bg-white p-3 text-xs text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#111620] dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={giftCardPolicyAccepted}
+                          onChange={(e) => {
+                            setGiftCardPolicyAccepted(e.target.checked);
+                            setErrorMsg(null);
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[#0084FF]"
+                        />
+                        <span className="leading-relaxed">
+                          I confirm this <strong>{selectedBrandOption.label}</strong> matches the exact amount of <strong>{formatLocalPrice(selectedQuote.total, geo)}</strong>, is brand new and unused, and the receipt is from the last <strong>12 hours</strong>.
+                        </span>
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3.5 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                      <div>
+                        <label
+                          htmlFor="upgrade-proof"
+                          className="mb-1 block text-xs font-semibold text-[#1C1E21] dark:text-[#E5E7EB]"
+                        >
+                          {activeMethod.proofLabel}
+                          {activeMethod.requiresProofCode ? ' *' : ' (optional)'}
+                        </label>
+                        <input
+                          id="upgrade-proof"
+                          type="text"
+                          value={proofCode}
+                          onChange={(e) => {
+                            setProofCode(e.target.value);
+                            setErrorMsg(null);
+                          }}
+                          maxLength={200}
+                          placeholder={
+                            activeMethod.type === 'crypto'
+                              ? 'Paste transaction hash'
+                              : activeMethod.type === 'card'
+                              ? 'Enter payment reference or receipt ID'
+                              : 'Enter payment reference'
+                          }
+                          className="min-h-[42px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                        />
+                      </div>
+
+                      <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#E4E6EB] bg-white p-3 text-xs text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#111620] dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={exactAmountConfirmed}
+                          onChange={(e) => {
+                            setExactAmountConfirmed(e.target.checked);
+                            setErrorMsg(null);
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[#0084FF]"
+                        />
+                        <span className="leading-relaxed">
+                          I confirm I sent the exact amount of <strong>{formatLocalPrice(selectedQuote.total, geo)}</strong>
+                          {isCrypto && cryptoEstimate ? ` (${cryptoEstimate} ${cryptoSymbol})` : ''}. Sending less delays approval and requires manual admin review.
+                        </span>
+                      </label>
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="upgrade-note"
+                      className="mb-1 block text-xs font-medium text-[#65676B] dark:text-[#A0A6AE]"
+                    >
+                      Optional note (for example store name or extra details)
+                    </label>
+                    <input
+                      id="upgrade-note"
+                      type="text"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      maxLength={240}
+                      placeholder={roomId ? `Chat ${roomId} upgrade` : 'Any extra details'}
+                      className="min-h-[40px] w-full rounded-lg border border-[#E4E6EB] bg-white px-3.5 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#111318] dark:text-white"
+                    />
+                  </div>
+                </div>
+              )}
 
               {errorMsg && (
                 <p className="text-xs font-medium text-[#DC2626]" role="alert">
@@ -1584,7 +1684,11 @@ export function UpgradeModal({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setStep('pay')}
+                              onClick={() => {
+                                setPayStage(1);
+                                setErrorMsg(null);
+                                setStep('pay');
+                              }}
                               className="shrink-0 font-semibold text-[#0084FF] hover:underline"
                             >
                               Retry payment
@@ -1621,7 +1725,14 @@ export function UpgradeModal({
             {step === 'pay' ? (
               <button
                 type="button"
-                onClick={() => setStep('plan')}
+                onClick={() => {
+                  setErrorMsg(null);
+                  if (payStage > 1) {
+                    setPayStage((prev) => (prev === 3 ? 2 : 1));
+                  } else {
+                    setStep('plan');
+                  }
+                }}
                 className="min-h-[38px] rounded-xl px-3.5 text-xs font-semibold text-[#65676B] transition-colors hover:bg-[#E4E6EB]/70 hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#23272F] dark:hover:text-white"
               >
                 Back
@@ -1640,36 +1751,63 @@ export function UpgradeModal({
               <button
                 type="button"
                 disabled={selectedPlan === currentPlanId || selectedPlan === 'free'}
-                onClick={() => setStep('pay')}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setPayStage(1);
+                  setStep('pay');
+                }}
                 className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Continue to payment ({formatLocalPrice(selectedQuote.total, geo)})
+                Next: Payment ({formatLocalPrice(selectedQuote.total, geo)})
               </button>
             ) : step === 'pay' ? (
-              <button
-                type="button"
-                disabled={
-                  submitting ||
-                  !activeMethod ||
-                  selectedPlan === currentPlanId ||
-                  selectedPlan === 'free' ||
-                  (isGiftCard &&
-                    (!giftCardBrand ||
-                      !cardFrontImage ||
-                      !cardBackImage ||
-                      !receiptImage ||
-                      !giftCardPolicyAccepted))
-                }
-                onClick={handleSubmit}
-                className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {submitting
-                  ? 'Submitting...'
-                  : `Submit ${selectedPlan === 'business' ? 'Plus' : 'Standard'} (${formatLocalPrice(
-                      selectedQuote.total,
-                      geo
-                    )})`}
-              </button>
+              payStage === 1 ? (
+                <button
+                  type="button"
+                  disabled={!activeMethod || (isGiftCard && !giftCardBrand)}
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setPayStage(2);
+                  }}
+                  className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Next: Payment details
+                </button>
+              ) : payStage === 2 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setPayStage(3);
+                  }}
+                  className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
+                >
+                  Next: Upload proof
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    submitting ||
+                    !activeMethod ||
+                    selectedPlan === currentPlanId ||
+                    selectedPlan === 'free' ||
+                    (isGiftCard
+                      ? !giftCardBrand ||
+                        !cardFrontImage ||
+                        !cardBackImage ||
+                        !receiptImage ||
+                        !giftCardPolicyAccepted
+                      : !exactAmountConfirmed || (activeMethod.requiresProofCode && !proofCode.trim()))
+                  }
+                  onClick={handleSubmit}
+                  className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {submitting
+                    ? 'Submitting...'
+                    : `Submit payment (${formatLocalPrice(selectedQuote.total, geo)})`}
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -1748,8 +1886,12 @@ export function UpgradeModal({
             <img
               src={previewSample.src}
               alt={previewSample.label}
-              className="max-h-[70vh] w-full rounded-xl object-contain bg-[#F4F6F9]"
+              className="max-h-[68vh] w-full rounded-xl bg-[#F4F6F9] object-contain"
             />
+            <p className="mt-2 px-1 text-center text-[11px] font-medium text-amber-300">
+              Sample photo only. Always buy your exact plan total ({formatLocalPrice(selectedQuote.total, geo)}
+              {!isUsd ? ` / $${selectedQuote.total} USD` : ''}).
+            </p>
           </div>
         </div>
       )}
