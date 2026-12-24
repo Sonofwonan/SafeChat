@@ -1360,6 +1360,43 @@ export interface AdminAccountSummary {
   updatedAt?: number;
 }
 
+export interface AdminUserSessionInfo {
+  sessionId: string;
+  deviceLabel: string;
+  createdAt: number;
+  lastActiveAt: number;
+  expiresAt: number;
+}
+
+export interface AdminUserDetail {
+  account: AdminAccountSummary;
+  security: {
+    hasRecoveryKey: boolean;
+    loginFailures: number;
+    lockedUntil: number | null;
+    pushDeviceCount: number;
+    pushDevices: Array<{ host: string; updatedAt: number }>;
+    sessions: AdminUserSessionInfo[];
+    strikes: number;
+  };
+  privacy: UserPrivacySettings;
+  blockedUsers: BlockedContactEntry[];
+  rooms: Array<{
+    id: string;
+    kind: ConversationKind;
+    title: string;
+    memberCount: number;
+    onlineCount: number;
+    messageCount: number;
+    locked: boolean;
+    planId: PlanId;
+    lastActivityAt: number;
+  }>;
+  upgrades: UpgradeRequest[];
+  reports: SpamReportEntry[];
+  audit: AuditEntry[];
+}
+
 export interface AdminRoomSummary {
   id: string;
   kind: ConversationKind;

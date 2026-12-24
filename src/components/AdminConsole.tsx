@@ -52,6 +52,7 @@ import type {
   PlanId,
   RateLimitConfig,
   RoomPublicState,
+  SpamReportStatus,
   SubscriptionPlan,
   SupportThread,
   SupportThreadSummary,
@@ -72,6 +73,7 @@ import {
 } from '../../shared/types';
 import { formatTime, getWsUrl } from '../lib/ws';
 import { Avatar } from './Avatar';
+import { AdminUserControlCenter } from './AdminUserControlCenter';
 import { DisplaySettingsTab } from './DisplaySettingsTab';
 
 type AdminTab =
@@ -1218,7 +1220,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     userId: string,
     userName: string,
     action: 'mute' | 'unmute' | 'restrict' | 'unrestrict' | 'kick' | 'ban' | 'plan',
-    extra?: { minutes?: number; planId?: PlanId }
+    extra?: { minutes?: number; planId?: PlanId; reason?: string }
   ) {
     try {
       if (action === 'mute') {
@@ -1243,7 +1245,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       } else if (action === 'ban') {
         await adminFetch(`/api/admin/users/${encodeURIComponent(userId)}/ban`, {
           method: 'POST',
-          body: JSON.stringify({ userName, reason: banReasonDraft.trim() || 'Violated SafeChat rules' }),
+          body: JSON.stringify({ userName, reason: extra?.reason || banReasonDraft.trim() || 'Violated SafeChat rules' }),
         });
         showToast(`Banned ${userName}.`);
       } else if (action === 'plan' && extra?.planId) {
@@ -2723,7 +2725,14 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                 {filteredRequests.map((req) => (
                                   <tr key={req.id}>
                                     <td className="px-4 py-3">
-                                      <p className="font-semibold text-[#1C1E21] dark:text-white">{req.userName}</p>
+                                      <button
+                                        type="button"
+                                        onClick={() => openClientProfileByUserId(req.userId)}
+                                        className="text-left font-semibold text-[#1C1E21] hover:text-[#0084FF] hover:underline dark:text-white dark:hover:text-[#60A5FA]"
+                                        title={`Open User Control Center for ${req.userName}`}
+                                      >
+                                        {req.userName}
+                                      </button>
                                       <p className="text-[11px] text-[#65676B] dark:text-[#8E95A0]">
                                         {formatTime(req.createdAt)}
                                         {req.roomId ? ` · ${req.roomId}` : ''}
@@ -2907,15 +2916,22 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                           <div className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
                             {filteredPaid.map((acc) => (
                               <div key={acc.userId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
-                                <div className="flex min-w-0 items-center gap-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openAccountEditor(acc)}
+                                  className="flex min-w-0 items-center gap-2.5 text-left"
+                                  title={`Open User Control Center for ${acc.username || acc.fullName}`}
+                                >
                                   <Avatar name={acc.username || acc.fullName} color={acc.avatarColor} imageUrl={acc.avatarUrl} size="sm" />
                                   <div className="min-w-0">
-                                    <p className="truncate font-semibold text-[#1C1E21] dark:text-white">{acc.username || acc.fullName}</p>
+                                    <p className="truncate font-semibold text-[#1C1E21] hover:text-[#0084FF] dark:text-white dark:hover:text-[#60A5FA]">
+                                      {acc.username || acc.fullName}
+                                    </p>
                                     <p className="font-mono text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
                                       {formatSafeNumber(acc.safeNumber)} · {acc.online ? 'Online' : 'Offline'}
                                     </p>
                                   </div>
-                                </div>
+                                </button>
                                 <select
                                   value={acc.planId}
                                   disabled={planBusyUserId === acc.userId}
@@ -4723,445 +4739,44 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
           </div>
         </div>
       )}
-      {/* Client Profile & Individual Settings Slide-Over Drawer */}
+      {/* Dedicated User Control Center */}
       {editingAccount && (() => {
         const liveAcc = snapshot?.accounts.find((a) => a.userId === editingAccount.userId) ?? editingAccount;
-        const isMuted = Boolean(liveAcc.mutedUntil && liveAcc.mutedUntil > Date.now());
-        const globalCamObs = snapshot?.settings.cameraObsEnabled !== false;
-        const globalUploaded = snapshot?.settings.uploadedVideoEnabled !== false;
-        const globalRes = snapshot?.settings.resolutionToggleEnabled !== false;
         return (
-          <div
-            className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Profile settings for ${liveAcc.username}`}
-            onClick={() => setEditingAccount(null)}
-          >
-            <div
-              className="safechat-scroll flex h-full w-full max-w-md flex-col overflow-y-auto border-l border-[#E4E6EB] bg-white shadow-2xl dark:border-[#2A2E35] dark:bg-[#111318]"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Drawer Header */}
-              <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[#E4E6EB] bg-white px-5 py-4 dark:border-[#2A2E35] dark:bg-[#111318]">
-                <div className="min-w-0">
-                  <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[#65676B] dark:text-[#8E95A0]">
-                    Client Profile
-                  </p>
-                  <h3 className="truncate font-display text-base font-bold text-[#1C1E21] dark:text-white">
-                    {liveAcc.fullName || liveAcc.username}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingAccount(null)}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26] dark:hover:text-white"
-                  aria-label="Close client profile"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="flex-1 space-y-5 p-5 text-xs">
-                {/* Summary Card */}
-                <div className="rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
-                  <div className="flex items-center gap-3">
-                    <Avatar
-                      name={liveAcc.username}
-                      color={liveAcc.avatarColor}
-                      imageUrl={liveAcc.avatarUrl}
-                      size="lg"
-                      online={liveAcc.online}
-                      showPresence
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-display text-sm font-bold text-[#1C1E21] dark:text-white">
-                        {liveAcc.username}
-                      </p>
-                      <div className="mt-0.5 flex items-center gap-1.5">
-                        <span className="font-mono text-xs font-semibold tabular-nums text-[#0084FF]">
-                          {formatSafeNumber(liveAcc.safeNumber)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => copyProofCode(formatSafeNumber(liveAcc.safeNumber))}
-                          className="rounded p-0.5 text-[#65676B] hover:bg-[#E4E6EB] dark:text-[#A0A6AE] dark:hover:bg-[#23272F]"
-                          title="Copy SafeChat number"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                      </div>
-                      <p className="mt-1 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
-                        {liveAcc.banned
-                          ? `Banned · ${liveAcc.banReason || 'Policy violation'}`
-                          : liveAcc.restricted
-                          ? 'Restricted from messaging'
-                          : isMuted
-                          ? 'Muted temporarily'
-                          : liveAcc.online
-                          ? 'Online now'
-                          : 'Offline'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-3.5 grid grid-cols-3 gap-2 border-t border-[#E4E6EB] pt-3 text-center dark:border-[#2A2E35]">
-                    <div>
-                      <p className="font-mono text-sm font-bold tabular-nums text-[#1C1E21] dark:text-white">
-                        {liveAcc.messagesSentToday}
-                      </p>
-                      <p className="text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">Msgs today</p>
-                    </div>
-                    <div>
-                      <p className="font-mono text-sm font-bold tabular-nums text-[#1C1E21] dark:text-white">
-                        {liveAcc.conversationCount}
-                      </p>
-                      <p className="text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">Chats</p>
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold capitalize text-[#1C1E21] dark:text-white">
-                        {liveAcc.planId === 'business' ? 'Plus' : liveAcc.planId === 'pro' ? 'Standard' : 'Free'}
-                      </p>
-                      <p className="text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">Plan</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Individual Feature Access (pushes live to client UI) */}
-                <div className="space-y-2.5 rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
-                  <div>
-                    <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#1C1E21] dark:text-white">
-                      Feature controls
-                    </h4>
-                    <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
-                      Changes apply live to this client immediately.
-                    </p>
-                  </div>
-
-                  {!globalCamObs && (
-                    <div className="rounded-lg border border-[#D97706]/30 bg-[#D97706]/10 px-2.5 py-2 text-[11px] text-[#92400E] dark:text-[#FBBF24]">
-                      Camera &amp; OBS is currently turned off globally in Overview.
-                    </div>
-                  )}
-
-                  {[
-                    {
-                      key: 'cameraObsEnabled' as const,
-                      label: 'Camera & OBS settings',
-                      desc: 'Allows the 5-click hidden panel & virtual camera controls',
-                      Icon: Camera,
-                      value: accountEditDraft.cameraObsEnabled,
-                      disabledByParent: !globalCamObs,
-                    },
-                    {
-                      key: 'uploadedVideoEnabled' as const,
-                      label: 'Uploaded video calls',
-                      desc: 'Allows pre-uploading and streaming video clips during calls',
-                      Icon: Film,
-                      value: accountEditDraft.uploadedVideoEnabled,
-                      disabledByParent: !globalCamObs || !globalUploaded || !accountEditDraft.cameraObsEnabled,
-                    },
-                    {
-                      key: 'resolutionToggleEnabled' as const,
-                      label: 'Landscape / portrait toggle',
-                      desc: 'Allows switching call display orientation (16:9 / 9:16)',
-                      Icon: SlidersHorizontal,
-                      value: accountEditDraft.resolutionToggleEnabled,
-                      disabledByParent: !globalCamObs || !globalRes || !accountEditDraft.cameraObsEnabled,
-                    },
-                  ].map(({ key, label, desc, Icon, value, disabledByParent }) => (
-                    <button
-                      key={key}
-                      type="button"
-                      disabled={featureBusyKey === key}
-                      onClick={() => void handleToggleAccountFeature(liveAcc, key, label)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors disabled:opacity-60 ${
-                        value && !disabledByParent
-                          ? 'border-[#0084FF]/40 bg-[#0084FF]/5 dark:bg-[#0084FF]/10'
-                          : 'border-[#E4E6EB] bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <Icon
-                          className={`mt-0.5 h-4 w-4 shrink-0 ${
-                            value && !disabledByParent ? 'text-[#0084FF]' : 'text-[#65676B] dark:text-[#8E95A0]'
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">{label}</p>
-                          <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
-                            {disabledByParent ? 'Blocked by global or Camera & OBS setting' : desc}
-                          </p>
-                        </div>
-                      </div>
-                      <span
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                          value ? 'bg-[#0084FF]' : 'bg-[#CBD5E1] dark:bg-[#334155]'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                            value ? 'translate-x-4.5' : 'translate-x-0.5'
-                          }`}
-                        />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Individual Inactivity Timeout Control (pushes live to client session) */}
-                <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2">
-                      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#0084FF]" />
-                      <div>
-                        <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#1C1E21] dark:text-white">
-                          Inactivity timeout
-                        </h4>
-                        <p className="mt-0.5 text-[11px] text-[#65676B] dark:text-[#8E95A0]">
-                          Sign out this account after being idle. Applies immediately.
-                        </p>
-                      </div>
-                    </div>
-                    <span className="shrink-0 rounded-full bg-[#0084FF]/10 px-2 py-0.5 text-[10.5px] font-semibold text-[#0084FF]">
-                      {accountEditDraft.idleTimeoutMinutes === 0
-                        ? 'Never'
-                        : accountEditDraft.idleTimeoutMinutes === DEFAULT_IDLE_TIMEOUT_MINUTES
-                        ? `${DEFAULT_IDLE_TIMEOUT_MINUTES}m default`
-                        : formatIdleTimeoutShort(accountEditDraft.idleTimeoutMinutes)}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {[
-                      { label: '5m', value: 5 },
-                      { label: '10m', value: 10 },
-                      { label: '20m', value: 20 },
-                      { label: '30m', value: 30 },
-                      { label: '1h', value: 60 },
-                      { label: '6h', value: 360 },
-                      { label: '24h', value: 1440 },
-                      { label: 'Never', value: 0 },
-                    ].map((opt) => {
-                      const active = accountEditDraft.idleTimeoutMinutes === opt.value;
-                      return (
-                        <button
-                          key={opt.label}
-                          type="button"
-                          disabled={timeoutBusy}
-                          onClick={() => void handleSetAccountIdleTimeout(liveAcc, opt.value)}
-                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
-                            active
-                              ? 'border-[#0084FF] bg-[#0084FF] text-white'
-                              : 'border-[#E4E6EB] bg-[#F8F9FB] text-[#1C1E21] hover:border-[#0084FF]/50 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E4E6EB]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <div className="relative flex-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={MAX_IDLE_TIMEOUT_MINUTES}
-                        step={1}
-                        value={customTimeoutInput}
-                        onChange={(e) => setCustomTimeoutInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            const parsed = Number(customTimeoutInput);
-                            void handleSetAccountIdleTimeout(liveAcc, parsed);
-                          }
-                        }}
-                        placeholder="Custom minutes (0 = Never)"
-                        aria-label="Custom inactivity timeout in minutes"
-                        className="w-full rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-1.5 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={timeoutBusy || customTimeoutInput.trim() === ''}
-                      onClick={() => void handleSetAccountIdleTimeout(liveAcc, Number(customTimeoutInput))}
-                      className="shrink-0 rounded-lg border border-[#0084FF] bg-[#0084FF]/10 px-3 py-1.5 text-[11px] font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF] hover:text-white disabled:opacity-50"
-                    >
-                      Apply min
-                    </button>
-                  </div>
-                  <p className="text-[10.5px] text-[#65676B] dark:text-[#8E95A0]">
-                    Current setting: {formatIdleTimeoutLabel(accountEditDraft.idleTimeoutMinutes)}
-                    {accountEditDraft.idleTimeoutMinutes === 0
-                      ? ' (stays signed in until manual sign out).'
-                      : ' of inactivity.'}{' '}
-                    Enter 0 for Never or 1 to {MAX_IDLE_TIMEOUT_MINUTES} minutes.
-                  </p>
-                </div>
-
-                {/* Editable Profile Details Form */}
-                <form
-                  onSubmit={handleSaveAccountEdit}
-                  className="space-y-3 rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]"
-                >
-                  <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#1C1E21] dark:text-white">
-                    Profile details
-                  </h4>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">Full name</span>
-                      <input
-                        type="text"
-                        value={accountEditDraft.fullName}
-                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, fullName: e.target.value })}
-                        className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">Display name</span>
-                      <input
-                        type="text"
-                        value={accountEditDraft.username}
-                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, username: e.target.value })}
-                        className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">Country</span>
-                      <input
-                        type="text"
-                        value={accountEditDraft.country}
-                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, country: e.target.value })}
-                        className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">City / Town</span>
-                      <input
-                        type="text"
-                        value={accountEditDraft.town}
-                        onChange={(e) => setAccountEditDraft({ ...accountEditDraft, town: e.target.value })}
-                        className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                      />
-                    </label>
-                  </div>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">About</span>
-                    <input
-                      type="text"
-                      value={accountEditDraft.about}
-                      onChange={(e) => setAccountEditDraft({ ...accountEditDraft, about: e.target.value })}
-                      className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                    />
-                  </label>
-                  <div className="flex items-center justify-between gap-2">
-                    <select
-                      value={accountEditDraft.planId}
-                      onChange={(e) =>
-                        setAccountEditDraft({ ...accountEditDraft, planId: e.target.value as PlanId })
-                      }
-                      className="min-h-[36px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
-                    >
-                      <option value="free">Free</option>
-                      <option value="pro">Standard</option>
-                      <option value="business">Plus</option>
-                    </select>
-                    <label className="inline-flex items-center gap-1.5 text-[#1C1E21] dark:text-[#E5E7EB]">
-                      <input
-                        type="checkbox"
-                        checked={accountEditDraft.restricted}
-                        onChange={(e) =>
-                          setAccountEditDraft({ ...accountEditDraft, restricted: e.target.checked })
-                        }
-                        className="h-4 w-4 accent-[#DC2626]"
-                      />
-                      <span>Restrict messaging</span>
-                    </label>
-                  </div>
-                  <button
-                    type="submit"
-                    className="flex min-h-[38px] w-full items-center justify-center rounded-lg bg-[#0084FF] px-4 font-semibold text-white hover:bg-[#0073E0]"
-                  >
-                    Save profile
-                  </button>
-                </form>
-
-                {/* Quick Account Moderation Actions */}
-                <div className="space-y-2 rounded-xl border border-[#E4E6EB] bg-white p-4 dark:border-[#2A2E35] dark:bg-[#14171D]">
-                  <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#1C1E21] dark:text-white">
-                    Account actions
-                  </h4>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setResetPasswordTarget(liveAcc);
-                        setResetPasswordValue('');
-                      }}
-                      className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#E4E6EB] px-2.5 font-semibold text-[#1C1E21] hover:bg-[#F5F6F8] dark:border-[#2A2E35] dark:text-white dark:hover:bg-[#1C1F26]"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" />
-                      <span>Reset password</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleUserAction(
-                          liveAcc.userId,
-                          liveAcc.username,
-                          isMuted ? 'unmute' : 'mute',
-                          isMuted ? undefined : { minutes: 10 }
-                        )
-                      }
-                      className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#D97706]/35 bg-[#D97706]/10 px-2.5 font-semibold text-[#B45309] hover:bg-[#D97706]/15 dark:text-[#FBBF24]"
-                    >
-                      {isMuted ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                      <span>{isMuted ? 'Unmute' : 'Mute 10m'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleForceLogoutAccount(liveAcc)}
-                      className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#E4E6EB] px-2.5 font-semibold text-[#1C1E21] hover:bg-[#F5F6F8] dark:border-[#2A2E35] dark:text-white dark:hover:bg-[#1C1F26]"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      <span>Force sign-out</span>
-                    </button>
-                    {liveAcc.banned ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleUnban(liveAcc.userId)}
-                        className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#16A34A]/40 bg-[#16A34A]/10 px-2.5 font-semibold text-[#15803D] hover:bg-[#16A34A]/15 dark:text-[#4ADE80]"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>Unban</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleUserAction(liveAcc.userId, liveAcc.username, 'ban')}
-                        className="inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#DC2626]/35 bg-[#DC2626]/10 px-2.5 font-semibold text-[#DC2626] hover:bg-[#DC2626]/15"
-                      >
-                        <Ban className="h-3.5 w-3.5" />
-                        <span>Ban user</span>
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleDeleteAccount(liveAcc);
-                      setEditingAccount(null);
-                    }}
-                    className="mt-1 flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#DC2626]/30 text-[11px] font-semibold text-[#DC2626] hover:bg-[#DC2626]/10"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete account permanently</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <AdminUserControlCenter
+            account={liveAcc}
+            globalSettings={snapshot?.settings}
+            adminFetch={adminFetch}
+            showToast={showToast}
+            onClose={() => setEditingAccount(null)}
+            onRefreshSnapshot={() => refreshSnapshot()}
+            onResetPassword={(acc) => {
+              setResetPasswordTarget(acc);
+              setResetPasswordValue('');
+            }}
+            onForceLogout={handleForceLogoutAccount}
+            onDeleteAccount={handleDeleteAccount}
+            onUserAction={handleUserAction}
+            onUnban={handleUnban}
+            onResolveUpgrade={resolveUpgrade}
+            onUpdateReportStatus={async (id: string, status: SpamReportStatus) => {
+              try {
+                await adminFetch(`/api/admin/reports/${encodeURIComponent(id)}/status`, {
+                  method: 'POST',
+                  body: JSON.stringify({ status }),
+                });
+                showToast(`Report marked as ${status}.`);
+                await refreshSnapshot();
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Could not update report.', 'error');
+              }
+            }}
+            onOpenRoom={(roomId) => {
+              setTab('monitor');
+              setSelectedRoomId(roomId);
+            }}
+            onCopy={copyProofCode}
+          />
         );
       })()}
 

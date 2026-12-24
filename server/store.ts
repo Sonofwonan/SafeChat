@@ -5,6 +5,8 @@ import type {
   AdminKPIs,
   AdminRoomSummary,
   AdminSnapshot,
+  AdminUserDetail,
+  AdminUserSessionInfo,
   AuditEntry,
   AuditSeverity,
   BanEntry,
@@ -3208,6 +3210,190 @@ export class SafeChatStore {
       return true;
     }
     return false;
+  }
+
+  public getAdminUserDetail(userId: string): AdminUserDetail | null {
+    const acc = this.accountsByUserId.get(userId);
+    if (!acc) return null;
+    const now = Date.now();
+    const ban = this.bans.get(userId);
+    let online = false;
+    let mutedUntil: number | null = null;
+
+    const rooms: AdminUserDetail['rooms'] = [];
+    for (const room of this.rooms.values()) {
+      const isMember = room.members.has(userId) || room.memberIds.has(userId);
+      const member = room.members.get(userId);
+      if (member?.online) online = true;
+      if (member?.mutedUntil && member.mutedUntil > now) {
+        mutedUntil = Math.max(mutedUntil ?? 0, member.mutedUntil);
+      }
+      if (!isMember) continue;
+
+      let displayTitle = room.title;
+      if (room.kind === 'direct' && !displayTitle) {
+        const pair = getDirectNumbersFromId(room.id);
+        if (pair) {
+          const uA = this.userIdBySafeNumber.get(pair[0]);
+          const uB = this.userIdBySafeNumber.get(pair[1]);
+          const nA = uA ? this.accountsByUserId.get(uA)?.username : pair[0];
+          const nB = uB ? this.accountsByUserId.get(uB)?.username : pair[1];
+          displayTitle = `${nA ?? pair[0]} ↔ ${nB ?? pair[1]}`;
+        }
+      }
+      const onlineCount = Array.from(room.members.values()).filter((m) => m.online).length;
+      rooms.push({
+        id: room.id,
+        kind: room.kind,
+        title: displayTitle || room.id,
+        memberCount: room.kind === 'group' ? Math.max(room.memberIds.size, room.members.size) : Math.max(2, room.members.size),
+        onlineCount,
+        messageCount: room.messages.length,
+        locked: room.locked,
+        planId: room.planId,
+        lastActivityAt: room.lastActivityAt,
+      });
+    }
+    rooms.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+
+    const flags = this.getUserFeatureFlags(userId);
+    const account: AdminAccountSummary = {
+      userId: acc.userId,
+      fullName: acc.fullName,
+      username: acc.username,
+      safeNumber: acc.safeNumber,
+      country: acc.country,
+      town: acc.town,
+      dateOfBirth: acc.dateOfBirth,
+      about: acc.about,
+      avatarColor: acc.avatarColor,
+      avatarUrl: acc.avatarUrl || '',
+      planId: this.getUserPlanId(userId),
+      restricted: this.isUserRestricted(userId),
+      cameraObsEnabled: flags.cameraObsEnabled,
+      uploadedVideoEnabled: flags.uploadedVideoEnabled,
+      resolutionToggleEnabled: flags.resolutionToggleEnabled,
+      idleTimeoutMinutes: this.getUserIdleTimeoutMinutes(userId),
+      mutedUntil,
+      banned: Boolean(ban),
+      banReason: ban?.reason,
+      online,
+      messagesSentToday: this.getDailyCount(userId),
+      conversationCount: this.getUserConversations(userId).length,
+      createdAt: acc.createdAt,
+      updatedAt: acc.updatedAt,
+    };
+
+    const sessions: AdminUserSessionInfo[] = [];
+    for (const [th, sess] of this.userSessions.entries()) {
+      if (sess.userId !== userId) continue;
+      if (now > sess.expiresAt) {
+        this.userSessions.delete(th);
+        persistence.deleteSession(th);
+        continue;
+      }
+      sessions.push({
+        sessionId: th.slice(0, 16),
+        deviceLabel: sess.deviceLabel || 'Web browser',
+        createdAt: sess.createdAt,
+        lastActiveAt: sess.lastActiveAt ?? sess.createdAt,
+        expiresAt: sess.expiresAt,
+      });
+    }
+    sessions.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+
+    const sec = this.userSecurityMeta.get(userId);
+    const failState = this.loginFailures.get(acc.safeNumber);
+    const pushSubs = this.pushSubscriptionsByUser.get(userId) ?? [];
+    const pushDevices = pushSubs.map((sub) => {
+      let host = 'Push service';
+      try {
+        host = new URL(sub.endpoint).hostname || host;
+      } catch {
+        // Keep fallback
+      }
+      return { host, updatedAt: sub.updatedAt || now };
+    });
+
+    const upgrades = this.upgradeRequests
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((r) => ({ ...r }));
+
+    const reports = this.spamReports
+      .filter((r) => r.reportedUserId === userId || r.reporterUserId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((r) => ({ ...r }));
+
+    const lowerName = acc.username.toLowerCase();
+    const audit = this.auditLog
+      .filter((entry) => {
+        const hay = `${entry.actor} ${entry.summary} ${entry.roomId ?? ''}`.toLowerCase();
+        return (
+          hay.includes(userId.toLowerCase()) ||
+          hay.includes(acc.safeNumber.toLowerCase()) ||
+          (lowerName.length >= 3 && hay.includes(lowerName))
+        );
+      })
+      .slice(0, 40)
+      .map((entry) => ({ ...entry }));
+
+    return {
+      account,
+      security: {
+        hasRecoveryKey: Boolean(sec?.recoveryKeyHash),
+        loginFailures: failState?.count ?? 0,
+        lockedUntil: failState && failState.lockedUntil > now ? failState.lockedUntil : null,
+        pushDeviceCount: pushSubs.length,
+        pushDevices,
+        sessions,
+        strikes: this.userStrikes.get(userId) ?? 0,
+      },
+      privacy: this.getUserPrivacySettings(userId),
+      blockedUsers: [...(sec?.blockedUsers ?? [])],
+      rooms,
+      upgrades,
+      reports,
+      audit,
+    };
+  }
+
+  public adminUnlockLogin(userId: string): boolean {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return false;
+    this.loginFailures.delete(account.safeNumber);
+    this.addAudit('auth', 'info', 'Admin', `Cleared sign-in lockout for ${account.username} (${account.safeNumber}).`);
+    return true;
+  }
+
+  public adminClearRecoveryKey(userId: string): boolean {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return false;
+    const sec = this.userSecurityMeta.get(userId) ?? { blockedUsers: [] };
+    sec.recoveryKeyHash = undefined;
+    sec.recoveryKeySalt = undefined;
+    this.userSecurityMeta.set(userId, sec);
+    this.persistUserSecurityMeta();
+    this.addAudit('account', 'warning', 'Admin', `Cleared recovery key for ${account.username} (${account.safeNumber}).`);
+    return true;
+  }
+
+  public adminClearPushSubscriptions(userId: string): number {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return 0;
+    const count = (this.pushSubscriptionsByUser.get(userId) ?? []).length;
+    this.pushSubscriptionsByUser.delete(userId);
+    this.persistPushSubscriptions();
+    this.addAudit('account', 'info', 'Admin', `Cleared ${count} push notification device(s) for ${account.username}.`);
+    return count;
+  }
+
+  public adminClearStrikes(userId: string): boolean {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return false;
+    this.userStrikes.set(userId, 0);
+    this.addAudit('moderation', 'info', 'Admin', `Cleared moderation strikes for ${account.username}.`);
+    return true;
   }
 
   public adminForceLogoutAllUsers(): number {

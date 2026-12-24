@@ -3202,6 +3202,120 @@ app.post('/api/admin/accounts/:userId/logout', requireAdmin, (req: Request, res:
   res.json({ ok: true });
 });
 
+app.get('/api/admin/accounts/:userId/detail', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const detail = store.getAdminUserDetail(userId);
+  if (!detail) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  res.json({ detail });
+});
+
+app.post('/api/admin/accounts/:userId/unlock-login', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  if (!store.adminUnlockLogin(userId)) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/accounts/:userId/clear-recovery-key', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  if (!store.adminClearRecoveryKey(userId)) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  const updatedProfile = store.getOwnerProfile(userId);
+  if (updatedProfile) {
+    sendInboxEvent(userId, { type: 'profile:updated', profile: updatedProfile });
+    const sockets = userSockets.get(userId);
+    if (sockets) {
+      for (const s of sockets) {
+        safeSend(s.ws, { type: 'profile:updated', profile: updatedProfile });
+      }
+    }
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/accounts/:userId/clear-push', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const removed = store.adminClearPushSubscriptions(userId);
+  scheduleAdminSnapshot();
+  res.json({ ok: true, removed });
+});
+
+app.post('/api/admin/accounts/:userId/sessions/:sessionId/revoke', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const sessionId = String(req.params.sessionId ?? '').trim();
+  const result = store.revokeUserSessionById(userId, sessionId);
+  if (!result.ok) {
+    res.status(404).json({ error: result.error });
+    return;
+  }
+  store.addAudit('auth', 'warning', 'Admin', `Revoked a session for user ${userId}.`);
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/accounts/:userId/clear-strikes', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  if (!store.adminClearStrikes(userId)) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true });
+});
+
+app.patch('/api/admin/accounts/:userId/privacy', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const result = store.updateUserPrivacySettings(userId, req.body ?? {});
+  if (!result.ok) {
+    res.status(404).json({ error: result.error });
+    return;
+  }
+  store.addAudit('account', 'info', 'Admin', `Updated privacy settings for ${result.profile.username}.`);
+  sendInboxEvent(userId, { type: 'profile:updated', profile: result.profile });
+  const sockets = userSockets.get(userId);
+  if (sockets) {
+    for (const s of sockets) {
+      safeSend(s.ws, { type: 'profile:updated', profile: result.profile });
+    }
+  }
+  for (const room of store.rooms.values()) {
+    if (room.members.has(userId) || room.memberIds.has(userId)) {
+      pushRoomState(room.id);
+    }
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true, privacy: result.privacy });
+});
+
+app.delete('/api/admin/accounts/:userId/blocked/:targetUserId', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const targetUserId = String(req.params.targetUserId);
+  const result = store.unblockUser(userId, targetUserId);
+  if (!result.ok) {
+    res.status(404).json({ error: result.error });
+    return;
+  }
+  store.addAudit('account', 'info', 'Admin', `Removed a blocked contact from ${result.profile.username}'s block list.`);
+  sendInboxEvent(userId, { type: 'profile:updated', profile: result.profile });
+  const sockets = userSockets.get(userId);
+  if (sockets) {
+    for (const s of sockets) {
+      safeSend(s.ws, { type: 'profile:updated', profile: result.profile });
+    }
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true, blockedUsers: result.blockedUsers });
+});
+
 app.delete('/api/admin/accounts/:userId', requireAdmin, (req: Request, res: Response) => {
   const userId = String(req.params.userId);
   disconnectUser(userId, 'user:banned', 'Your account was deleted by an administrator.');
