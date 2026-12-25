@@ -711,7 +711,8 @@ export const persistence = {
       | 'statusUpdates'
       | 'supportThreads'
       | 'cryptoExchangeGuides'
-      | 'auditLog',
+      | 'auditLog'
+      | 'userForensics',
     value:
       | GlobalSettings
       | RateLimitConfig

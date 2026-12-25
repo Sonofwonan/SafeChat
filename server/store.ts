@@ -41,6 +41,8 @@ import type {
   SyncedStarredMessage,
   ThemeId,
   UpgradeRequest,
+  UserForensicRecord,
+  UserForensicSummary,
   UserPrivacySettings,
   UserProfile,
   UserUpgradeHistoryItem,
@@ -487,6 +489,8 @@ export class SafeChatStore {
     { cameraObsEnabled: boolean; uploadedVideoEnabled: boolean; resolutionToggleEnabled: boolean }
   >();
   private userIdleTimeouts = new Map<string, number>(); // userId -> minutes (0 = never expire)
+  private userForensics = new Map<string, UserForensicRecord[]>();
+  private forensicsPersistTimer: ReturnType<typeof setTimeout> | null = null;
   private userPrivacySettings = new Map<string, UserPrivacySettings>();
   private userSecurityMeta = new Map<
     string,
@@ -890,6 +894,22 @@ export class SafeChatStore {
           );
         })
         .slice(0, MAX_AUDIT_ENTRIES);
+    }
+
+    this.userForensics.clear();
+    const rawForensics = data.settingsMap.userForensics;
+    if (rawForensics && typeof rawForensics === 'object') {
+      for (const [uid, list] of Object.entries(rawForensics as Record<string, unknown>)) {
+        if (!Array.isArray(list)) continue;
+        const cleaned = list
+          .filter((item): item is UserForensicRecord => {
+            if (!item || typeof item !== 'object') return false;
+            const r = item as Partial<UserForensicRecord>;
+            return typeof r.id === 'string' && typeof r.eventType === 'string' && typeof r.timestamp === 'number';
+          })
+          .slice(0, 40);
+        if (cleaned.length > 0) this.userForensics.set(uid, cleaned);
+      }
     }
 
     this.persistenceReady = true;
@@ -3310,6 +3330,7 @@ export class SafeChatStore {
       conversationCount: this.getUserConversations(userId).length,
       createdAt: acc.createdAt,
       updatedAt: acc.updatedAt,
+      ...this.getForensicSummaryFields(userId),
     };
 
     const sessions: AdminUserSessionInfo[] = [];
@@ -3383,6 +3404,7 @@ export class SafeChatStore {
       upgrades,
       reports,
       audit,
+      forensics: this.getUserForensics(userId),
     };
   }
 
@@ -3458,6 +3480,9 @@ export class SafeChatStore {
     }
     if (this.pushSubscriptionsByUser.delete(userId)) {
       this.persistPushSubscriptions();
+    }
+    if (this.userForensics.delete(userId)) {
+      this.schedulePersistForensics();
     }
     for (const room of this.rooms.values()) {
       if (room.kind === 'group' && room.memberIds.has(userId)) {
@@ -3551,6 +3576,58 @@ export class SafeChatStore {
     if (next.length === this.adminPushSubscriptions.length) return;
     this.adminPushSubscriptions = next;
     persistence.saveSetting('adminPushSubscriptions', this.adminPushSubscriptions);
+  }
+
+  private schedulePersistForensics(): void {
+    if (this.forensicsPersistTimer) return;
+    this.forensicsPersistTimer = setTimeout(() => {
+      this.forensicsPersistTimer = null;
+      const out: Record<string, UserForensicRecord[]> = {};
+      for (const [uid, list] of this.userForensics.entries()) {
+        if (this.accountsByUserId.has(uid) && list.length > 0) {
+          out[uid] = list.slice(0, 40);
+        }
+      }
+      persistence.saveSetting('userForensics', out);
+    }, 1500);
+  }
+
+  public recordUserForensic(userId: string, record: Omit<UserForensicRecord, 'id'>): UserForensicRecord {
+    const entry: UserForensicRecord = {
+      ...record,
+      id: this.makeSimpleId('frn'),
+    };
+    const prev = this.userForensics.get(userId) ?? [];
+    this.userForensics.set(userId, [entry, ...prev].slice(0, 40));
+    this.schedulePersistForensics();
+    return entry;
+  }
+
+  public getUserForensics(userId: string): UserForensicSummary {
+    const history = this.userForensics.get(userId) ?? [];
+    return {
+      latest: history[0],
+      history,
+    };
+  }
+
+  private getForensicSummaryFields(userId: string): {
+    lastIp?: string;
+    lastLocation?: string;
+    lastDevice?: string;
+    lastFingerprint?: string;
+  } {
+    const latest = this.userForensics.get(userId)?.[0];
+    if (!latest) return {};
+    const loc = [latest.city, latest.region, latest.postal].filter(Boolean).join(', ');
+    const lastLocation = [loc, latest.country].filter(Boolean).join(' · ') || undefined;
+    const lastDevice = [latest.os, latest.browser].filter(Boolean).join(' · ') || latest.deviceType || undefined;
+    return {
+      lastIp: latest.ip || undefined,
+      lastLocation,
+      lastDevice,
+      lastFingerprint: latest.fingerprint || undefined,
+    };
   }
 
   public removeConversationFromAllUsers(roomId: string): void {
@@ -4029,6 +4106,7 @@ export class SafeChatStore {
         conversationCount: this.getUserConversations(acc.userId).length,
         createdAt: acc.createdAt,
         updatedAt: acc.updatedAt,
+        ...this.getForensicSummaryFields(acc.userId),
       };
     });
 

@@ -9,11 +9,15 @@ import {
   Check,
   Clock,
   Copy,
+  Cpu,
   CreditCard,
   Film,
+  Fingerprint,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
+  MapPin,
   MessageSquare,
   RefreshCw,
   Shield,
@@ -39,6 +43,7 @@ import type {
   PlanId,
   PrivacyAudience,
   SpamReportStatus,
+  UserForensicEventType,
   UserPrivacySettings,
 } from '../../shared/types';
 import {
@@ -118,6 +123,37 @@ function planLabel(planId: PlanId): string {
   if (planId === 'business') return 'Plus';
   if (planId === 'pro') return 'Standard';
   return 'Free';
+}
+
+function formatForensicEventLabel(type: UserForensicEventType): string {
+  switch (type) {
+    case 'register':
+      return 'Account Created';
+    case 'login':
+      return 'Signed In';
+    case 'online':
+      return 'Came Online';
+    case 'logout':
+      return 'Signed Out';
+    case 'profile_update':
+      return 'Profile Updated';
+    case 'recovery_key':
+      return 'Recovery Key';
+    case 'upgrade_request':
+      return 'Payment Request';
+    case 'support_message':
+      return 'Support Message';
+    case 'report':
+      return 'Safety Report';
+    case 'group_create':
+      return 'Created Group';
+    case 'group_join':
+      return 'Joined Group';
+    case 'call_start':
+      return 'Started Call';
+    default:
+      return type;
+  }
 }
 
 export function AdminUserControlCenter({
@@ -292,6 +328,8 @@ export function AdminUserControlCenter({
   }
 
   const security = detail?.security;
+  const forensics = detail?.forensics;
+  const latestForensic = forensics?.latest;
   const privacy = detail?.privacy;
   const blockedUsers = detail?.blockedUsers ?? [];
   const rooms = detail?.rooms ?? [];
@@ -396,6 +434,12 @@ export function AdminUserControlCenter({
                   <Copy className="h-3 w-3" />
                 </button>
                 <span>Joined {formatDateTime(liveAcc.createdAt)}</span>
+                {(liveAcc.lastLocation || liveAcc.lastDevice || liveAcc.lastIp) && (
+                  <span className="inline-flex items-center gap-1 rounded bg-[#0084FF]/10 px-1.5 py-0.5 text-[10.5px] font-medium text-[#0084FF]">
+                    <MapPin className="h-3 w-3" />
+                    {[liveAcc.lastLocation || liveAcc.lastIp, liveAcc.lastDevice].filter(Boolean).join(' · ')}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1005,6 +1049,242 @@ export function AdminUserControlCenter({
                         </button>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Device Forensics & Location History (Admin-only) */}
+              <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-5 py-3.5 dark:border-[#2A2E35]">
+                  <div className="flex items-center gap-2">
+                    <Fingerprint className="h-4 w-4 text-[#0084FF]" />
+                    <div>
+                      <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                        Device Forensics &amp; Location History
+                      </h3>
+                      <p className="text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                        Admin-only IP geolocation, browser fingerprint, hardware signals, and activity trail.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-[#F0F2F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#65676B] dark:bg-[#1C1F26] dark:text-[#A0A6AE]">
+                    {forensics?.history.length ?? 0} event{(forensics?.history.length ?? 0) === 1 ? '' : 's'}
+                  </span>
+                </div>
+
+                {!latestForensic ? (
+                  <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#8E95A0]">
+                    No forensic telemetry recorded for this account yet. It populates automatically on signup, sign-in, presence, and activity.
+                  </p>
+                ) : (
+                  <div className="space-y-4 p-5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {/* IP Address */}
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                          <Globe className="h-3.5 w-3.5" />
+                          Latest IP Address
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-bold text-[#1C1E21] dark:text-white">
+                            {latestForensic.ip || 'Unknown'}
+                          </span>
+                          {latestForensic.ip && (
+                            <button
+                              type="button"
+                              onClick={() => onCopy(latestForensic.ip)}
+                              className="text-[#0084FF] hover:opacity-80"
+                              title="Copy IP address"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          {latestForensic.isp || 'ISP unknown'}
+                        </p>
+                      </div>
+
+                      {/* Exact Location */}
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                          <MapPin className="h-3.5 w-3.5" />
+                          City / Region / ZIP
+                        </div>
+                        <p className="mt-1 truncate text-xs font-bold text-[#1C1E21] dark:text-white">
+                          {[latestForensic.city, latestForensic.region, latestForensic.postal]
+                            .filter(Boolean)
+                            .join(', ') || latestForensic.country || 'Unknown'}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          {latestForensic.country}
+                          {latestForensic.timezone ? ` · ${latestForensic.timezone}` : ''}
+                        </p>
+                      </div>
+
+                      {/* Fingerprint Hash */}
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                          <Fingerprint className="h-3.5 w-3.5" />
+                          Browser Fingerprint
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-bold text-[#1C1E21] dark:text-white">
+                            {latestForensic.fingerprint || 'Unavailable'}
+                          </span>
+                          {latestForensic.fingerprint && (
+                            <button
+                              type="button"
+                              onClick={() => onCopy(latestForensic.fingerprint!)}
+                              className="text-[#0084FF] hover:opacity-80"
+                              title="Copy fingerprint hash"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          Captured {formatRelative(latestForensic.timestamp)}
+                        </p>
+                      </div>
+
+                      {/* Device & OS */}
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                          <Smartphone className="h-3.5 w-3.5" />
+                          Browser &amp; OS
+                        </div>
+                        <p className="mt-1 truncate text-xs font-bold text-[#1C1E21] dark:text-white">
+                          {[latestForensic.browser, latestForensic.os].filter(Boolean).join(' · ') || 'Unknown'}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          {[latestForensic.deviceType, latestForensic.platform, latestForensic.language]
+                            .filter(Boolean)
+                            .join(' · ') || '—'}
+                        </p>
+                      </div>
+
+                      {/* Hardware Signals */}
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                          <Cpu className="h-3.5 w-3.5" />
+                          Hardware &amp; Screen
+                        </div>
+                        <p className="mt-1 truncate text-xs font-bold text-[#1C1E21] dark:text-white">
+                          {latestForensic.screen || 'Screen unknown'}
+                          {latestForensic.colorDepth ? ` (${latestForensic.colorDepth}-bit)` : ''}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          {[
+                            latestForensic.hardwareConcurrency ? `${latestForensic.hardwareConcurrency} cores` : '',
+                            latestForensic.deviceMemory ? `${latestForensic.deviceMemory} GB RAM` : '',
+                            typeof latestForensic.touchPoints === 'number' ? `${latestForensic.touchPoints} touch` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || 'No hardware details'}
+                        </p>
+                      </div>
+
+                      {/* Coordinates */}
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                          <MapPin className="h-3.5 w-3.5" />
+                          Coordinates (Approx.)
+                        </div>
+                        {typeof latestForensic.lat === 'number' && typeof latestForensic.lon === 'number' ? (
+                          <div className="mt-1 flex items-center justify-between gap-2">
+                            <span className="truncate font-mono text-xs font-bold text-[#1C1E21] dark:text-white">
+                              {latestForensic.lat.toFixed(4)}, {latestForensic.lon.toFixed(4)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onCopy(`${latestForensic.lat}, ${latestForensic.lon}`)}
+                              className="text-[#0084FF] hover:opacity-80"
+                              title="Copy coordinates"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="mt-1 text-xs font-bold text-[#65676B] dark:text-[#8E95A0]">Unavailable</p>
+                        )}
+                        <p className="mt-0.5 truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">
+                          Last event: {formatForensicEventLabel(latestForensic.eventType)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Raw User Agent */}
+                    {latestForensic.userAgent && (
+                      <div className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#65676B] dark:text-[#8E95A0]">
+                            Raw User-Agent
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onCopy(latestForensic.userAgent)}
+                            className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#0084FF] hover:underline"
+                          >
+                            <Copy className="h-3 w-3" />
+                            Copy UA
+                          </button>
+                        </div>
+                        <p className="mt-1 break-all font-mono text-[11px] text-[#1C1E21] dark:text-[#D1D5DB]">
+                          {latestForensic.userAgent}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* History Timeline */}
+                    {forensics && forensics.history.length > 0 && (
+                      <div className="overflow-x-auto rounded-lg border border-[#E4E6EB] dark:border-[#2A2E35]">
+                        <table className="w-full min-w-[640px] border-collapse text-left text-[11px]">
+                          <thead className="bg-[#F5F6F8] text-[10.5px] uppercase tracking-wide text-[#65676B] dark:bg-[#1C1F26] dark:text-[#8E95A0]">
+                            <tr>
+                              <th className="px-3 py-2 font-semibold">Event</th>
+                              <th className="px-3 py-2 font-semibold">Time</th>
+                              <th className="px-3 py-2 font-semibold">IP</th>
+                              <th className="px-3 py-2 font-semibold">Location</th>
+                              <th className="px-3 py-2 font-semibold">Device</th>
+                              <th className="px-3 py-2 font-semibold">FP</th>
+                              <th className="px-3 py-2 font-semibold">Note</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                            {forensics.history.map((rec) => {
+                              const loc =
+                                [rec.city, rec.region, rec.postal].filter(Boolean).join(', ') || rec.country || '—';
+                              return (
+                                <tr key={rec.id} className="hover:bg-[#F8F9FB] dark:hover:bg-[#191C23]">
+                                  <td className="whitespace-nowrap px-3 py-2 font-semibold text-[#1C1E21] dark:text-white">
+                                    {formatForensicEventLabel(rec.eventType)}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-[#65676B] dark:text-[#A0A6AE]">
+                                    {formatDateTime(rec.timestamp)}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 font-mono text-[#1C1E21] dark:text-[#D1D5DB]">
+                                    {rec.ip || '—'}
+                                  </td>
+                                  <td className="max-w-[180px] truncate px-3 py-2 text-[#65676B] dark:text-[#A0A6AE]" title={`${loc} (${rec.country})`}>
+                                    {loc}
+                                  </td>
+                                  <td className="max-w-[160px] truncate px-3 py-2 text-[#65676B] dark:text-[#A0A6AE]">
+                                    {[rec.os, rec.browser].filter(Boolean).join(' · ') || '—'}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 font-mono text-[#65676B] dark:text-[#8E95A0]">
+                                    {rec.fingerprint ? rec.fingerprint.slice(0, 8) : '—'}
+                                  </td>
+                                  <td className="max-w-[200px] truncate px-3 py-2 text-[#65676B] dark:text-[#8E95A0]" title={rec.note || ''}>
+                                    {rec.note || '—'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

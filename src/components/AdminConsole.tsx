@@ -3985,7 +3985,12 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                 {formatSafeNumber(acc.safeNumber)}
                               </td>
                               <td className="px-4 py-2.5 text-[#65676B] dark:text-[#A0A6AE]">
-                                {[acc.town, acc.country].filter(Boolean).join(', ') || 'None'}
+                                <p className="truncate">{[acc.town, acc.country].filter(Boolean).join(', ') || 'None'}</p>
+                                {(acc.lastLocation || acc.lastIp) && (
+                                  <p className="truncate font-mono text-[10px] text-[#0084FF]">
+                                    {[acc.lastLocation, acc.lastIp].filter(Boolean).join(' · ')}
+                                  </p>
+                                )}
                               </td>
                               <td className="px-4 py-2.5">
                                 <select

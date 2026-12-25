@@ -13,6 +13,7 @@ import type {
   BillingDurationMonths,
   ChatMessage,
   DisappearingTimer,
+  ClientFingerprintPayload,
   GeoLocationInfo,
   GeoRegionGroup,
   PaymentMethodType,
@@ -21,6 +22,7 @@ import type {
   RoomMember,
   SpamReportStatus,
   ThemeId,
+  UserForensicEventType,
 } from './shared/types.ts';
 import {
   AVATAR_COLORS,
@@ -914,7 +916,30 @@ function safeDecodeCity(val: unknown): string {
   }
 }
 
-function getHeaderCountry(req: Request): { code: string; city: string } | null {
+interface ForensicGeoDetail {
+  ip: string;
+  country: string;
+  countryCode: string;
+  region?: string;
+  city?: string;
+  postal?: string;
+  timezone?: string;
+  isp?: string;
+  lat?: number;
+  lon?: number;
+}
+
+const forensicGeoCache = new Map<string, { detail: ForensicGeoDetail; expiresAt: number }>();
+const lastOnlineAlertByUser = new Map<string, number>();
+const lastCallAlertByRoom = new Map<string, number>();
+
+function getHeaderGeoDetails(req: Request): {
+  code: string;
+  city: string;
+  region: string;
+  postal: string;
+  timezone: string;
+} | null {
   const countryCandidates = [
     req.headers['cf-ipcountry'],
     req.headers['x-vercel-ip-country'],
@@ -924,31 +949,84 @@ function getHeaderCountry(req: Request): { code: string; city: string } | null {
     const val = (Array.isArray(raw) ? raw[0] : raw ?? '').trim().toUpperCase();
     if (/^[A-Z]{2}$/.test(val) && val !== 'XX' && val !== 'T1') {
       const city = safeDecodeCity(req.headers['cf-ipcity'] ?? req.headers['x-vercel-ip-city'] ?? '');
-      return { code: val, city };
+      const region = safeDecodeCity(req.headers['cf-region'] ?? req.headers['x-vercel-ip-country-region'] ?? '');
+      const postal = safeDecodeCity(req.headers['cf-postal-code'] ?? '');
+      const timezone = safeDecodeCity(req.headers['cf-timezone'] ?? '');
+      return { code: val, city, region, postal, timezone };
     }
   }
   return null;
 }
 
-async function resolveClientGeo(req: Request): Promise<GeoLocationInfo> {
-  const headerGeo = getHeaderCountry(req);
-  if (headerGeo) {
-    return buildGeoLocationInfo({
-      countryCode: headerGeo.code,
-      city: headerGeo.city,
-      detectedFromIp: true,
-    });
-  }
+function parseUaDetails(rawUa: string): { browser: string; os: string; deviceType: string } {
+  const ua = rawUa || '';
+  let browser = 'Unknown browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = 'Opera';
+  else if (/SamsungBrowser/i.test(ua)) browser = 'Samsung Internet';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
 
-  const ip = extractClientIp(req);
-  if (!isPublicIp(ip)) {
-    return DEFAULT_GEO_INFO;
-  }
+  let os = 'Unknown OS';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows NT/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  const deviceType = /iPad|Tablet/i.test(ua)
+    ? 'Tablet'
+    : /Mobi|Android|iPhone|iPod/i.test(ua)
+    ? 'Mobile'
+    : 'Desktop';
+
+  return { browser, os, deviceType };
+}
+
+function sanitizeClientFingerprint(raw: unknown): ClientFingerprintPayload {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const safeStr = (v: unknown, max: number) => (typeof v === 'string' ? sanitizeText(v, max) : undefined);
+  const safeNum = (v: unknown, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : undefined;
+  return {
+    fingerprint: safeStr(obj.fingerprint, 64),
+    platform: safeStr(obj.platform, 64),
+    language: safeStr(obj.language, 32),
+    screen: safeStr(obj.screen, 40),
+    timezone: safeStr(obj.timezone, 64),
+    hardwareConcurrency: safeNum(obj.hardwareConcurrency, 256),
+    deviceMemory: safeNum(obj.deviceMemory, 1024),
+    touchPoints: safeNum(obj.touchPoints, 64),
+    colorDepth: safeNum(obj.colorDepth, 128),
+    userAgent: safeStr(obj.userAgent, 300),
+  };
+}
+
+async function resolveDetailedGeoFromIp(ip: string, headerFallback?: ReturnType<typeof getHeaderGeoDetails>): Promise<ForensicGeoDetail> {
+  const base: ForensicGeoDetail = {
+    ip: ip || 'unknown',
+    country: headerFallback ? buildGeoLocationInfo({ countryCode: headerFallback.code }).country : 'Unknown',
+    countryCode: headerFallback?.code || '',
+    region: headerFallback?.region || undefined,
+    city: headerFallback?.city || undefined,
+    postal: headerFallback?.postal || undefined,
+    timezone: headerFallback?.timezone || undefined,
+  };
+  if (!isPublicIp(ip)) return base;
 
   const now = Date.now();
-  const cached = geoCache.get(ip);
+  const cached = forensicGeoCache.get(ip);
   if (cached && cached.expiresAt > now) {
-    return cached.info;
+    return {
+      ...cached.detail,
+      region: cached.detail.region || base.region,
+      city: cached.detail.city || base.city,
+      postal: cached.detail.postal || base.postal,
+      timezone: cached.detail.timezone || base.timezone,
+    };
   }
 
   try {
@@ -957,35 +1035,141 @@ async function resolveClientGeo(req: Request): Promise<GeoLocationInfo> {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(3000),
     });
-    if (!response.ok) return DEFAULT_GEO_INFO;
-    const data = (await response.json()) as {
-      success?: boolean;
-      country_code?: unknown;
-      country?: unknown;
-      city?: unknown;
+    if (!response.ok) return base;
+    const data = (await response.json()) as Record<string, unknown>;
+    if (!data || data.success === false) return base;
+    const conn = (data.connection && typeof data.connection === 'object' ? data.connection : {}) as Record<string, unknown>;
+    const tz = (data.timezone && typeof data.timezone === 'object' ? data.timezone : {}) as Record<string, unknown>;
+    const detail: ForensicGeoDetail = {
+      ip,
+      countryCode: typeof data.country_code === 'string' ? data.country_code.trim().toUpperCase() : base.countryCode,
+      country: typeof data.country === 'string' ? sanitizeText(data.country, 64) : base.country,
+      region: typeof data.region === 'string' ? sanitizeText(data.region, 64) : base.region,
+      city: typeof data.city === 'string' ? sanitizeText(data.city, 64) : base.city,
+      postal: typeof data.postal === 'string' ? sanitizeText(data.postal, 24) : base.postal,
+      timezone: typeof tz.id === 'string' ? sanitizeText(tz.id, 64) : base.timezone,
+      isp: typeof conn.isp === 'string' ? sanitizeText(conn.isp, 96) : typeof conn.org === 'string' ? sanitizeText(conn.org, 96) : undefined,
+      lat: typeof data.latitude === 'number' && Number.isFinite(data.latitude) ? Number(data.latitude.toFixed(4)) : undefined,
+      lon: typeof data.longitude === 'number' && Number.isFinite(data.longitude) ? Number(data.longitude.toFixed(4)) : undefined,
     };
-    if (!data || data.success === false || typeof data.country_code !== 'string') {
-      return DEFAULT_GEO_INFO;
+    if (forensicGeoCache.size >= GEO_CACHE_MAX_ENTRIES) {
+      const oldestKey = forensicGeoCache.keys().next().value;
+      if (oldestKey) forensicGeoCache.delete(oldestKey);
     }
-    const code = data.country_code.trim().toUpperCase();
-    if (!/^[A-Z]{2}$/.test(code)) return DEFAULT_GEO_INFO;
+    forensicGeoCache.set(ip, { detail, expiresAt: now + GEO_CACHE_TTL_MS });
+    return detail;
+  } catch {
+    return base;
+  }
+}
 
-    const info = buildGeoLocationInfo({
-      countryCode: code,
-      countryName: typeof data.country === 'string' ? sanitizeText(data.country, 64) : undefined,
-      city: typeof data.city === 'string' ? sanitizeText(data.city, 64) : '',
+function captureForensicFromReq(
+  req: Request | http.IncomingMessage | { headers: Record<string, unknown>; socket?: { remoteAddress?: string } },
+  userId: string,
+  eventType: UserForensicEventType,
+  rawClientFp?: unknown,
+  note?: string,
+  onReady?: (summary: { location: string; ip: string; device: string }) => void
+): void {
+  const expressReq = req as Request;
+  const ip = extractClientIp(expressReq);
+  const headerGeo = getHeaderGeoDetails(expressReq);
+  const clientFp = sanitizeClientFingerprint(rawClientFp);
+  const uaHeader = typeof expressReq.headers['user-agent'] === 'string' ? expressReq.headers['user-agent'] : '';
+  const userAgent = sanitizeText(uaHeader || clientFp.userAgent || '', 300);
+  const uaDetails = parseUaDetails(userAgent);
+  const deviceSummary = `${uaDetails.os} · ${uaDetails.browser}`;
+
+  void (async () => {
+    const geo = await resolveDetailedGeoFromIp(ip, headerGeo);
+    store.recordUserForensic(userId, {
+      eventType,
+      timestamp: Date.now(),
+      ip: geo.ip,
+      country: geo.country,
+      countryCode: geo.countryCode || undefined,
+      region: geo.region,
+      city: geo.city,
+      postal: geo.postal,
+      timezone: geo.timezone || clientFp.timezone,
+      isp: geo.isp,
+      lat: geo.lat,
+      lon: geo.lon,
+      userAgent,
+      browser: uaDetails.browser,
+      os: uaDetails.os,
+      deviceType: uaDetails.deviceType,
+      language: clientFp.language,
+      platform: clientFp.platform,
+      screen: clientFp.screen,
+      hardwareConcurrency: clientFp.hardwareConcurrency,
+      deviceMemory: clientFp.deviceMemory,
+      touchPoints: clientFp.touchPoints,
+      colorDepth: clientFp.colorDepth,
+      fingerprint: clientFp.fingerprint,
+      note: note ? sanitizeText(note, 180) : undefined,
+    });
+    scheduleAdminSnapshot();
+    const locParts = [geo.city, geo.region, geo.postal].filter(Boolean).join(', ');
+    const location = [locParts, geo.country !== 'Unknown' ? geo.country : ''].filter(Boolean).join(' · ') || 'Unknown location';
+    onReady?.({ location, ip: geo.ip, device: deviceSummary });
+  })();
+}
+
+async function resolveClientGeo(req: Request): Promise<GeoLocationInfo> {
+  const headerGeo = getHeaderGeoDetails(req);
+  const ip = extractClientIp(req);
+  const now = Date.now();
+  const cached = isPublicIp(ip) ? geoCache.get(ip) : undefined;
+  if (cached && cached.expiresAt > now) {
+    return cached.info;
+  }
+
+  // If CDN headers already provide both city and postal code, use immediately
+  if (headerGeo && headerGeo.city && headerGeo.postal) {
+    return buildGeoLocationInfo({
+      countryCode: headerGeo.code,
+      region: headerGeo.region,
+      city: headerGeo.city,
+      postal: headerGeo.postal,
+      timezone: headerGeo.timezone,
       detectedFromIp: true,
     });
-
-    if (geoCache.size >= GEO_CACHE_MAX_ENTRIES) {
-      const oldestKey = geoCache.keys().next().value;
-      if (oldestKey) geoCache.delete(oldestKey);
-    }
-    geoCache.set(ip, { info, expiresAt: now + GEO_CACHE_TTL_MS });
-    return info;
-  } catch {
-    return DEFAULT_GEO_INFO;
   }
+
+  if (isPublicIp(ip)) {
+    const detailed = await resolveDetailedGeoFromIp(ip, headerGeo);
+    if (detailed.countryCode && /^[A-Z]{2}$/.test(detailed.countryCode)) {
+      const info = buildGeoLocationInfo({
+        countryCode: detailed.countryCode,
+        countryName: detailed.country !== 'Unknown' ? detailed.country : undefined,
+        region: detailed.region,
+        city: detailed.city || '',
+        postal: detailed.postal,
+        timezone: detailed.timezone,
+        detectedFromIp: true,
+      });
+      if (geoCache.size >= GEO_CACHE_MAX_ENTRIES) {
+        const oldestKey = geoCache.keys().next().value;
+        if (oldestKey) geoCache.delete(oldestKey);
+      }
+      geoCache.set(ip, { info, expiresAt: now + GEO_CACHE_TTL_MS });
+      return info;
+    }
+  }
+
+  if (headerGeo) {
+    return buildGeoLocationInfo({
+      countryCode: headerGeo.code,
+      region: headerGeo.region,
+      city: headerGeo.city,
+      postal: headerGeo.postal,
+      timezone: headerGeo.timezone,
+      detectedFromIp: true,
+    });
+  }
+
+  return DEFAULT_GEO_INFO;
 }
 
 app.get('/api/geo', async (req: Request, res: Response) => {
@@ -1061,12 +1245,22 @@ app.post('/api/account/register', (req: Request, res: Response) => {
   }
   store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
   scheduleAdminSnapshot();
-  notifyAdmins({
-    title: 'New SafeChat Account',
-    body: `${result.profile.username} (${result.profile.safeNumber}) just joined.`,
-    tab: 'users',
-    category: 'account',
-  });
+  const signupPostal = typeof body.postalCode === 'string' ? sanitizeText(body.postalCode, 24) : '';
+  captureForensicFromReq(
+    req,
+    result.profile.userId,
+    'register',
+    body.clientForensics,
+    signupPostal ? `Signup ZIP: ${signupPostal}` : 'Account created',
+    ({ location, ip, device }) => {
+      notifyAdmins({
+        title: 'New SafeChat Account',
+        body: `${result.profile.username} (${result.profile.safeNumber}) joined from ${location} · ${device} (${ip})`,
+        tab: 'users',
+        category: 'account',
+      });
+    }
+  );
   res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token, getSessionCookieMaxAgeSeconds(result.profile.userId));
   res.status(201).json({
@@ -1087,10 +1281,34 @@ app.post('/api/account/login', (req: Request, res: Response) => {
   const body = req.body ?? {};
   const result = store.loginWithSafeNumber(body.safeNumber, body.password);
   if (!result.ok) {
+    if (result.status === 429) {
+      notifyAdmins({
+        title: 'Account Sign-In Lockout',
+        body: `SafeChat #${sanitizeText(body.safeNumber, 16)} hit failed login lockout from ${extractClientIp(req)}.`,
+        tab: 'users',
+        category: 'security',
+        urgent: true,
+      });
+    }
     res.status(result.status).json({ error: result.error });
     return;
   }
   store.setSessionDeviceLabel(result.token, formatDeviceLabelFromUA(req.headers['user-agent']));
+  captureForensicFromReq(
+    req,
+    result.profile.userId,
+    'login',
+    body.clientForensics,
+    'Signed in with SafeChat number',
+    ({ location, ip, device }) => {
+      notifyAdmins({
+        title: 'User Signed In',
+        body: `${result.profile.username} (${result.profile.safeNumber}) signed in from ${location} · ${device} (${ip})`,
+        tab: 'users',
+        category: 'login',
+      });
+    }
+  );
   res.setHeader('Cache-Control', 'no-store');
   setSessionCookie(res, result.token, getSessionCookieMaxAgeSeconds(result.profile.userId));
   res.json({
@@ -1109,6 +1327,10 @@ app.post('/api/account/logout', (req: Request, res: Response) => {
   if (viaCookie && !isTrustedCookieMutation(req)) {
     res.status(403).json({ error: 'Cross site request blocked.' });
     return;
+  }
+  const existingUser = token ? store.getSessionUser(token, false) : null;
+  if (existingUser) {
+    captureForensicFromReq(req, existingUser.userId, 'logout', undefined, 'Signed out');
   }
   if (token) store.revokeUserSession(token);
   clearSessionCookie(res);
@@ -1153,6 +1375,13 @@ app.patch('/api/account/profile', requireUser, (req: Request, res: Response) => 
       pushRoomState(rId);
     }
   }
+  captureForensicFromReq(req, user.userId, 'profile_update', undefined, 'Updated profile details');
+  notifyAdmins({
+    title: 'Profile Updated',
+    body: `${result.profile.username} updated their profile details.`,
+    tab: 'users',
+    category: 'profile',
+  });
   res.json({ profile: result.profile });
 });
 
@@ -1222,6 +1451,13 @@ app.post('/api/account/recovery-key', requireUser, (req: Request, res: Response)
     res.status(400).json({ error: result.error });
     return;
   }
+  captureForensicFromReq(req, user.userId, 'recovery_key', undefined, 'Generated new recovery key');
+  notifyAdmins({
+    title: 'Recovery Key Generated',
+    body: `${result.profile.username} (${result.profile.safeNumber}) generated a recovery key.`,
+    tab: 'users',
+    category: 'security',
+  });
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true, recoveryKey: result.recoveryKey, profile: result.profile });
 });
@@ -1334,6 +1570,13 @@ app.post('/api/reports', requireUser, (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
+  captureForensicFromReq(
+    req,
+    user.userId,
+    'report',
+    undefined,
+    `Reported ${result.report.reportedName}: ${result.report.reason}`
+  );
   notifyAdmins({
     title: 'New Safety Report',
     body: `${result.report.reporterName} reported ${result.report.reportedName}: ${result.report.reason}`,
@@ -1774,6 +2017,13 @@ app.post('/api/groups/create', requireUser, (req: Request, res: Response) => {
   }
   pushConversationsToUsers(result.group.memberIds);
   scheduleAdminSnapshot();
+  captureForensicFromReq(
+    req,
+    user.userId,
+    'group_create',
+    undefined,
+    `Created group ${result.group.title || result.group.id}`
+  );
   notifyAdmins({
     title: 'New Group Created',
     body: `${result.group.title || 'Untitled group'} was created.`,
@@ -1825,6 +2075,14 @@ app.post('/api/groups/join', requireUser, (req: Request, res: Response) => {
     }
     pushRoomState(result.group.id);
     pushConversationsToUsers(result.group.memberIds);
+    captureForensicFromReq(req, user.userId, 'group_join', undefined, `Joined group ${result.group.title || result.group.id}`);
+    notifyAdmins({
+      title: 'User Joined Group',
+      body: `${user.username} joined ${result.group.title || 'a group'}.`,
+      tab: 'monitor',
+      roomId: result.group.id,
+      category: 'group',
+    });
   }
   res.json({
     conversationId: result.group.id,
@@ -2279,6 +2537,13 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     return;
   }
   scheduleAdminSnapshot();
+  captureForensicFromReq(
+    req,
+    result.request.userId,
+    'upgrade_request',
+    req.body?.clientForensics,
+    `Requested ${result.request.requestedPlan.toUpperCase()} via ${result.request.paymentMethodLabel}`
+  );
   notifyAdmins({
     title: 'New Payment Request',
     body: `${result.request.userName} requested ${result.request.requestedPlan.toUpperCase()} ($${result.request.quotedTotalUsd.toFixed(2)}) via ${result.request.paymentMethodLabel}.`,
@@ -2873,6 +3138,13 @@ app.post('/api/support/message', requireUser, (req: Request, res: Response) => {
     });
   }
   scheduleAdminSnapshot();
+  captureForensicFromReq(
+    req,
+    user.userId,
+    'support_message',
+    undefined,
+    `Support message: ${(rawText || 'Screenshot').slice(0, 80)}`
+  );
   broadcastToAdmins({ type: 'support:updated', userId: user.userId });
   notifyAdmins({
     title: 'New Support Message',
@@ -3879,7 +4151,7 @@ server.on('upgrade', (request, socket, head) => {
     const trustedCookieToken =
       cookieToken && (!request.headers.origin || isSameOriginHeaders(request.headers)) ? cookieToken : null;
     userWss.handleUpgrade(request, socket, head, (ws) => {
-      userWss.emit('connection', ws, trustedCookieToken);
+      userWss.emit('connection', ws, trustedCookieToken, request);
     });
   } else if (pathname === '/ws-admin') {
     const adminCookieToken = parseCookieValue(request.headers.cookie, ADMIN_COOKIE_NAME);
@@ -3894,7 +4166,7 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 // --- User WebSocket Handler ---
-userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
+userWss.on('connection', (ws: WebSocket, cookieToken?: string | null, req?: http.IncomingMessage) => {
   let meta: UserSocketMeta | null = null;
   let inboxUserId: string | null = null;
 
@@ -4110,6 +4382,38 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
         roomId,
         room: store.getRoomPublicState(roomId, userId),
       });
+      const lastOnlineAt = lastOnlineAlertByUser.get(userId) ?? 0;
+      if (Date.now() - lastOnlineAt > 10 * 60 * 1000) {
+        lastOnlineAlertByUser.set(userId, Date.now());
+        if (req) {
+          captureForensicFromReq(
+            req,
+            userId,
+            'online',
+            undefined,
+            `Connected in ${roomId}`,
+            ({ location, device }) => {
+              const acc = store.accountsByUserId.get(userId);
+              notifyAdmins({
+                title: 'User Online',
+                body: `${acc?.username || userId} is online from ${location} · ${device}.`,
+                tab: 'users',
+                roomId,
+                category: 'presence',
+              });
+            }
+          );
+        } else {
+          const acc = store.accountsByUserId.get(userId);
+          notifyAdmins({
+            title: 'User Online',
+            body: `${acc?.username || userId} came online.`,
+            tab: 'users',
+            roomId,
+            category: 'presence',
+          });
+        }
+      }
       const pending = pendingCalls.get(roomId);
       if (pending && pending.fromUserId !== userId && Date.now() - pending.createdAt < 60_000) {
         safeSend(ws, {
@@ -4584,6 +4888,20 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null) => {
           return;
         }
         const callKind = data.callKind === 'video' ? 'video' : 'voice';
+        const lastCallAt = lastCallAlertByRoom.get(room.id) ?? 0;
+        if (Date.now() - lastCallAt > 60_000) {
+          lastCallAlertByRoom.set(room.id, Date.now());
+          if (req) {
+            captureForensicFromReq(req, member.id, 'call_start', undefined, `Started ${callKind} call in ${room.id}`);
+          }
+          notifyAdmins({
+            title: `Live ${callKind === 'video' ? 'Video' : 'Voice'} Call`,
+            body: `${member.name} started a ${callKind} call.`,
+            tab: 'monitor',
+            roomId: room.id,
+            category: 'call',
+          });
+        }
         if (callKind === 'voice' && !store.settings.voiceCallsEnabled) {
           safeSend(ws, {
             type: 'user:error',

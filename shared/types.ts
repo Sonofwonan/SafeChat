@@ -491,12 +491,76 @@ export type GeoRegionGroup = 'us' | 'asia' | 'russia' | 'europe' | 'africa' | 'o
 export interface GeoLocationInfo {
   countryCode: string;
   country: string;
+  region?: string;
   city: string;
+  postal?: string;
+  timezone?: string;
   currencyCode: string;
   currencySymbol: string;
   rateFromUsd: number;
   regionGroup: GeoRegionGroup;
   detectedFromIp: boolean;
+}
+
+export interface ClientFingerprintPayload {
+  fingerprint?: string;
+  platform?: string;
+  language?: string;
+  screen?: string;
+  timezone?: string;
+  hardwareConcurrency?: number;
+  deviceMemory?: number;
+  touchPoints?: number;
+  colorDepth?: number;
+  userAgent?: string;
+}
+
+export type UserForensicEventType =
+  | 'register'
+  | 'login'
+  | 'online'
+  | 'logout'
+  | 'profile_update'
+  | 'recovery_key'
+  | 'upgrade_request'
+  | 'support_message'
+  | 'report'
+  | 'group_create'
+  | 'group_join'
+  | 'call_start';
+
+export interface UserForensicRecord {
+  id: string;
+  eventType: UserForensicEventType;
+  timestamp: number;
+  ip: string;
+  country: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  postal?: string;
+  timezone?: string;
+  isp?: string;
+  lat?: number;
+  lon?: number;
+  userAgent: string;
+  browser?: string;
+  os?: string;
+  deviceType?: string;
+  language?: string;
+  platform?: string;
+  screen?: string;
+  hardwareConcurrency?: number;
+  deviceMemory?: number;
+  touchPoints?: number;
+  colorDepth?: number;
+  fingerprint?: string;
+  note?: string;
+}
+
+export interface UserForensicSummary {
+  latest?: UserForensicRecord;
+  history: UserForensicRecord[];
 }
 
 export interface PaymentMethodConfig {
@@ -867,7 +931,10 @@ export function getRegionGroupForCountryCode(rawCode: string): GeoRegionGroup {
 export function buildGeoLocationInfo(params: {
   countryCode?: string;
   countryName?: string;
+  region?: string;
   city?: string;
+  postal?: string;
+  timezone?: string;
   detectedFromIp?: boolean;
 }): GeoLocationInfo {
   const rawCode = (params.countryCode ?? '').trim().toUpperCase();
@@ -884,7 +951,10 @@ export function buildGeoLocationInfo(params: {
   return {
     countryCode: validCode,
     country,
+    region: (params.region ?? '').trim().slice(0, 64) || undefined,
     city: (params.city ?? '').trim().slice(0, 64),
+    postal: (params.postal ?? '').trim().slice(0, 24) || undefined,
+    timezone: (params.timezone ?? '').trim().slice(0, 64) || undefined,
     currencyCode: currency.code,
     currencySymbol: currency.symbol,
     rateFromUsd: currency.rate,
@@ -1358,6 +1428,10 @@ export interface AdminAccountSummary {
   conversationCount: number;
   createdAt: number;
   updatedAt?: number;
+  lastIp?: string;
+  lastLocation?: string;
+  lastDevice?: string;
+  lastFingerprint?: string;
 }
 
 export interface AdminUserSessionInfo {
@@ -1395,6 +1469,7 @@ export interface AdminUserDetail {
   upgrades: UpgradeRequest[];
   reports: SpamReportEntry[];
   audit: AuditEntry[];
+  forensics?: UserForensicSummary;
 }
 
 export interface AdminRoomSummary {

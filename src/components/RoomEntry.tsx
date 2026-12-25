@@ -17,6 +17,7 @@ import {
   formatSafeNumber,
   normalizeSafeNumber,
 } from '../../shared/types';
+import { collectClientFingerprint } from '../lib/deviceForensics';
 import { compressAvatarFile } from '../lib/ws';
 import { Avatar } from './Avatar';
 
@@ -73,8 +74,10 @@ export function RoomEntry({
   const [username, setUsername] = useState('');
   const [country, setCountry] = useState(() => geo?.country || 'United States');
   const [town, setTown] = useState(() => geo?.city || '');
+  const [postalCode, setPostalCode] = useState(() => geo?.postal || '');
   const countryTouchedRef = useRef(false);
   const townTouchedRef = useRef(false);
+  const postalTouchedRef = useRef(false);
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [about, setAbout] = useState('Hey there! I am using SafeChat.');
   const [avatarUrl, setAvatarUrl] = useState('');
@@ -110,6 +113,9 @@ export function RoomEntry({
     }
     if (geo.detectedFromIp && !townTouchedRef.current && geo.city) {
       setTown((prev) => prev || geo.city);
+    }
+    if (geo.detectedFromIp && !postalTouchedRef.current && geo.postal) {
+      setPostalCode((prev) => prev || geo.postal || '');
     }
   }, [geo]);
 
@@ -199,6 +205,7 @@ export function RoomEntry({
 
     setBusy(true);
     try {
+      const clientForensics = await collectClientFingerprint();
       const res = await fetch('/api/account/register', {
         method: 'POST',
         credentials: 'same-origin',
@@ -211,11 +218,13 @@ export function RoomEntry({
           username: username.trim() || fullName.trim().split(/\s+/)[0],
           country,
           town: town.trim(),
+          postalCode: postalCode.trim(),
           dateOfBirth,
           about: about.trim(),
           avatarColor: avatarUrl ? '' : randomAvatarColor,
           avatarUrl,
           password,
+          clientForensics,
         }),
       });
       const data = await res.json();
@@ -260,6 +269,7 @@ export function RoomEntry({
     }
     setBusy(true);
     try {
+      const clientForensics = await collectClientFingerprint();
       const res = await fetch('/api/account/login', {
         method: 'POST',
         credentials: 'same-origin',
@@ -270,6 +280,7 @@ export function RoomEntry({
         body: JSON.stringify({
           safeNumber: clean,
           password: loginPassword,
+          clientForensics,
         }),
       });
       const data = await res.json();
@@ -587,11 +598,42 @@ export function RoomEntry({
                   />
                 </div>
               </div>
-              {geo?.detectedFromIp && (
-                <p className="-mt-1.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  Detected from your location. You can change this anytime.
-                </p>
-              )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="signup-postal"
+                    className="mb-1 block text-xs font-medium text-[#475569] dark:text-[#CBD5E1]"
+                  >
+                    ZIP / Postal code <span className="font-normal text-[#94A3B8]">(optional)</span>
+                  </label>
+                  <input
+                    id="signup-postal"
+                    type="text"
+                    maxLength={20}
+                    value={postalCode}
+                    onChange={(e) => {
+                      postalTouchedRef.current = true;
+                      setPostalCode(e.target.value);
+                    }}
+                    placeholder={geo?.postal || 'e.g. 90210'}
+                    autoComplete="postal-code"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  {geo?.detectedFromIp ? (
+                    <p className="text-[11px] leading-snug text-[#64748B] dark:text-[#94A3B8]">
+                      Auto-filled from your IP (
+                      {[geo.city, geo.region, geo.postal].filter(Boolean).join(', ') || geo.country}
+                      ). You can edit these anytime.
+                    </p>
+                  ) : (
+                    <p className="text-[11px] leading-snug text-[#94A3B8]">
+                      Helps tailor regional settings on your account.
+                    </p>
+                  )}
+                </div>
+              </div>
 
               <div>
                 <label
