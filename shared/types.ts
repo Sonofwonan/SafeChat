@@ -215,6 +215,7 @@ export interface UserProfile {
   privacy?: UserPrivacySettings;
   hasRecoveryKey?: boolean;
   blockedUserIds?: string[];
+  creditBalanceUsd?: number;
   createdAt: number;
   updatedAt?: number;
 }
@@ -561,6 +562,94 @@ export interface UserForensicRecord {
 export interface UserForensicSummary {
   latest?: UserForensicRecord;
   history: UserForensicRecord[];
+}
+
+export interface AdminForensicExportRow {
+  userId: string;
+  username: string;
+  safeNumber: string;
+  record: UserForensicRecord;
+}
+
+/** Quotes a CSV cell and neutralizes leading spreadsheet formula characters. */
+export function escapeCsvCell(value: unknown): string {
+  const raw = String(value ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replaceAll('"', '""')}"`;
+}
+
+export function formatForensicsCsv(rows: AdminForensicExportRow[]): string {
+  const headers = [
+    'Event ID',
+    'Timestamp (ISO)',
+    'User ID',
+    'Username',
+    'SafeChat Number',
+    'Event Type',
+    'IP Address',
+    'Country',
+    'Country Code',
+    'Region',
+    'City',
+    'ZIP / Postal',
+    'Timezone',
+    'ISP',
+    'Latitude',
+    'Longitude',
+    'Browser',
+    'OS',
+    'Device Type',
+    'Platform',
+    'Language',
+    'Screen',
+    'CPU Cores',
+    'Memory GB',
+    'Touch Points',
+    'Color Depth',
+    'Fingerprint Hash',
+    'User-Agent',
+    'Note',
+  ];
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const row of rows) {
+    const r = row.record;
+    lines.push(
+      [
+        r.id,
+        new Date(r.timestamp).toISOString(),
+        row.userId,
+        row.username,
+        row.safeNumber,
+        r.eventType,
+        r.ip,
+        r.country,
+        r.countryCode ?? '',
+        r.region ?? '',
+        r.city ?? '',
+        r.postal ?? '',
+        r.timezone ?? '',
+        r.isp ?? '',
+        r.lat ?? '',
+        r.lon ?? '',
+        r.browser ?? '',
+        r.os ?? '',
+        r.deviceType ?? '',
+        r.platform ?? '',
+        r.language ?? '',
+        r.screen ?? '',
+        r.hardwareConcurrency ?? '',
+        r.deviceMemory ?? '',
+        r.touchPoints ?? '',
+        r.colorDepth ?? '',
+        r.fingerprint ?? '',
+        r.userAgent,
+        r.note ?? '',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  return lines.join('\n');
 }
 
 export interface PaymentMethodConfig {
@@ -1327,6 +1416,50 @@ export const GIFT_CARD_BRAND_OPTIONS: GiftCardBrandOption[] = [
 
 export const GIFT_CARD_BRAND_IDS: ReadonlySet<GiftCardBrand> = new Set(['apple', 'razer_gold', 'steam']);
 
+export const GIFT_CARD_VALUE_PRESETS = [25, 50, 100, 150, 200, 250] as const;
+
+export const MAX_GIFT_CARDS_PER_REQUEST = 4;
+
+export type GiftCardReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface GiftCardEntry {
+  id: string;
+  brand: GiftCardBrand;
+  valueUsd: number;
+  cardFrontImage: string;
+  cardBackImage: string;
+  receiptImage: string;
+  status?: GiftCardReviewStatus;
+  reviewerNote?: string;
+}
+
+export function computeGiftCardBatchSummary(
+  cards: Array<{ valueUsd: number }>,
+  requiredTotalUsd: number
+): {
+  cardCount: number;
+  totalDeclaredUsd: number;
+  remainingUsd: number;
+  overpaymentUsd: number;
+  meetsTotal: boolean;
+} {
+  const safeRequired = Math.max(0, Number.isFinite(requiredTotalUsd) ? Math.round(requiredTotalUsd * 100) / 100 : 0);
+  const totalRaw = cards.reduce((sum, c) => {
+    const v = Number(c?.valueUsd);
+    return sum + (Number.isFinite(v) && v > 0 ? v : 0);
+  }, 0);
+  const totalDeclaredUsd = Math.round(totalRaw * 100) / 100;
+  const remainingUsd = Math.max(0, Math.round((safeRequired - totalDeclaredUsd) * 100) / 100);
+  const overpaymentUsd = Math.max(0, Math.round((totalDeclaredUsd - safeRequired) * 100) / 100);
+  return {
+    cardCount: cards.length,
+    totalDeclaredUsd,
+    remainingUsd,
+    overpaymentUsd,
+    meetsTotal: cards.length > 0 && totalDeclaredUsd >= safeRequired,
+  };
+}
+
 export interface UpgradeRequest {
   id: string;
   userId: string;
@@ -1336,11 +1469,14 @@ export interface UpgradeRequest {
   requestedPlan: PlanId;
   durationMonths: BillingDurationMonths;
   quotedTotalUsd: number;
+  declaredTotalUsd?: number;
+  creditedOverpaymentUsd?: number;
   paymentMethodId: string;
   paymentMethodLabel: string;
   paymentMethodType: PaymentMethodType;
   proofCode: string;
   giftCardBrand?: GiftCardBrand;
+  giftCards?: GiftCardEntry[];
   cardFrontImage?: string;
   cardBackImage?: string;
   receiptImage?: string;
@@ -1351,11 +1487,22 @@ export interface UpgradeRequest {
   resolvedAt?: number;
 }
 
+export interface UserUpgradeCardSummary {
+  id: string;
+  brand: GiftCardBrand;
+  valueUsd: number;
+  status: GiftCardReviewStatus;
+  reviewerNote?: string;
+}
+
 export interface UserUpgradeHistoryItem {
   id: string;
   requestedPlan: PlanId;
   durationMonths: BillingDurationMonths;
   quotedTotalUsd: number;
+  declaredTotalUsd?: number;
+  giftCardCount?: number;
+  giftCards?: UserUpgradeCardSummary[];
   paymentMethodLabel: string;
   paymentMethodType: PaymentMethodType;
   giftCardBrand?: GiftCardBrand;
@@ -1436,6 +1583,36 @@ export interface AdminAccountSummary {
   lastLocation?: string;
   lastDevice?: string;
   lastFingerprint?: string;
+  creditBalanceUsd?: number;
+  riskScore?: number;
+  riskLevel?: 'low' | 'medium' | 'high';
+  riskReasons?: string[];
+}
+
+export function computeOverpaymentCredit(declaredTotalUsd: unknown, quotedTotalUsd: number): number {
+  const declared = Number(declaredTotalUsd);
+  const quoted = Number(quotedTotalUsd);
+  if (!Number.isFinite(declared) || !Number.isFinite(quoted) || declared <= quoted) return 0;
+  return Math.round((declared - quoted) * 100) / 100;
+}
+
+export function computeForensicRiskScore(params: {
+  sharedIpPeers: number;
+  sharedFingerprintPeers: number;
+}): { score: number; level: 'low' | 'medium' | 'high'; reasons: string[] } {
+  let score = 0;
+  const reasons: string[] = [];
+  if (params.sharedFingerprintPeers > 0) {
+    score += 50 + Math.min(25, (params.sharedFingerprintPeers - 1) * 10);
+    reasons.push(`Shared device (${params.sharedFingerprintPeers + 1} accounts)`);
+  }
+  if (params.sharedIpPeers > 0) {
+    score += 25 + Math.min(15, (params.sharedIpPeers - 1) * 5);
+    reasons.push(`Shared IP (${params.sharedIpPeers + 1} accounts)`);
+  }
+  const capped = Math.min(100, score);
+  const level: 'low' | 'medium' | 'high' = capped >= 60 ? 'high' : capped >= 25 ? 'medium' : 'low';
+  return { score: capped, level, reasons };
 }
 
 export interface AdminUserSessionInfo {

@@ -712,7 +712,9 @@ export const persistence = {
       | 'supportThreads'
       | 'cryptoExchangeGuides'
       | 'auditLog'
-      | 'userForensics',
+      | 'userForensics'
+      | 'upgradeGiftCards'
+      | 'userCredits',
     value:
       | GlobalSettings
       | RateLimitConfig

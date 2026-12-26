@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { LogOut, Moon, Sun } from 'lucide-react';
 import type {
   ConversationItem,
@@ -23,12 +23,22 @@ import {
 import { HomePage } from './components/HomePage';
 import { RoomEntry } from './components/RoomEntry';
 import { WhatsAppShell } from './components/WhatsAppShell';
-import { UpgradeModal } from './components/UpgradeModal';
-import { SupportChannelModal } from './components/SupportChannelModal';
-import { AccountModal } from './components/AccountModal';
-import { InviteFriendModal } from './components/InviteFriendModal';
 import { AdminAuth } from './components/AdminAuth';
-import { AdminConsole } from './components/AdminConsole';
+const UpgradeModal = lazy(() =>
+  import('./components/UpgradeModal').then((m) => ({ default: m.UpgradeModal }))
+);
+const AdminConsole = lazy(() =>
+  import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
+);
+const SupportChannelModal = lazy(() =>
+  import('./components/SupportChannelModal').then((m) => ({ default: m.SupportChannelModal }))
+);
+const AccountModal = lazy(() =>
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
+);
+const InviteFriendModal = lazy(() =>
+  import('./components/InviteFriendModal').then((m) => ({ default: m.InviteFriendModal }))
+);
 import { disableBackgroundCallAlerts } from './lib/pushAlerts';
 import { AppReadinessGate } from './components/AppReadinessGate';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -223,12 +233,20 @@ function AdminPortal({
             Checking admin session...
           </div>
         ) : adminAuthenticated ? (
-          <AdminConsole
-            onSignOut={() => setConfirmSignOut(true)}
-            onSessionExpired={handleSessionExpired}
-            onBackToChat={onExit}
-            onConfigChanged={onConfigChanged}
-          />
+          <Suspense
+            fallback={
+              <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center text-sm text-[#65676B] dark:text-[#A0A6AE]">
+                Loading admin portal...
+              </div>
+            }
+          >
+            <AdminConsole
+              onSignOut={() => setConfirmSignOut(true)}
+              onSessionExpired={handleSessionExpired}
+              onBackToChat={onExit}
+              onConfigChanged={onConfigChanged}
+            />
+          </Suspense>
         ) : (
           <AdminAuth
             notice={adminAuthNotice}
@@ -1037,7 +1055,8 @@ export default function App() {
         </div>
       )}
 
-      {profile && (
+      {profile && accountOpen && (
+        <Suspense fallback={null}>
         <AccountModal
           open={accountOpen}
           profile={profile}
@@ -1060,6 +1079,7 @@ export default function App() {
             setInviteOpen(true);
           }}
         />
+        </Suspense>
       )}
 
       {profile && appLocked && (
@@ -1116,52 +1136,61 @@ export default function App() {
         </div>
       )}
 
-      <UpgradeModal
-        open={upgradeOpen}
-        config={config}
-        geo={geo}
-        currentPlanId={currentPlanId}
-        suggestedPlanId={upgradeMeta.suggestedPlan}
-        initialTab={upgradeMeta.initialTab || 'plan'}
-        sessionToken={sessionToken ?? ''}
-        upgradeRefreshKey={upgradeRefreshKey}
-        userId={profile?.userId || ''}
-        userName={profile?.username || 'Guest'}
-        roomId={roomId}
-        reason={upgradeMeta.reason}
-        onHistorySync={computeUpgradeNotice}
-        onClose={() => setUpgradeOpen(false)}
-        onOpenSupport={
-          profile
-            ? () => {
-                setUnreadSupportCount(0);
-                setSupportOpen(true);
-              }
-            : undefined
-        }
-      />
-
-      {profile && (
-        <SupportChannelModal
-          open={supportOpen}
-          sessionToken={sessionToken ?? ''}
-          incomingMessage={incomingSupportMsg}
-          onUnreadCleared={() => setUnreadSupportCount(0)}
-          onOpenUpgradeStatus={() => {
-            setUpgradeMeta({ suggestedPlan: currentPlanId === 'pro' ? 'business' : 'pro', initialTab: 'status' });
-            setUpgradeOpen(true);
-          }}
-          onClose={() => setSupportOpen(false)}
-        />
+      {upgradeOpen && (
+        <Suspense fallback={null}>
+          <UpgradeModal
+            open={upgradeOpen}
+            config={config}
+            geo={geo}
+            currentPlanId={currentPlanId}
+            suggestedPlanId={upgradeMeta.suggestedPlan}
+            initialTab={upgradeMeta.initialTab || 'plan'}
+            sessionToken={sessionToken ?? ''}
+            upgradeRefreshKey={upgradeRefreshKey}
+            userId={profile?.userId || ''}
+            userName={profile?.username || 'Guest'}
+            roomId={roomId}
+            creditBalanceUsd={profile?.creditBalanceUsd ?? 0}
+            reason={upgradeMeta.reason}
+            onHistorySync={computeUpgradeNotice}
+            onClose={() => setUpgradeOpen(false)}
+            onOpenSupport={
+              profile
+                ? () => {
+                    setUnreadSupportCount(0);
+                    setSupportOpen(true);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
       )}
 
-      {profile && (
-        <InviteFriendModal
-          open={inviteOpen}
-          userName={profile.username}
-          safeNumber={profile.safeNumber}
-          onClose={() => setInviteOpen(false)}
-        />
+      {profile && supportOpen && (
+        <Suspense fallback={null}>
+          <SupportChannelModal
+            open={supportOpen}
+            sessionToken={sessionToken ?? ''}
+            incomingMessage={incomingSupportMsg}
+            onUnreadCleared={() => setUnreadSupportCount(0)}
+            onOpenUpgradeStatus={() => {
+              setUpgradeMeta({ suggestedPlan: currentPlanId === 'pro' ? 'business' : 'pro', initialTab: 'status' });
+              setUpgradeOpen(true);
+            }}
+            onClose={() => setSupportOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {profile && inviteOpen && (
+        <Suspense fallback={null}>
+          <InviteFriendModal
+            open={inviteOpen}
+            userName={profile.username}
+            safeNumber={profile.safeNumber}
+            onClose={() => setInviteOpen(false)}
+          />
+        </Suspense>
       )}
 
       <AppReadinessGate

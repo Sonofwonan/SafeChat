@@ -11,6 +11,7 @@ import {
   Copy,
   Cpu,
   CreditCard,
+  Download,
   Film,
   Fingerprint,
   Globe,
@@ -314,6 +315,35 @@ export function AdminUserControlCenter({
         showToast(err instanceof Error ? err.message : 'Could not update privacy setting.', 'error');
       }
     });
+  }
+
+  async function exportUserForensics(format: 'csv' | 'json') {
+    setBusyKey(`export-${format}`);
+    try {
+      const res = await fetch(
+        `/api/admin/forensics/export?format=${format}&userId=${encodeURIComponent(liveAcc.userId)}`,
+        {
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'SafeChat' },
+        }
+      );
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Export failed.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `safechat-forensics-${liveAcc.username.replace(/[^a-zA-Z0-9_-]/g, '') || 'user'}-${new Date().toISOString().slice(0, 10)}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${liveAcc.username}'s forensic log (${format.toUpperCase()}).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Export failed.', 'error');
+    } finally {
+      setBusyKey(null);
+    }
   }
 
   async function postSecurityAction(path: string, key: string, successMsg: string, method = 'POST') {
@@ -1067,9 +1097,29 @@ export function AdminUserControlCenter({
                       </p>
                     </div>
                   </div>
-                  <span className="rounded-full bg-[#F0F2F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#65676B] dark:bg-[#1C1F26] dark:text-[#A0A6AE]">
-                    {forensics?.history.length ?? 0} event{(forensics?.history.length ?? 0) === 1 ? '' : 's'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-[#F0F2F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#65676B] dark:bg-[#1C1F26] dark:text-[#A0A6AE]">
+                      {forensics?.history.length ?? 0} event{(forensics?.history.length ?? 0) === 1 ? '' : 's'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!forensics?.history.length || busyKey === 'export-csv'}
+                      onClick={() => void exportUserForensics('csv')}
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-[11px] font-semibold text-[#1C1E21] hover:bg-[#F5F6F8] disabled:opacity-40 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    >
+                      <Download className="h-3 w-3" />
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!forensics?.history.length || busyKey === 'export-json'}
+                      onClick={() => void exportUserForensics('json')}
+                      className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-[11px] font-semibold text-[#1C1E21] hover:bg-[#F5F6F8] disabled:opacity-40 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                    >
+                      <Download className="h-3 w-3" />
+                      JSON
+                    </button>
+                  </div>
                 </div>
 
                 {!latestForensic ? (

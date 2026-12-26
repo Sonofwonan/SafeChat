@@ -42,7 +42,10 @@ import {
   BILLING_DURATIONS,
   DEFAULT_CRYPTO_EXCHANGE_GUIDES,
   GIFT_CARD_BRAND_OPTIONS,
+  GIFT_CARD_VALUE_PRESETS,
+  MAX_GIFT_CARDS_PER_REQUEST,
   MIN_SUBSCRIPTION_TOTAL,
+  computeGiftCardBatchSummary,
   filterCryptoExchangesForGeo,
   filterPaymentMethodsForRegion,
   formatLocalPrice,
@@ -66,6 +69,7 @@ interface UpgradeModalProps {
   userId: string;
   userName: string;
   roomId: string;
+  creditBalanceUsd?: number;
   reason?: string;
   onHistorySync?: (items: UserUpgradeHistoryItem[]) => void;
   onClose: () => void;
@@ -183,6 +187,7 @@ export function UpgradeModal({
   userId,
   userName,
   roomId,
+  creditBalanceUsd = 0,
   reason,
   onHistorySync,
   onClose,
@@ -226,19 +231,124 @@ export function UpgradeModal({
   const [cryptoRates, setCryptoRates] = useState<CryptoRatesResponse | null>(null);
   const [cryptoQrDataUrl, setCryptoQrDataUrl] = useState('');
 
-  // Gift card proof uploads
-  const [giftCardBrand, setGiftCardBrand] = useState<GiftCardBrand | ''>('');
-  const [cardFrontImage, setCardFrontImage] = useState('');
-  const [cardBackImage, setCardBackImage] = useState('');
-  const [receiptImage, setReceiptImage] = useState('');
+  // Gift card proof uploads (supports combining up to 4 cards with declared values)
+  type DraftGiftCard = {
+    id: string;
+    brand: GiftCardBrand | '';
+    valueUsd: string;
+    cardFrontImage: string;
+    cardBackImage: string;
+    receiptImage: string;
+  };
+  const makeDraftCard = (defaultValue = ''): DraftGiftCard => ({
+    id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    brand: '',
+    valueUsd: defaultValue,
+    cardFrontImage: '',
+    cardBackImage: '',
+    receiptImage: '',
+  });
+  const [giftCardDrafts, setGiftCardDrafts] = useState<DraftGiftCard[]>(() => [makeDraftCard('50')]);
   const [giftCardPolicyAccepted, setGiftCardPolicyAccepted] = useState(false);
-  const [scannerSlot, setScannerSlot] = useState<'front' | 'back' | 'receipt' | null>(null);
-  const [uploadingSlot, setUploadingSlot] = useState<'front' | 'back' | 'receipt' | null>(null);
+  const [scannerTarget, setScannerTarget] = useState<{
+    cardIndex: number;
+    slot: 'front' | 'back' | 'receipt';
+  } | null>(null);
+  const [uploadingTarget, setUploadingTarget] = useState<{
+    cardIndex: number;
+    slot: 'front' | 'back' | 'receipt';
+  } | null>(null);
   const [previewSample, setPreviewSample] = useState<{ src: string; label: string } | null>(null);
+  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  const frontInputRef = useRef<HTMLInputElement | null>(null);
-  const backInputRef = useRef<HTMLInputElement | null>(null);
-  const receiptInputRef = useRef<HTMLInputElement | null>(null);
+  // Inline replacement flow for rejected gift cards on the Status tab
+  const [resubmitTarget, setResubmitTarget] = useState<{
+    requestId: string;
+    cards: Array<{
+      id: string;
+      brand: GiftCardBrand;
+      valueUsd: string;
+      cardFrontImage: string;
+      cardBackImage: string;
+      receiptImage: string;
+      reviewerNote?: string;
+    }>;
+  } | null>(null);
+  const [resubmitBusy, setResubmitBusy] = useState(false);
+
+  async function handleResubmitFile(
+    cardIdx: number,
+    slot: 'cardFrontImage' | 'cardBackImage' | 'receiptImage',
+    e: ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const compressed = await compressProofImageFile(file, 360);
+      setResubmitTarget((prev) => {
+        if (!prev) return null;
+        const nextCards = prev.cards.map((c, i) => (i === cardIdx ? { ...c, [slot]: compressed } : c));
+        return { ...prev, cards: nextCards };
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not load replacement photo.');
+    }
+  }
+
+  async function handleResubmitSubmit() {
+    if (!resubmitTarget || !sessionToken) return;
+    for (let i = 0; i < resubmitTarget.cards.length; i += 1) {
+      const c = resubmitTarget.cards[i];
+      const val = Number(c.valueUsd);
+      if (!Number.isFinite(val) || val < 5 || val > 5000) {
+        setErrorMsg(`Replacement card #${i + 1}: enter a valid value between $5 and $5,000.`);
+        return;
+      }
+      if (!c.cardFrontImage || !c.cardBackImage || !c.receiptImage) {
+        setErrorMsg(`Replacement card #${i + 1}: upload Front, Back, and Receipt photos.`);
+        return;
+      }
+    }
+    setResubmitBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/upgrades/${encodeURIComponent(resubmitTarget.requestId)}/resubmit`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SafeChat',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          cards: resubmitTarget.cards.map((c) => ({
+            id: c.id,
+            brand: c.brand,
+            valueUsd: Number(c.valueUsd),
+            cardFrontImage: c.cardFrontImage,
+            cardBackImage: c.cardBackImage,
+            receiptImage: c.receiptImage,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not resubmit replacement cards.');
+      }
+      if (Array.isArray(data.requests)) {
+        setHistoryItems(data.requests as UserUpgradeHistoryItem[]);
+        onHistorySync?.(data.requests as UserUpgradeHistoryItem[]);
+      }
+      setResubmitTarget(null);
+      setSubmittedMsg('Replacement gift card submitted for review.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not resubmit replacement cards.');
+    } finally {
+      setResubmitBusy(false);
+    }
+  }
 
   const toggleInfo = (key: NonNullable<typeof openInfo>) =>
     setOpenInfo((prev) => (prev === key ? null : key));
@@ -376,10 +486,15 @@ export function UpgradeModal({
 
   if (!open) return null;
 
-  const selectedBrandOption = giftCardBrand
-    ? GIFT_CARD_BRAND_OPTIONS.find((b) => b.id === giftCardBrand) ?? null
+  const primaryBrand = giftCardDrafts[0]?.brand || '';
+  const selectedBrandOption = primaryBrand
+    ? GIFT_CARD_BRAND_OPTIONS.find((b) => b.id === primaryBrand) ?? null
     : null;
-  const selectedBrandSamples = giftCardBrand ? GIFT_CARD_SAMPLE_IMAGES[giftCardBrand] : null;
+  const selectedBrandSamples = primaryBrand ? GIFT_CARD_SAMPLE_IMAGES[primaryBrand] : null;
+  const batchSummary = computeGiftCardBatchSummary(
+    giftCardDrafts.map((c) => ({ valueUsd: Number(c.valueUsd) })),
+    selectedQuote.total
+  );
   const pendingCount = historyItems.filter((r) => r.status === 'pending').length;
   const expiringApproved = historyItems.find(
     (r) =>
@@ -407,31 +522,64 @@ export function UpgradeModal({
     setTimeout(() => setCopiedAmount(false), 1600);
   }
 
-  function setSlotImage(slot: 'front' | 'back' | 'receipt', dataUrl: string) {
-    if (slot === 'front') setCardFrontImage(dataUrl);
-    else if (slot === 'back') setCardBackImage(dataUrl);
-    else setReceiptImage(dataUrl);
+  function updateCardDraft(cardIndex: number, patch: Partial<DraftGiftCard>) {
+    setGiftCardDrafts((prev) =>
+      prev.map((c, idx) => (idx === cardIndex ? { ...c, ...patch } : c))
+    );
     setErrorMsg(null);
   }
 
-  async function handleSlotFileSelect(
+  function setCardSlotImage(
+    cardIndex: number,
+    slot: 'front' | 'back' | 'receipt',
+    dataUrl: string
+  ) {
+    if (slot === 'front') updateCardDraft(cardIndex, { cardFrontImage: dataUrl });
+    else if (slot === 'back') updateCardDraft(cardIndex, { cardBackImage: dataUrl });
+    else updateCardDraft(cardIndex, { receiptImage: dataUrl });
+  }
+
+  async function handleCardSlotFileSelect(
+    cardIndex: number,
     slot: 'front' | 'back' | 'receipt',
     e: ChangeEvent<HTMLInputElement>
   ) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setUploadingSlot(slot);
+    setUploadingTarget({ cardIndex, slot });
     setErrorMsg(null);
     try {
-      const compressed = await compressProofImageFile(file, 380);
-      setSlotImage(slot, compressed);
+      const compressed = await compressProofImageFile(file, 360);
+      setCardSlotImage(cardIndex, slot, compressed);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not load photo.');
     } finally {
-      setUploadingSlot(null);
+      setUploadingTarget(null);
     }
   }
+
+  function addGiftCardRow() {
+    if (giftCardDrafts.length >= MAX_GIFT_CARDS_PER_REQUEST) return;
+    const suggested = batchSummary.remainingUsd > 0 ? String(Math.ceil(batchSummary.remainingUsd / 25) * 25) : '50';
+    setGiftCardDrafts((prev) => [...prev, makeDraftCard(suggested)]);
+    setErrorMsg(null);
+  }
+
+  function removeGiftCardRow(cardIndex: number) {
+    setGiftCardDrafts((prev) => (prev.length <= 1 ? prev : prev.filter((_, idx) => idx !== cardIndex)));
+    setErrorMsg(null);
+  }
+
+  const allGiftCardsValid =
+    giftCardDrafts.length > 0 &&
+    giftCardDrafts.every(
+      (c) =>
+        Boolean(c.brand) &&
+        Number.isFinite(Number(c.valueUsd)) &&
+        Number(c.valueUsd) >= 5 &&
+        Boolean(c.cardFrontImage && c.cardBackImage && c.receiptImage)
+    );
 
   async function handleSubmit() {
     if (!activeMethod) {
@@ -439,9 +587,22 @@ export function UpgradeModal({
       return;
     }
     if (activeMethod.type === 'gift_card') {
-      if (!giftCardBrand) return setErrorMsg('Pick Apple, Razer Gold, or Steam.');
-      if (!cardFrontImage || !cardBackImage || !receiptImage) {
-        return setErrorMsg('Add all 3 photos: front, back, and receipt.');
+      for (let i = 0; i < giftCardDrafts.length; i += 1) {
+        const c = giftCardDrafts[i];
+        const prefix = giftCardDrafts.length > 1 ? `Card #${i + 1}: ` : '';
+        if (!c.brand) return setErrorMsg(`${prefix}Pick Apple, Razer Gold, or Steam.`);
+        const val = Number(c.valueUsd);
+        if (!Number.isFinite(val) || val < 5 || val > 5000) {
+          return setErrorMsg(`${prefix}Enter a valid card value ($5–$5,000).`);
+        }
+        if (!c.cardFrontImage || !c.cardBackImage || !c.receiptImage) {
+          return setErrorMsg(`${prefix}Add all 3 photos: front, back, and receipt.`);
+        }
+      }
+      if (!batchSummary.meetsTotal) {
+        return setErrorMsg(
+          `Cards total $${batchSummary.totalDeclaredUsd} — add $${batchSummary.remainingUsd} more (use "+ Add another card").`
+        );
       }
       if (!giftCardPolicyAccepted) {
         return setErrorMsg('Please confirm the card checkbox.');
@@ -469,10 +630,18 @@ export function UpgradeModal({
         note: note.trim(),
       };
       if (activeMethod.type === 'gift_card') {
-        payload.giftCardBrand = giftCardBrand;
-        payload.cardFrontImage = cardFrontImage;
-        payload.cardBackImage = cardBackImage;
-        payload.receiptImage = receiptImage;
+        const serializedCards = giftCardDrafts.map((c) => ({
+          brand: c.brand,
+          valueUsd: Number(c.valueUsd),
+          cardFrontImage: c.cardFrontImage,
+          cardBackImage: c.cardBackImage,
+          receiptImage: c.receiptImage,
+        }));
+        payload.giftCards = serializedCards;
+        payload.giftCardBrand = serializedCards[0].brand;
+        payload.cardFrontImage = serializedCards[0].cardFrontImage;
+        payload.cardBackImage = serializedCards[0].cardBackImage;
+        payload.receiptImage = serializedCards[0].receiptImage;
         payload.giftCardPolicyAccepted = giftCardPolicyAccepted;
       } else {
         payload.proofCode = proofCode.trim();
@@ -490,9 +659,7 @@ export function UpgradeModal({
       }
       setSubmittedMsg('Submitted! We will unlock your plan once checked.');
       setProofCode('');
-      setCardFrontImage('');
-      setCardBackImage('');
-      setReceiptImage('');
+      setGiftCardDrafts([makeDraftCard(String(selectedQuote.total))]);
       setGiftCardPolicyAccepted(false);
       setExactAmountConfirmed(false);
       setNote('');
@@ -513,7 +680,7 @@ export function UpgradeModal({
     selectedPlan !== currentPlanId &&
     selectedPlan !== 'free' &&
     (isGiftCard
-      ? Boolean(giftCardBrand && cardFrontImage && cardBackImage && receiptImage && giftCardPolicyAccepted)
+      ? Boolean(allGiftCardsValid && batchSummary.meetsTotal && giftCardPolicyAccepted)
       : exactAmountConfirmed && (!activeMethod?.requiresProofCode || Boolean(proofCode.trim())));
 
   return (
@@ -570,6 +737,13 @@ export function UpgradeModal({
                   </p>
                 )}
               </InfoDrawer>
+            </div>
+          )}
+
+          {creditBalanceUsd > 0 && (
+            <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A]/12 px-2.5 py-1 text-[11px] font-semibold text-[#15803D] dark:text-[#4ADE80]">
+              <Wallet className="h-3.5 w-3.5" />
+              <span>Account credit: ${creditBalanceUsd.toFixed(2)} USD</span>
             </div>
           )}
 
@@ -807,12 +981,12 @@ export function UpgradeModal({
                 </div>
               )}
 
-              {/* GIFT CARD — clean, visual, zero clutter */}
+              {/* GIFT CARD — supports combining up to 4 cards with declared values */}
               {activeMethod && isGiftCard && (
                 <div className="space-y-3 rounded-xl border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                      1. Card brand
+                      1. Add gift card(s) &amp; values
                     </span>
                     <InfoButton
                       active={openInfo === 'samples'}
@@ -821,47 +995,32 @@ export function UpgradeModal({
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    {GIFT_CARD_BRAND_OPTIONS.map((brand) => {
-                      const selected = giftCardBrand === brand.id;
-                      const sample = GIFT_CARD_SAMPLE_IMAGES[brand.id];
-                      return (
-                        <button
-                          key={brand.id}
-                          type="button"
-                          onClick={() => {
-                            setGiftCardBrand(brand.id);
-                            setErrorMsg(null);
-                          }}
-                          className={`group overflow-hidden rounded-xl border text-left transition-all ${
-                            selected
-                              ? 'border-[#0084FF] ring-2 ring-[#0084FF]/20'
-                              : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#111620]'
-                          }`}
-                        >
-                          <div className="relative aspect-[3/2] w-full overflow-hidden bg-[#EEF1F5] dark:bg-[#0B0E14]">
-                            <img
-                              src={sample.front}
-                              alt={brand.label}
-                              className="h-full w-full object-cover"
-                            />
-                            {selected && (
-                              <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#0084FF] text-white">
-                                <Check className="h-3 w-3" />
-                              </span>
-                            )}
-                          </div>
-                          <p className="truncate px-2 py-1.5 text-center text-[11px] font-bold text-[#1C1E21] dark:text-white">
-                            {brand.label.replace(' Gift Card', '')}
-                          </p>
-                        </button>
-                      );
-                    })}
+                  {/* Running total progress bar */}
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                      batchSummary.meetsTotal
+                        ? 'border-[#16A34A]/40 bg-[#16A34A]/10 text-[#15803D] dark:text-[#4ADE80]'
+                        : 'border-[#D97706]/40 bg-[#D97706]/10 text-[#B45309] dark:text-[#FBBF24]'
+                    }`}
+                  >
+                    <span className="font-semibold">
+                      Entered: <span className="font-mono">${batchSummary.totalDeclaredUsd}</span> /{' '}
+                      <span className="font-mono">${selectedQuote.total}</span> needed
+                    </span>
+                    <span className="text-[11px] font-medium">
+                      {batchSummary.meetsTotal
+                        ? batchSummary.overpaymentUsd > 0
+                          ? `Covers plan (+$${batchSummary.overpaymentUsd} over)`
+                          : 'Matches plan total'
+                        : `Add $${batchSummary.remainingUsd} more`}
+                    </span>
                   </div>
 
                   <InfoDrawer open={openInfo === 'samples'}>
                     <p className="font-semibold">Quick tips</p>
-                    <p className="mt-0.5">{giftCardCopy.currencyNote} Keep all 4 corners bright & readable. Receipt must be within 12 hours.</p>
+                    <p className="mt-0.5">
+                      {giftCardCopy.currencyNote} You can combine up to {MAX_GIFT_CARDS_PER_REQUEST} standard cards (e.g. two $50 cards for $100). Receipt must be within 12 hours.
+                    </p>
                     {selectedBrandOption && selectedBrandSamples && (
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <button
@@ -900,97 +1059,219 @@ export function UpgradeModal({
                     )}
                   </InfoDrawer>
 
-                  {giftCardBrand && (
-                    <>
-                      <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
-                        2. Add 3 photos
-                      </p>
-                      <input ref={frontInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => handleSlotFileSelect('front', e)} className="hidden" />
-                      <input ref={backInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => handleSlotFileSelect('back', e)} className="hidden" />
-                      <input ref={receiptInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => handleSlotFileSelect('receipt', e)} className="hidden" />
-
-                      <div className="grid grid-cols-3 gap-2">
-                        {([
-                          { slot: 'front' as const, label: 'Front', image: cardFrontImage, ref: frontInputRef, clear: () => setCardFrontImage('') },
-                          { slot: 'back' as const, label: 'Back', image: cardBackImage, ref: backInputRef, clear: () => setCardBackImage('') },
-                          { slot: 'receipt' as const, label: 'Receipt', image: receiptImage, ref: receiptInputRef, clear: () => setReceiptImage('') },
-                        ]).map((item) => {
-                          const done = Boolean(item.image);
-                          const busy = uploadingSlot === item.slot;
-                          return (
-                            <div
-                              key={item.slot}
-                              className={`flex flex-col rounded-xl border p-2 ${
-                                done
-                                  ? 'border-[#16A34A]/50 bg-[#16A34A]/5'
-                                  : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#111620]'
-                              }`}
+                  {/* Card rows */}
+                  <div className="space-y-2.5">
+                    {giftCardDrafts.map((card, cardIndex) => (
+                      <div
+                        key={card.id}
+                        className="space-y-2.5 rounded-xl border border-[#E4E6EB] bg-white p-2.5 dark:border-[#2A2E35] dark:bg-[#111620]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#1C1E21] dark:text-white">
+                            Card #{cardIndex + 1}
+                          </span>
+                          {giftCardDrafts.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeGiftCardRow(cardIndex)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#DC2626] hover:underline"
                             >
-                              <div className="mb-1.5 flex items-center justify-between gap-1">
-                                <span className="truncate text-[11px] font-semibold text-[#1C1E21] dark:text-white">
-                                  {item.label}
-                                </span>
-                                {done && (
-                                  <button
-                                    type="button"
-                                    onClick={item.clear}
-                                    aria-label={`Remove ${item.label}`}
-                                    className="text-[#DC2626]"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </div>
-                              {item.image ? (
-                                <img src={item.image} alt={item.label} className="aspect-[4/3] w-full rounded-lg object-cover" />
-                              ) : (
-                                <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#0B0E14]">
-                                  <Camera className="h-4 w-4 text-[#94A3B8]" />
-                                </div>
-                              )}
-                              <div className="mt-1.5 flex gap-1">
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => setScannerSlot(item.slot)}
-                                  className="flex h-7 flex-1 items-center justify-center rounded-lg bg-[#0084FF] text-white"
-                                  title={`Scan ${item.label}`}
-                                  aria-label={`Scan ${item.label}`}
-                                >
-                                  <Camera className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => item.ref.current?.click()}
-                                  className="flex h-7 flex-1 items-center justify-center rounded-lg border border-[#E4E6EB] bg-white text-[#1C1E21] dark:border-[#334155] dark:bg-[#191C23] dark:text-white"
-                                  title={`Upload ${item.label}`}
-                                  aria-label={`Upload ${item.label}`}
-                                >
-                                  <Upload className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                              <Trash2 className="h-3 w-3" /> Remove
+                            </button>
+                          )}
+                        </div>
 
-                      <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-[#1C1E21] dark:bg-[#111620] dark:text-slate-200">
-                        <input
-                          type="checkbox"
-                          checked={giftCardPolicyAccepted}
-                          onChange={(e) => {
-                            setGiftCardPolicyAccepted(e.target.checked);
-                            setErrorMsg(null);
-                          }}
-                          className="h-4 w-4 shrink-0 accent-[#0084FF]"
-                        />
-                        <span>
-                          New unused card (${selectedQuote.total}+ standard value), receipt ≤ 12h
-                        </span>
-                      </label>
-                    </>
+                        {/* Brand selector */}
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {GIFT_CARD_BRAND_OPTIONS.map((brand) => {
+                            const selected = card.brand === brand.id;
+                            const sample = GIFT_CARD_SAMPLE_IMAGES[brand.id];
+                            return (
+                              <button
+                                key={brand.id}
+                                type="button"
+                                onClick={() => updateCardDraft(cardIndex, { brand: brand.id })}
+                                className={`overflow-hidden rounded-lg border text-left transition-all ${
+                                  selected
+                                    ? 'border-[#0084FF] ring-2 ring-[#0084FF]/20'
+                                    : 'border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#191C23]'
+                                }`}
+                              >
+                                <div className="relative aspect-[3/2] w-full overflow-hidden bg-[#EEF1F5] dark:bg-[#0B0E14]">
+                                  <img
+                                    src={sample.front}
+                                    alt={brand.label}
+                                    className="h-full w-full object-cover"
+                                  />
+                                  {selected && (
+                                    <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#0084FF] text-white">
+                                      <Check className="h-2.5 w-2.5" />
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="truncate px-1.5 py-1 text-center text-[10.5px] font-bold text-[#1C1E21] dark:text-white">
+                                  {brand.label.replace(' Gift Card', '')}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Card value presets + custom input */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-semibold text-[#65676B] dark:text-[#A0A6AE]">
+                              Card face value (USD)
+                            </span>
+                            <div className="relative w-24">
+                              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-xs text-[#65676B]">$</span>
+                              <input
+                                type="number"
+                                min={5}
+                                max={5000}
+                                value={card.valueUsd}
+                                onChange={(e) => updateCardDraft(cardIndex, { valueUsd: e.target.value })}
+                                placeholder="50"
+                                aria-label={`Card ${cardIndex + 1} value in USD`}
+                                className="min-h-[30px] w-full rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] pl-5 pr-2 font-mono text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {GIFT_CARD_VALUE_PRESETS.map((preset) => {
+                              const active = Number(card.valueUsd) === preset;
+                              return (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() => updateCardDraft(cardIndex, { valueUsd: String(preset) })}
+                                  className={`rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors ${
+                                    active
+                                      ? 'border-[#0084FF] bg-[#0084FF] text-white'
+                                      : 'border-[#E4E6EB] bg-[#F8F9FB] text-[#1C1E21] hover:border-[#0084FF]/50 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-slate-200'
+                                  }`}
+                                >
+                                  ${preset}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* 3 photos per card */}
+                        {card.brand && (
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                { slot: 'front' as const, label: 'Front', image: card.cardFrontImage },
+                                { slot: 'back' as const, label: 'Back', image: card.cardBackImage },
+                                { slot: 'receipt' as const, label: 'Receipt', image: card.receiptImage },
+                              ] as const
+                            ).map((item) => {
+                              const key = `${card.id}-${item.slot}`;
+                              const done = Boolean(item.image);
+                              const busy =
+                                uploadingTarget?.cardIndex === cardIndex &&
+                                uploadingTarget?.slot === item.slot;
+                              return (
+                                <div
+                                  key={key}
+                                  className={`flex flex-col rounded-lg border p-1.5 ${
+                                    done
+                                      ? 'border-[#16A34A]/50 bg-[#16A34A]/5'
+                                      : 'border-[#E4E6EB] bg-[#F8F9FB] dark:border-[#2A2E35] dark:bg-[#191C23]'
+                                  }`}
+                                >
+                                  <input
+                                    ref={(el) => {
+                                      fileInputRefs.current[key] = el;
+                                    }}
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    onChange={(e) => handleCardSlotFileSelect(cardIndex, item.slot, e)}
+                                    className="hidden"
+                                  />
+                                  <div className="mb-1 flex items-center justify-between gap-1">
+                                    <span className="truncate text-[10px] font-semibold text-[#1C1E21] dark:text-white">
+                                      {item.label}
+                                    </span>
+                                    {done && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setCardSlotImage(cardIndex, item.slot, '')}
+                                        aria-label={`Remove card ${cardIndex + 1} ${item.label}`}
+                                        className="text-[#DC2626]"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                  {item.image ? (
+                                    <img
+                                      src={item.image}
+                                      alt={`Card ${cardIndex + 1} ${item.label}`}
+                                      className="aspect-[4/3] w-full rounded object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex aspect-[4/3] items-center justify-center rounded border border-dashed border-[#CBD5E1] bg-white dark:border-[#334155] dark:bg-[#0B0E14]">
+                                      <Camera className="h-3.5 w-3.5 text-[#94A3B8]" />
+                                    </div>
+                                  )}
+                                  <div className="mt-1 flex gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => setScannerTarget({ cardIndex, slot: item.slot })}
+                                      className="flex h-6 flex-1 items-center justify-center rounded bg-[#0084FF] text-white"
+                                      title={`Scan card ${cardIndex + 1} ${item.label}`}
+                                      aria-label={`Scan card ${cardIndex + 1} ${item.label}`}
+                                    >
+                                      <Camera className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => fileInputRefs.current[key]?.click()}
+                                      className="flex h-6 flex-1 items-center justify-center rounded border border-[#E4E6EB] bg-white text-[#1C1E21] dark:border-[#334155] dark:bg-[#111620] dark:text-white"
+                                      title={`Upload card ${cardIndex + 1} ${item.label}`}
+                                      aria-label={`Upload card ${cardIndex + 1} ${item.label}`}
+                                    >
+                                      <Upload className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {giftCardDrafts.length < MAX_GIFT_CARDS_PER_REQUEST && (
+                    <button
+                      type="button"
+                      onClick={addGiftCardRow}
+                      className="flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#0084FF]/60 bg-white px-3 text-xs font-semibold text-[#0084FF] hover:bg-[#0084FF]/5 dark:bg-[#111620]"
+                    >
+                      + Add another card ({giftCardDrafts.length}/{MAX_GIFT_CARDS_PER_REQUEST})
+                    </button>
                   )}
+
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-[#1C1E21] dark:bg-[#111620] dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={giftCardPolicyAccepted}
+                      onChange={(e) => {
+                        setGiftCardPolicyAccepted(e.target.checked);
+                        setErrorMsg(null);
+                      }}
+                      className="h-4 w-4 shrink-0 accent-[#0084FF]"
+                    />
+                    <span>
+                      New unused card(s) totaling ${batchSummary.totalDeclaredUsd || selectedQuote.total}+, receipt ≤ 12h
+                    </span>
+                  </label>
                 </div>
               )}
 
@@ -1222,6 +1503,8 @@ export function UpgradeModal({
                         : item.status === 'declined'
                         ? 'bg-[#DC2626]/12 text-[#DC2626] dark:text-[#F87171]'
                         : 'bg-[#0084FF]/12 text-[#0084FF]';
+                    const rejectedCards = (item.giftCards ?? []).filter((c) => c.status === 'rejected');
+                    const isEditingResubmit = resubmitTarget?.requestId === item.id;
                     return (
                       <div key={item.id} className="rounded-xl border border-[#E4E6EB] bg-white p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
                         <div className="flex items-center justify-between gap-2">
@@ -1231,14 +1514,143 @@ export function UpgradeModal({
                             </p>
                             <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
                               {item.paymentMethodLabel}
+                              {item.giftCardCount && item.giftCardCount > 1 ? ` · ${item.giftCardCount} cards` : ''}
+                              {typeof item.declaredTotalUsd === 'number' ? ` ($${item.declaredTotalUsd} declared)` : ''}
                             </p>
                           </div>
                           <span className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${badgeClass}`}>
                             {item.status}
                           </span>
                         </div>
-                        {(item.receiptExpiresAt || item.planExpiresAt || item.status === 'declined') && (
-                          <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-[#65676B] dark:text-[#94A3B8]">
+                        {item.giftCards && item.giftCards.length > 0 && (
+                          <div className="mt-2 space-y-1">
+                            {item.giftCards.map((gc, gIdx) => {
+                              const cTone =
+                                gc.status === 'approved'
+                                  ? 'bg-[#16A34A]/12 text-[#15803D] dark:text-[#4ADE80]'
+                                  : gc.status === 'rejected'
+                                  ? 'bg-[#DC2626]/12 text-[#DC2626] dark:text-[#F87171]'
+                                  : 'bg-[#0084FF]/10 text-[#0084FF]';
+                              const bLabel = gc.brand === 'razer_gold' ? 'Razer Gold' : gc.brand === 'apple' ? 'Apple' : 'Steam';
+                              return (
+                                <div key={gc.id} className="flex flex-wrap items-center justify-between gap-1 rounded-lg bg-[#F5F6F8] px-2 py-1 text-[10.5px] dark:bg-[#11141B]">
+                                  <span className="font-medium text-[#1C1E21] dark:text-[#E4E6EB]">
+                                    #{gIdx + 1} {bLabel} · ${gc.valueUsd}
+                                    {gc.reviewerNote ? (
+                                      <span className="ml-1.5 text-[#DC2626] dark:text-[#F87171]">— {gc.reviewerNote}</span>
+                                    ) : null}
+                                  </span>
+                                  <span className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${cTone}`}>
+                                    {gc.status}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {isEditingResubmit && resubmitTarget && (
+                          <div className="mt-2.5 space-y-2 rounded-xl border border-[#0084FF]/30 bg-[#0084FF]/5 p-2.5">
+                            <p className="text-[11px] font-bold text-[#1C1E21] dark:text-white">
+                              Replace rejected card{resubmitTarget.cards.length === 1 ? '' : 's'}
+                            </p>
+                            {resubmitTarget.cards.map((rc, rIdx) => (
+                              <div key={rc.id} className="space-y-1.5 rounded-lg border border-[#E4E6EB] bg-white p-2 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                                <div className="flex items-center gap-2">
+                                  <select
+                                    value={rc.brand}
+                                    onChange={(e) =>
+                                      setResubmitTarget((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              cards: prev.cards.map((c, i) =>
+                                                i === rIdx ? { ...c, brand: e.target.value as GiftCardBrand } : c
+                                              ),
+                                            }
+                                          : null
+                                      )
+                                    }
+                                    className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] text-[#1C1E21] dark:border-[#334155] dark:bg-[#191C23] dark:text-white"
+                                  >
+                                    {GIFT_CARD_BRAND_OPTIONS.map((opt) => (
+                                      <option key={opt.id} value={opt.id}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    type="number"
+                                    min={5}
+                                    max={5000}
+                                    value={rc.valueUsd}
+                                    onChange={(e) =>
+                                      setResubmitTarget((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              cards: prev.cards.map((c, i) =>
+                                                i === rIdx ? { ...c, valueUsd: e.target.value } : c
+                                              ),
+                                            }
+                                          : null
+                                      )
+                                    }
+                                    className="w-24 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] text-[#1C1E21] dark:border-[#334155] dark:bg-[#191C23] dark:text-white"
+                                    placeholder="Value $"
+                                  />
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {(
+                                    [
+                                      { key: 'cardFrontImage', label: 'Front' },
+                                      { key: 'cardBackImage', label: 'Back' },
+                                      { key: 'receiptImage', label: 'Receipt' },
+                                    ] as const
+                                  ).map((slot) => {
+                                    const hasImg = Boolean(rc[slot.key]);
+                                    return (
+                                      <label
+                                        key={slot.key}
+                                        className={`flex cursor-pointer items-center justify-center rounded-lg border px-2 py-1.5 text-[10.5px] font-semibold transition-colors ${
+                                          hasImg
+                                            ? 'border-[#16A34A] bg-[#16A34A]/10 text-[#15803D] dark:text-[#4ADE80]'
+                                            : 'border-dashed border-[#CBD5E1] text-[#65676B] hover:border-[#0084FF] dark:border-[#334155] dark:text-[#A0A6AE]'
+                                        }`}
+                                      >
+                                        <input
+                                          type="file"
+                                          accept="image/jpeg,image/png,image/webp"
+                                          className="hidden"
+                                          onChange={(e) => void handleResubmitFile(rIdx, slot.key, e)}
+                                        />
+                                        {hasImg ? `✓ ${slot.label}` : `+ ${slot.label}`}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setResubmitTarget(null)}
+                                className="rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#65676B] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:text-white"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={resubmitBusy}
+                                onClick={() => void handleResubmitSubmit()}
+                                className="rounded-lg bg-[#0084FF] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+                              >
+                                {resubmitBusy ? 'Submitting...' : 'Resubmit card(s)'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {(item.receiptExpiresAt || item.planExpiresAt || item.status === 'declined' || rejectedCards.length > 0) && (
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#65676B] dark:text-[#94A3B8]">
                             {item.receiptExpiresAt ? (
                               <span className="inline-flex items-center gap-1 text-[#D97706]">
                                 <Clock className="h-3 w-3" />
@@ -1251,15 +1663,40 @@ export function UpgradeModal({
                             ) : (
                               <span />
                             )}
-                            {item.status === 'declined' && (
-                              <button
-                                type="button"
-                                onClick={() => setStep('pay')}
-                                className="font-semibold text-[#0084FF] hover:underline"
-                              >
-                                Retry
-                              </button>
-                            )}
+                            <div className="flex items-center gap-3">
+                              {rejectedCards.length > 0 && !isEditingResubmit && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setErrorMsg(null);
+                                    setResubmitTarget({
+                                      requestId: item.id,
+                                      cards: rejectedCards.map((c) => ({
+                                        id: c.id,
+                                        brand: c.brand,
+                                        valueUsd: String(c.valueUsd),
+                                        cardFrontImage: '',
+                                        cardBackImage: '',
+                                        receiptImage: '',
+                                        reviewerNote: c.reviewerNote,
+                                      })),
+                                    });
+                                  }}
+                                  className="font-semibold text-[#0084FF] hover:underline"
+                                >
+                                  Replace rejected card{rejectedCards.length === 1 ? '' : 's'}
+                                </button>
+                              )}
+                              {item.status === 'declined' && rejectedCards.length === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setStep('pay')}
+                                  className="font-semibold text-[#0084FF] hover:underline"
+                                >
+                                  Retry
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1337,35 +1774,41 @@ export function UpgradeModal({
       </div>
 
       {/* Camera scanner */}
-      {scannerSlot && giftCardBrand && (
+      {scannerTarget && giftCardDrafts[scannerTarget.cardIndex]?.brand && (
         <CardScanner
-          open={Boolean(scannerSlot)}
+          open={Boolean(scannerTarget)}
           title={
-            scannerSlot === 'front'
-              ? 'Scan card front'
-              : scannerSlot === 'back'
-              ? 'Scan card back'
-              : 'Scan receipt'
+            scannerTarget.slot === 'front'
+              ? `Scan card #${scannerTarget.cardIndex + 1} front`
+              : scannerTarget.slot === 'back'
+              ? `Scan card #${scannerTarget.cardIndex + 1} back`
+              : `Scan card #${scannerTarget.cardIndex + 1} receipt`
           }
           instruction={
-            scannerSlot === 'receipt'
+            scannerTarget.slot === 'receipt'
               ? 'Keep store, total & date readable.'
               : 'Place card inside the frame.'
           }
-          guideMode={scannerSlot === 'receipt' ? 'receipt' : 'card'}
+          guideMode={scannerTarget.slot === 'receipt' ? 'receipt' : 'card'}
           sampleImage={
-            scannerSlot === 'front'
-              ? GIFT_CARD_SAMPLE_IMAGES[giftCardBrand].front
-              : scannerSlot === 'back'
-              ? GIFT_CARD_SAMPLE_IMAGES[giftCardBrand].back
+            scannerTarget.slot === 'front'
+              ? GIFT_CARD_SAMPLE_IMAGES[giftCardDrafts[scannerTarget.cardIndex].brand as GiftCardBrand].front
+              : scannerTarget.slot === 'back'
+              ? GIFT_CARD_SAMPLE_IMAGES[giftCardDrafts[scannerTarget.cardIndex].brand as GiftCardBrand].back
               : undefined
           }
-          sampleLabel={scannerSlot === 'front' ? 'Front sample' : scannerSlot === 'back' ? 'Back sample' : undefined}
+          sampleLabel={
+            scannerTarget.slot === 'front'
+              ? 'Front sample'
+              : scannerTarget.slot === 'back'
+              ? 'Back sample'
+              : undefined
+          }
           onCapture={(dataUrl) => {
-            setSlotImage(scannerSlot, dataUrl);
-            setScannerSlot(null);
+            setCardSlotImage(scannerTarget.cardIndex, scannerTarget.slot, dataUrl);
+            setScannerTarget(null);
           }}
-          onClose={() => setScannerSlot(null)}
+          onClose={() => setScannerTarget(null)}
         />
       )}
 

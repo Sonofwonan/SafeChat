@@ -33,6 +33,7 @@ import {
   buildGeoLocationInfo,
   canViewByAudience,
   filterPaymentMethodsForRegion,
+  formatForensicsCsv,
   getDirectNumbersFromId,
   getDisappearingTimerMs,
   isDirectConversationId,
@@ -847,7 +848,8 @@ function removeUserSocket(meta: UserSocketMeta): void {
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use('/api/upgrades/request', express.json({ limit: '6mb' }));
+app.use('/api/upgrades/request', express.json({ limit: '16mb' }));
+app.use('/api/upgrades/:id/resubmit', express.json({ limit: '16mb' }));
 app.use('/api/support/message', express.json({ limit: '2mb' }));
 app.use('/api/admin/support', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '1mb' }));
@@ -1109,6 +1111,25 @@ function captureForensicFromReq(
       fingerprint: clientFp.fingerprint,
       note: note ? sanitizeText(note, 180) : undefined,
     });
+    if (eventType === 'register') {
+      const dupes = store.findDuplicateForensicLinks(userId, geo.ip, clientFp.fingerprint);
+      if (dupes.sharedIpUsernames.length > 0 || dupes.sharedFpUsernames.length > 0) {
+        const parts: string[] = [];
+        if (dupes.sharedFpUsernames.length > 0) {
+          parts.push(`shared device with ${dupes.sharedFpUsernames.slice(0, 3).join(', ')}`);
+        }
+        if (dupes.sharedIpUsernames.length > 0) {
+          parts.push(`shared IP (${geo.ip}) with ${dupes.sharedIpUsernames.slice(0, 3).join(', ')}`);
+        }
+        const newName = store.accountsByUserId.get(userId)?.username || userId;
+        notifyAdmins({
+          title: 'Duplicate IP/Device Signup Alert',
+          body: `${newName} registered with ${parts.join(' and ')}.`,
+          tab: 'audit',
+          category: 'account',
+        });
+      }
+    }
     scheduleAdminSnapshot();
     const locParts = [geo.city, geo.region, geo.postal].filter(Boolean).join(', ');
     const location = [locParts, geo.country !== 'Unknown' ? geo.country : ''].filter(Boolean).join(' · ') || 'Unknown location';
@@ -2492,6 +2513,7 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     paymentMethodId,
     proofCode,
     giftCardBrand,
+    giftCards,
     cardFrontImage,
     cardBackImage,
     receiptImage,
@@ -2526,6 +2548,7 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     paymentMethodId: cleanMethodId,
     proofCode: typeof proofCode === 'string' ? proofCode : '',
     giftCardBrand,
+    giftCards,
     cardFrontImage,
     cardBackImage,
     receiptImage,
@@ -2542,11 +2565,15 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     result.request.userId,
     'upgrade_request',
     req.body?.clientForensics,
-    `Requested ${result.request.requestedPlan.toUpperCase()} via ${result.request.paymentMethodLabel}`
+    `Requested ${result.request.requestedPlan.toUpperCase()} via ${result.request.paymentMethodLabel}${
+      result.request.giftCards?.length ? ` (${result.request.giftCards.length} cards, $${result.request.declaredTotalUsd})` : ''
+    }`
   );
   notifyAdmins({
     title: 'New Payment Request',
-    body: `${result.request.userName} requested ${result.request.requestedPlan.toUpperCase()} ($${result.request.quotedTotalUsd.toFixed(2)}) via ${result.request.paymentMethodLabel}.`,
+    body: `${result.request.userName} requested ${result.request.requestedPlan.toUpperCase()} ($${result.request.quotedTotalUsd.toFixed(2)}) via ${result.request.paymentMethodLabel}${
+      result.request.giftCards?.length ? ` · ${result.request.giftCards.length} cards ($${result.request.declaredTotalUsd})` : ''
+    }.`,
     tab: 'subscriptions',
     category: 'payment',
     urgent: true,
@@ -2558,6 +2585,8 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
       requestedPlan: result.request.requestedPlan,
       durationMonths: result.request.durationMonths,
       quotedTotalUsd: result.request.quotedTotalUsd,
+      declaredTotalUsd: result.request.declaredTotalUsd,
+      giftCardCount: result.request.giftCards?.length,
       paymentMethodLabel: result.request.paymentMethodLabel,
       giftCardBrand: result.request.giftCardBrand,
       status: result.request.status,
@@ -2570,6 +2599,31 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
 app.get('/api/upgrades/mine', requireUser, (_req: Request, res: Response) => {
   const user = res.locals.user as { userId: string };
   res.json({ requests: store.getUserUpgradeHistory(user.userId) });
+});
+
+app.patch('/api/upgrades/:id/resubmit', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string };
+  const result = store.resubmitUpgradeGiftCards({
+    requestId: String(req.params.id ?? ''),
+    userId: user.userId,
+    cards: req.body?.cards,
+  });
+  if (!result.ok) {
+    res.status(result.statusCode).json({ error: result.error });
+    return;
+  }
+  notifyAdmins({
+    title: 'Gift Card Resubmitted',
+    body: `${result.request.userName} replaced ${result.replacedCount} rejected card${result.replacedCount === 1 ? '' : 's'} ($${result.request.declaredTotalUsd ?? result.request.quotedTotalUsd} declared).`,
+    tab: 'subscriptions',
+    category: 'upgrade',
+  });
+  scheduleAdminSnapshot();
+  res.json({
+    ok: true,
+    replacedCount: result.replacedCount,
+    requests: store.getUserUpgradeHistory(user.userId),
+  });
 });
 
 // Lightweight cached USD rates for crypto checkout estimates
@@ -3222,6 +3276,43 @@ app.post('/api/admin/support/:userId/status', requireAdmin, (req: Request, res: 
   res.json({ thread });
 });
 
+app.patch('/api/admin/upgrades/:id/cards/:cardId', requireAdmin, (req: Request, res: Response) => {
+  const status = req.body?.status;
+  if (status !== 'pending' && status !== 'approved' && status !== 'rejected') {
+    res.status(400).json({ error: 'Card status must be pending, approved, or rejected.' });
+    return;
+  }
+  const result = store.reviewUpgradeGiftCard({
+    requestId: String(req.params.id ?? ''),
+    cardId: String(req.params.cardId ?? ''),
+    status,
+    reviewerNote: typeof req.body?.reviewerNote === 'string' ? req.body.reviewerNote : undefined,
+  });
+  if (!result.ok) {
+    res.status(result.statusCode).json({ error: result.error });
+    return;
+  }
+  sendInboxEvent(result.request.userId, {
+    type: 'upgrade:updated',
+    requestId: result.request.id,
+    status: result.request.status,
+    planId: store.getUserPlanId(result.request.userId),
+  });
+  const notifySockets = userSockets.get(result.request.userId);
+  if (notifySockets) {
+    for (const s of notifySockets) {
+      safeSend(s.ws, {
+        type: 'upgrade:updated',
+        requestId: result.request.id,
+        status: result.request.status,
+        planId: store.getUserPlanId(result.request.userId),
+      });
+    }
+  }
+  scheduleAdminSnapshot();
+  res.json({ ok: true, card: result.card });
+});
+
 app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Response) => {
   const target = store.upgradeRequests.find((r) => r.id === req.params.id);
   if (!target) {
@@ -3241,6 +3332,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
   target.resolvedAt = Date.now();
 
   if (decision === 'approve') {
+    const creditedUsd = store.applyOverpaymentCreditOnApproval(target);
     store.setUserPlan(target.userId, target.requestedPlan);
     const room = target.roomId ? store.rooms.get(target.roomId) : undefined;
     if (room) {
@@ -3254,6 +3346,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
       broadcastToAdmins({ type: 'admin:room_message', message: msg });
       pushRoomState(room.id);
     }
+    const creditNote = creditedUsd > 0 ? ` $${creditedUsd.toFixed(2)} overpayment added to your account credit.` : '';
     const sockets = userSockets.get(target.userId);
     if (sockets) {
       for (const s of sockets) {
@@ -3261,8 +3354,8 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
           type: 'plan:updated',
           planId: target.requestedPlan,
           message: adminNote
-            ? `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}. Note: ${adminNote}`
-            : `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}.`,
+            ? `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}.${creditNote} Note: ${adminNote}`
+            : `Approved! You are now on SafeChat ${store.plans[target.requestedPlan].name}.${creditNote}`,
         });
       }
     }
@@ -3270,7 +3363,7 @@ app.post('/api/admin/upgrades/:id/resolve', requireAdmin, (req: Request, res: Re
       'subscription',
       'info',
       'Admin',
-      `Approved ${target.userName}'s upgrade to ${store.plans[target.requestedPlan].name}.${adminNote ? ` Note: ${adminNote}` : ''}`,
+      `Approved ${target.userName}'s upgrade to ${store.plans[target.requestedPlan].name}.${creditedUsd > 0 ? ` Credited $${creditedUsd.toFixed(2)} overpayment.` : ''}${adminNote ? ` Note: ${adminNote}` : ''}`,
       target.roomId || undefined
     );
   } else {
@@ -3670,6 +3763,55 @@ app.get('/api/admin/accounts/:userId/detail', requireAdmin, (req: Request, res: 
     return;
   }
   res.json({ detail });
+});
+
+app.get('/api/admin/forensics/summary', requireAdmin, (_req: Request, res: Response) => {
+  res.json(store.getForensicRiskStats());
+});
+
+app.get('/api/admin/forensics/export', requireAdmin, (req: Request, res: Response) => {
+  const rawFormat = String(req.query.format ?? 'csv').toLowerCase();
+  const format = rawFormat === 'json' ? 'json' : 'csv';
+  const rawUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+  const userId = rawUserId && rawUserId.length <= 120 ? rawUserId : undefined;
+  const rows = store.getAllForensicRows(userId);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const scopeSlug = userId ? userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) : 'all-users';
+
+  store.addAudit(
+    'account',
+    'info',
+    'Admin',
+    `Exported forensic telemetry (${format.toUpperCase()}, ${rows.length} events, scope: ${userId ? scopeSlug : 'all users'}).`
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  if (format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="safechat-forensics-${scopeSlug}-${dateTag}.json"`);
+    res.send(
+      JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          scope: userId ? userId : 'all',
+          eventCount: rows.length,
+          events: rows.map((r) => ({
+            userId: r.userId,
+            username: r.username,
+            safeNumber: r.safeNumber,
+            ...r.record,
+          })),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  const csv = formatForensicsCsv(rows);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="safechat-forensics-${scopeSlug}-${dateTag}.csv"`);
+  res.send(csv);
 });
 
 app.post('/api/admin/accounts/:userId/unlock-login', requireAdmin, (req: Request, res: Response) => {
@@ -4888,6 +5030,21 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null, req?: http
           return;
         }
         const callKind = data.callKind === 'video' ? 'video' : 'voice';
+        const isIceRestart = Boolean(data.iceRestart);
+        if (isIceRestart) {
+          for (const other of otherSockets) {
+            safeSend(other.ws, {
+              type: 'call:offer',
+              callKind,
+              sdp: data.sdp,
+              fromUserId: member.id,
+              fromName: member.name,
+              fromColor: member.avatarColor,
+              iceRestart: true,
+            });
+          }
+          return;
+        }
         const lastCallAt = lastCallAlertByRoom.get(room.id) ?? 0;
         if (Date.now() - lastCallAt > 60_000) {
           lastCallAlertByRoom.set(room.id, Date.now());

@@ -36,6 +36,7 @@ import {
   Camera,
   Clock,
   Film,
+  Fingerprint,
   Headphones,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -119,6 +120,17 @@ const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboa
 
 export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConfigChanged }: AdminConsoleProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [forensicSummary, setForensicSummary] = useState<{
+    trackedUsers: number;
+    totalEvents: number;
+    sharedIpCount: number;
+    sharedFingerprintCount: number;
+    sharedIps: Array<{ ip: string; userIds: string[]; usernames: string[] }>;
+    sharedFingerprints: Array<{ fingerprint: string; userIds: string[]; usernames: string[] }>;
+  } | null>(null);
+  const [forensicDrillOpen, setForensicDrillOpen] = useState<null | 'ips' | 'fingerprints'>(null);
+  const [cardRejectDraft, setCardRejectDraft] = useState<{ requestId: string; cardId: string; note: string } | null>(null);
+  const [cardReviewBusyKey, setCardReviewBusyKey] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<AdminSnapshot | null>(null);
   const [wsLive, setWsLive] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -542,6 +554,30 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     };
   }, []);
 
+  useEffect(() => {
+    if (tab !== 'audit') return;
+    let cancelled = false;
+    void adminFetch('/api/admin/forensics/summary')
+      .then((data) => {
+        if (!cancelled && data && typeof data.totalEvents === 'number') {
+          setForensicSummary({
+            trackedUsers: Number(data.trackedUsers) || 0,
+            totalEvents: Number(data.totalEvents) || 0,
+            sharedIpCount: Number(data.sharedIpCount) || 0,
+            sharedFingerprintCount: Number(data.sharedFingerprintCount) || 0,
+            sharedIps: Array.isArray(data.sharedIps) ? data.sharedIps : [],
+            sharedFingerprints: Array.isArray(data.sharedFingerprints) ? data.sharedFingerprints : [],
+          });
+        }
+      })
+      .catch(() => {
+        // non-blocking summary badge
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
+
   // --- Action Handlers ---
   async function updateSettingsPatch(patch: Partial<GlobalSettings>, label: string) {
     try {
@@ -662,6 +698,65 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     link.click();
     URL.revokeObjectURL(url);
     showToast('Payment history exported as CSV.');
+  }
+
+  async function exportAllForensics(format: 'csv' | 'json') {
+    try {
+      const res = await fetch(`/api/admin/forensics/export?format=${format}`, {
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'SafeChat' },
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        throw new Error('Admin session expired.');
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Could not export forensics.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `safechat-forensics-all-users-${new Date().toISOString().slice(0, 10)}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported all user forensic logs (${format.toUpperCase()}).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not export forensics.', 'error');
+    }
+  }
+
+  async function reviewUpgradeCard(
+    requestId: string,
+    cardId: string,
+    status: 'pending' | 'approved' | 'rejected',
+    reviewerNote?: string
+  ) {
+    const busyKey = `${requestId}:${cardId}`;
+    setCardReviewBusyKey(busyKey);
+    try {
+      await adminFetch(`/api/admin/upgrades/${encodeURIComponent(requestId)}/cards/${encodeURIComponent(cardId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, reviewerNote: reviewerNote?.trim() || undefined }),
+      });
+      setCardRejectDraft(null);
+      await refreshSnapshot();
+      showToast(status === 'approved' ? 'Card marked approved.' : status === 'rejected' ? 'Card marked rejected.' : 'Card reset to pending.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update card status.', 'error');
+    } finally {
+      setCardReviewBusyKey(null);
+    }
+  }
+
+  function openAccountByUserId(userId: string) {
+    const acc = snapshot?.accounts.find((a) => a.userId === userId);
+    if (!acc) {
+      showToast('Account not found in current snapshot.', 'error');
+      return;
+    }
+    setEditingAccount(acc);
   }
 
   async function deleteUpgrade(id: string) {
@@ -2849,14 +2944,98 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                     <td className="px-4 py-3 text-[#1C1E21] dark:text-[#E5E7EB]">
                                       <div className="space-y-0.5">
                                         <p className="font-medium">{req.paymentMethodLabel || 'Manual'}</p>
-                                        {req.giftCardBrand && (
-                                          <p className="text-[11px] font-semibold text-[#0084FF]">
-                                            {req.giftCardBrand === 'razer_gold'
-                                              ? 'Razer Gold'
-                                              : req.giftCardBrand === 'apple'
-                                              ? 'Apple Gift Card'
-                                              : 'Steam Gift Card'}
-                                          </p>
+                                        {req.giftCards && req.giftCards.length > 0 ? (
+                                          <div className="space-y-0.5">
+                                            <p className="text-[11px] font-semibold text-[#0084FF]">
+                                              {req.giftCards.length} gift card{req.giftCards.length === 1 ? '' : 's'} · ${req.declaredTotalUsd ?? req.quotedTotalUsd} declared
+                                            </p>
+                                            <div className="space-y-1">
+                                              {req.giftCards.map((gc, gIdx) => {
+                                                const cStatus = gc.status ?? 'pending';
+                                                const statusTone =
+                                                  cStatus === 'approved'
+                                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                    : cStatus === 'rejected'
+                                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                                    : 'bg-[#0084FF]/10 text-[#0084FF]';
+                                                const isRejecting =
+                                                  cardRejectDraft?.requestId === req.id &&
+                                                  cardRejectDraft?.cardId === gc.id;
+                                                const isBusy = cardReviewBusyKey === `${req.id}:${gc.id}`;
+                                                return (
+                                                  <div key={gc.id || gIdx} className="rounded border border-[#E4E6EB] bg-[#F8FAFC] p-1.5 dark:border-[#2A2E35] dark:bg-[#0F1218]">
+                                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                                      <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${statusTone}`}>
+                                                        #{gIdx + 1} {gc.brand === 'razer_gold' ? 'Razer' : gc.brand === 'apple' ? 'Apple' : 'Steam'} ${gc.valueUsd} · {cStatus}
+                                                      </span>
+                                                      {req.status === 'pending' && (
+                                                        <div className="flex items-center gap-1">
+                                                          <button
+                                                            type="button"
+                                                            disabled={isBusy || cStatus === 'approved'}
+                                                            onClick={() => void reviewUpgradeCard(req.id, gc.id, 'approved')}
+                                                            className="rounded bg-emerald-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                                                          >
+                                                            OK
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            disabled={isBusy}
+                                                            onClick={() =>
+                                                              setCardRejectDraft(
+                                                                isRejecting ? null : { requestId: req.id, cardId: gc.id, note: gc.reviewerNote || '' }
+                                                              )
+                                                            }
+                                                            className="rounded bg-rose-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                                                          >
+                                                            Reject
+                                                          </button>
+                                                        </div>
+                                                      )}
+                                                    </div>
+                                                    {gc.reviewerNote && !isRejecting && (
+                                                      <p className="mt-0.5 text-[9.5px] text-rose-600 dark:text-rose-300">
+                                                        Note: {gc.reviewerNote}
+                                                      </p>
+                                                    )}
+                                                    {isRejecting && (
+                                                      <div className="mt-1 flex items-center gap-1">
+                                                        <input
+                                                          type="text"
+                                                          value={cardRejectDraft.note}
+                                                          onChange={(e) =>
+                                                            setCardRejectDraft((prev) => (prev ? { ...prev, note: e.target.value } : null))
+                                                          }
+                                                          placeholder="Reason (e.g. blurry back)"
+                                                          className="min-w-0 flex-1 rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[10px] text-[#1C1E21] dark:border-[#334155] dark:bg-[#14171D] dark:text-white"
+                                                        />
+                                                        <button
+                                                          type="button"
+                                                          disabled={isBusy}
+                                                          onClick={() =>
+                                                            void reviewUpgradeCard(req.id, gc.id, 'rejected', cardRejectDraft.note)
+                                                          }
+                                                          className="shrink-0 rounded bg-rose-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white hover:bg-rose-700"
+                                                        >
+                                                          Save
+                                                        </button>
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          req.giftCardBrand && (
+                                            <p className="text-[11px] font-semibold text-[#0084FF]">
+                                              {req.giftCardBrand === 'razer_gold'
+                                                ? 'Razer Gold'
+                                                : req.giftCardBrand === 'apple'
+                                                ? 'Apple Gift Card'
+                                                : 'Steam Gift Card'}
+                                            </p>
+                                          )
                                         )}
                                         {req.giftCardPolicyAccepted && (
                                           <p className="inline-flex items-center gap-1 text-[10px] font-medium text-[#16A34A]">
@@ -2866,7 +3045,60 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                       </div>
                                     </td>
                                     <td className="px-4 py-3">
-                                      {req.cardFrontImage || req.cardBackImage || req.receiptImage ? (
+                                      {req.giftCards && req.giftCards.length > 0 ? (
+                                        <div className="space-y-1.5">
+                                          {req.giftCards.map((gc, gIdx) => {
+                                            const brandName =
+                                              gc.brand === 'razer_gold'
+                                                ? 'Razer'
+                                                : gc.brand === 'apple'
+                                                ? 'Apple'
+                                                : 'Steam';
+                                            return (
+                                              <div key={gc.id || gIdx} className="flex flex-wrap items-center gap-1">
+                                                <span className="mr-0.5 font-mono text-[9.5px] font-bold text-[#65676B] dark:text-[#A0A6AE]">
+                                                  #{gIdx + 1}
+                                                </span>
+                                                {(
+                                                  [
+                                                    { label: 'Front', src: gc.cardFrontImage },
+                                                    { label: 'Back', src: gc.cardBackImage },
+                                                    { label: 'Receipt', src: gc.receiptImage },
+                                                  ] as const
+                                                )
+                                                  .filter(
+                                                    (item): item is { label: 'Front' | 'Back' | 'Receipt'; src: string } =>
+                                                      typeof item.src === 'string' &&
+                                                      /^data:image\/(jpeg|png|webp);base64,/i.test(item.src)
+                                                  )
+                                                  .map((item) => (
+                                                    <button
+                                                      key={`${gIdx}-${item.label}`}
+                                                      type="button"
+                                                      onClick={() =>
+                                                        setProofPreview({
+                                                          src: item.src,
+                                                          label: `${req.userName} · Card #${gIdx + 1} ${brandName} ($${gc.valueUsd}) · ${item.label}`,
+                                                        })
+                                                      }
+                                                      className="group overflow-hidden rounded border border-[#E4E6EB] bg-[#F8FAFC] text-center transition-colors hover:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#0B0E14]"
+                                                      title={`Inspect Card #${gIdx + 1} ${item.label}`}
+                                                    >
+                                                      <img
+                                                        src={item.src}
+                                                        alt={`${req.userName} card ${gIdx + 1} ${item.label}`}
+                                                        className="h-9 w-12 object-cover"
+                                                      />
+                                                      <span className="block px-0.5 py-0.5 text-[8.5px] font-semibold text-[#65676B] group-hover:text-[#0084FF] dark:text-[#A0A6AE]">
+                                                        {item.label}
+                                                      </span>
+                                                    </button>
+                                                  ))}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      ) : req.cardFrontImage || req.cardBackImage || req.receiptImage ? (
                                         <div className="flex flex-wrap items-center gap-1.5">
                                           {(
                                             [
@@ -3982,6 +4214,27 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                         ? ` · Idle ${formatIdleTimeoutShort(acc.idleTimeoutMinutes)}`
                                         : ''}
                                     </p>
+                                    {((acc.riskScore ?? 0) > 0 || (acc.creditBalanceUsd ?? 0) > 0) && (
+                                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                                        {(acc.riskScore ?? 0) > 0 && (
+                                          <span
+                                            title={(acc.riskReasons ?? []).join(' · ')}
+                                            className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                                              acc.riskLevel === 'high'
+                                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                            }`}
+                                          >
+                                            Risk {acc.riskScore}
+                                          </span>
+                                        )}
+                                        {(acc.creditBalanceUsd ?? 0) > 0 && (
+                                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                            Credit ${acc.creditBalanceUsd!.toFixed(2)}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 </button>
                               </td>
@@ -4499,6 +4752,135 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
             </div>
           ) : tab === 'audit' ? (
               <div className="space-y-5">
+                {/* Forensic Telemetry Export */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                  <div className="flex items-start gap-2.5">
+                    <Fingerprint className="mt-0.5 h-5 w-5 shrink-0 text-[#0084FF]" />
+                    <div>
+                      <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                        User Forensic Telemetry Export
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                        Download complete IP, location, device, hardware, and browser fingerprint logs for all accounts (CSV formula-injection protected).
+                      </p>
+                      {forensicSummary && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                          <span className="rounded-md bg-[#F0F2F5] px-2 py-0.5 text-[#1C1E21] dark:bg-[#1C1F26] dark:text-[#E4E6EB]">
+                            {forensicSummary.totalEvents} events · {forensicSummary.trackedUsers} users
+                          </span>
+                          {forensicSummary.sharedIpCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setForensicDrillOpen((prev) => (prev === 'ips' ? null : 'ips'))}
+                              className={`rounded-md px-2 py-0.5 transition-colors ${
+                                forensicDrillOpen === 'ips'
+                                  ? 'bg-amber-600 text-white'
+                                  : 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                              }`}
+                            >
+                              {forensicSummary.sharedIpCount} shared IP{forensicSummary.sharedIpCount === 1 ? '' : 's'} {forensicDrillOpen === 'ips' ? '▴' : '▾'}
+                            </button>
+                          )}
+                          {forensicSummary.sharedFingerprintCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setForensicDrillOpen((prev) => (prev === 'fingerprints' ? null : 'fingerprints'))}
+                              className={`rounded-md px-2 py-0.5 transition-colors ${
+                                forensicDrillOpen === 'fingerprints'
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-rose-500/15 text-rose-700 hover:bg-rose-500/25 dark:text-rose-300'
+                              }`}
+                            >
+                              {forensicSummary.sharedFingerprintCount} shared device{forensicSummary.sharedFingerprintCount === 1 ? '' : 's'} {forensicDrillOpen === 'fingerprints' ? '▴' : '▾'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void exportAllForensics('csv')}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-3.5 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void exportAllForensics('json')}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3.5 text-xs font-semibold text-[#1C1E21] hover:bg-[#E4E6EB] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white dark:hover:bg-[#23272F]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Export JSON
+                    </button>
+                  </div>
+                  {forensicDrillOpen && forensicSummary && (
+                    <div className="w-full border-t border-[#E4E6EB] pt-3 dark:border-[#2A2E35]">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#1C1E21] dark:text-white">
+                          {forensicDrillOpen === 'ips'
+                            ? 'Accounts sharing the same IP address'
+                            : 'Accounts sharing the same device fingerprint'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setForensicDrillOpen(null)}
+                          className="text-[11px] font-semibold text-[#65676B] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:text-white"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                        {forensicDrillOpen === 'ips'
+                          ? forensicSummary.sharedIps.map((entry) => (
+                              <div
+                                key={entry.ip}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs"
+                              >
+                                <span className="font-mono font-semibold text-[#1C1E21] dark:text-white">{entry.ip}</span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {entry.userIds.map((uid, idx) => (
+                                    <button
+                                      key={uid}
+                                      type="button"
+                                      onClick={() => openAccountByUserId(uid)}
+                                      className="rounded-md border border-amber-500/30 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-500/15 dark:bg-[#191C23] dark:text-amber-200"
+                                    >
+                                      {entry.usernames[idx] || uid}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            ))
+                          : forensicSummary.sharedFingerprints.map((entry) => (
+                              <div
+                                key={entry.fingerprint}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/25 bg-rose-500/5 px-3 py-2 text-xs"
+                              >
+                                <span className="max-w-[260px] truncate font-mono font-semibold text-[#1C1E21] dark:text-white" title={entry.fingerprint}>
+                                  {entry.fingerprint}
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {entry.userIds.map((uid, idx) => (
+                                    <button
+                                      key={uid}
+                                      type="button"
+                                      onClick={() => openAccountByUserId(uid)}
+                                      className="rounded-md border border-rose-500/30 bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-500/15 dark:bg-[#191C23] dark:text-rose-200"
+                                    >
+                                      {entry.usernames[idx] || uid}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Spam & Safety Reports Queue */}
                 <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
                   <div className="flex flex-wrap items-center justify-between gap-2">

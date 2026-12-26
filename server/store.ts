@@ -37,6 +37,9 @@ import type {
   SupportSenderRole,
   SupportThread,
   SupportThreadSummary,
+  AdminForensicExportRow,
+  GiftCardEntry,
+  GiftCardReviewStatus,
   SyncedChatPrefs,
   SyncedStarredMessage,
   ThemeId,
@@ -54,10 +57,14 @@ import {
   DEFAULT_IDLE_TIMEOUT_MINUTES,
   DEFAULT_PRIVACY_SETTINGS,
   GIFT_CARD_BRAND_IDS,
+  MAX_GIFT_CARDS_PER_REQUEST,
   MAX_IDLE_TIMEOUT_MINUTES,
   MIN_SUBSCRIPTION_TOTAL,
   THEME_PRESETS,
   canViewByAudience,
+  computeForensicRiskScore,
+  computeGiftCardBatchSummary,
+  computeOverpaymentCredit,
   formatIdleTimeoutLabel,
   getDirectNumbersFromId,
   getDisappearingTimerMs,
@@ -406,7 +413,7 @@ function toPublicUser(account: StoredAccountRecord): PublicUserProfile {
 
 function toOwnerProfile(
   account: StoredAccountRecord,
-  extra?: { hasRecoveryKey?: boolean; blockedUserIds?: string[] }
+  extra?: { hasRecoveryKey?: boolean; blockedUserIds?: string[]; creditBalanceUsd?: number }
 ): UserProfile {
   return {
     userId: account.userId,
@@ -426,6 +433,7 @@ function toOwnerProfile(
     privacy: normalizePrivacySettings(account.privacy),
     hasRecoveryKey: Boolean(extra?.hasRecoveryKey),
     blockedUserIds: extra?.blockedUserIds ?? [],
+    creditBalanceUsd: extra?.creditBalanceUsd ?? 0,
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
   };
@@ -496,6 +504,7 @@ export class SafeChatStore {
     string,
     { recoveryKeySalt?: string; recoveryKeyHash?: string; blockedUsers: BlockedContactEntry[] }
   >();
+  private userCredits = new Map<string, number>(); // userId -> reusable USD credit from gift card overpayments
   private userChatPrefs = new Map<string, SyncedChatPrefs>();
   private roomPolicies = new Map<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }>();
   public statusUpdates: StatusUpdate[] = [];
@@ -957,6 +966,37 @@ export class SafeChatStore {
       }
     }
 
+    const rawUpgradeGiftCards = data.settingsMap.upgradeGiftCards;
+    if (rawUpgradeGiftCards && typeof rawUpgradeGiftCards === 'object') {
+      const metaMap = rawUpgradeGiftCards as Record<
+        string,
+        { declaredTotalUsd?: unknown; creditedOverpaymentUsd?: unknown; giftCards?: unknown }
+      >;
+      for (const req of this.upgradeRequests) {
+        const meta = metaMap[req.id];
+        if (!meta || typeof meta !== 'object') continue;
+        if (typeof meta.declaredTotalUsd === 'number' && Number.isFinite(meta.declaredTotalUsd)) {
+          req.declaredTotalUsd = meta.declaredTotalUsd;
+        }
+        if (typeof meta.creditedOverpaymentUsd === 'number' && Number.isFinite(meta.creditedOverpaymentUsd)) {
+          req.creditedOverpaymentUsd = meta.creditedOverpaymentUsd;
+        }
+        if (Array.isArray(meta.giftCards) && meta.giftCards.length > 0) {
+          req.giftCards = meta.giftCards as GiftCardEntry[];
+        }
+      }
+    }
+
+    const rawUserCredits = data.settingsMap.userCredits;
+    if (rawUserCredits && typeof rawUserCredits === 'object') {
+      for (const [uid, val] of Object.entries(rawUserCredits as Record<string, unknown>)) {
+        const amt = Number(val);
+        if (uid && Number.isFinite(amt) && amt > 0) {
+          this.userCredits.set(uid, Math.round(amt * 100) / 100);
+        }
+      }
+    }
+
     this.persistenceReady = true;
     console.log(
       `[SafeChat] Synced from Supabase: ${this.accountsByUserId.size} accounts, ${this.rooms.size} rooms, ${this.auditLog.length} audit entries.`
@@ -1083,7 +1123,63 @@ export class SafeChatStore {
     return toOwnerProfile(account, {
       hasRecoveryKey: Boolean(sec?.recoveryKeyHash && sec?.recoveryKeySalt),
       blockedUserIds: sec?.blockedUsers.map((b) => b.userId) ?? [],
+      creditBalanceUsd: this.getUserCreditBalance(account.userId),
     });
+  }
+
+  public getUserCreditBalance(userId: string): number {
+    const raw = this.userCredits.get(userId) ?? 0;
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : 0;
+  }
+
+  private persistUserCredits(): void {
+    const out: Record<string, number> = {};
+    for (const [uid, amt] of this.userCredits.entries()) {
+      if (amt > 0) out[uid] = Math.round(amt * 100) / 100;
+    }
+    persistence.saveSetting('userCredits', out);
+  }
+
+  public applyOverpaymentCreditOnApproval(req: UpgradeRequest): number {
+    if (typeof req.creditedOverpaymentUsd === 'number' && req.creditedOverpaymentUsd > 0) {
+      return 0; // guard against double-crediting
+    }
+    const overpayment = computeOverpaymentCredit(req.declaredTotalUsd, req.quotedTotalUsd);
+    if (overpayment <= 0) return 0;
+    const nextBalance = Math.round((this.getUserCreditBalance(req.userId) + overpayment) * 100) / 100;
+    this.userCredits.set(req.userId, nextBalance);
+    req.creditedOverpaymentUsd = overpayment;
+    this.persistUserCredits();
+    this.persistUpgradeGiftCardsMeta();
+    return overpayment;
+  }
+
+  public findDuplicateForensicLinks(
+    userId: string,
+    ip: string,
+    fingerprint?: string
+  ): { sharedIpUsernames: string[]; sharedFpUsernames: string[] } {
+    const cleanIp = (ip || '').trim();
+    const cleanFp = (fingerprint || '').trim();
+    const ipSet = new Set<string>();
+    const fpSet = new Set<string>();
+    const isRoutableIp = Boolean(cleanIp && cleanIp !== 'unknown' && cleanIp !== '127.0.0.1' && cleanIp !== '::1');
+    for (const [otherUid, list] of this.userForensics.entries()) {
+      if (otherUid === userId) continue;
+      for (const rec of list) {
+        if (isRoutableIp && (rec.ip || '').trim() === cleanIp) {
+          ipSet.add(otherUid);
+        }
+        if (cleanFp && (rec.fingerprint || '').trim() === cleanFp) {
+          fpSet.add(otherUid);
+        }
+      }
+    }
+    const toName = (uid: string) => this.accountsByUserId.get(uid)?.username || uid;
+    return {
+      sharedIpUsernames: Array.from(ipSet).map(toName),
+      sharedFpUsernames: Array.from(fpSet).map(toName),
+    };
   }
 
   private persistUserSecurityMeta(): void {
@@ -1252,6 +1348,18 @@ export class SafeChatStore {
         requestedPlan: r.requestedPlan,
         durationMonths: r.durationMonths,
         quotedTotalUsd: r.quotedTotalUsd,
+        declaredTotalUsd: r.declaredTotalUsd,
+        giftCardCount: r.giftCards?.length ?? (r.paymentMethodType === 'gift_card' ? 1 : undefined),
+        giftCards:
+          r.giftCards && r.giftCards.length > 0
+            ? r.giftCards.map((c) => ({
+                id: c.id,
+                brand: c.brand,
+                valueUsd: c.valueUsd,
+                status: c.status ?? (r.status === 'approved' ? 'approved' : r.status === 'declined' ? 'rejected' : 'pending'),
+                reviewerNote: c.reviewerNote || undefined,
+              }))
+            : undefined,
         paymentMethodLabel: r.paymentMethodLabel,
         paymentMethodType: r.paymentMethodType,
         giftCardBrand: r.giftCardBrand,
@@ -3675,6 +3783,227 @@ export class SafeChatStore {
     };
   }
 
+  public getAllForensicRows(filterUserId?: string): AdminForensicExportRow[] {
+    const rows: AdminForensicExportRow[] = [];
+    const targetIds = filterUserId ? [filterUserId] : Array.from(this.userForensics.keys());
+    for (const uid of targetIds) {
+      const list = this.userForensics.get(uid);
+      if (!list || list.length === 0) continue;
+      const acc = this.accountsByUserId.get(uid);
+      const username = acc?.username || acc?.fullName || uid;
+      const safeNumber = acc?.safeNumber || '';
+      for (const record of list) {
+        rows.push({ userId: uid, username, safeNumber, record });
+      }
+    }
+    rows.sort((a, b) => b.record.timestamp - a.record.timestamp);
+    return rows;
+  }
+
+  public getForensicRiskStats(): {
+    trackedUsers: number;
+    totalEvents: number;
+    sharedIpCount: number;
+    sharedFingerprintCount: number;
+    sharedIps: Array<{ ip: string; userIds: string[]; usernames: string[] }>;
+    sharedFingerprints: Array<{ fingerprint: string; userIds: string[]; usernames: string[] }>;
+  } {
+    const ipUsers = new Map<string, Set<string>>();
+    const fpUsers = new Map<string, Set<string>>();
+    let totalEvents = 0;
+
+    for (const [uid, list] of this.userForensics.entries()) {
+      totalEvents += list.length;
+      for (const rec of list) {
+        const ip = (rec.ip || '').trim();
+        if (ip && ip !== 'unknown' && ip !== '127.0.0.1' && ip !== '::1') {
+          if (!ipUsers.has(ip)) ipUsers.set(ip, new Set());
+          ipUsers.get(ip)!.add(uid);
+        }
+        const fp = (rec.fingerprint || '').trim();
+        if (fp) {
+          if (!fpUsers.has(fp)) fpUsers.set(fp, new Set());
+          fpUsers.get(fp)!.add(uid);
+        }
+      }
+    }
+
+    const toUsername = (uid: string) => this.accountsByUserId.get(uid)?.username || uid;
+    const sharedIps = Array.from(ipUsers.entries())
+      .filter(([, users]) => users.size > 1)
+      .map(([ip, users]) => {
+        const userIds = Array.from(users);
+        return { ip, userIds, usernames: userIds.map(toUsername) };
+      })
+      .sort((a, b) => b.userIds.length - a.userIds.length)
+      .slice(0, 15);
+
+    const sharedFingerprints = Array.from(fpUsers.entries())
+      .filter(([, users]) => users.size > 1)
+      .map(([fingerprint, users]) => {
+        const userIds = Array.from(users);
+        return { fingerprint, userIds, usernames: userIds.map(toUsername) };
+      })
+      .sort((a, b) => b.userIds.length - a.userIds.length)
+      .slice(0, 15);
+
+    return {
+      trackedUsers: this.userForensics.size,
+      totalEvents,
+      sharedIpCount: sharedIps.length,
+      sharedFingerprintCount: sharedFingerprints.length,
+      sharedIps,
+      sharedFingerprints,
+    };
+  }
+
+  private persistUpgradeGiftCardsMeta(): void {
+    const out: Record<
+      string,
+      { declaredTotalUsd?: number; creditedOverpaymentUsd?: number; giftCards?: GiftCardEntry[] }
+    > = {};
+    for (const r of this.upgradeRequests) {
+      if (
+        (r.giftCards && r.giftCards.length > 0) ||
+        typeof r.declaredTotalUsd === 'number' ||
+        typeof r.creditedOverpaymentUsd === 'number'
+      ) {
+        out[r.id] = {
+          declaredTotalUsd: r.declaredTotalUsd,
+          creditedOverpaymentUsd: r.creditedOverpaymentUsd,
+          giftCards: r.giftCards,
+        };
+      }
+    }
+    persistence.saveSetting('upgradeGiftCards', out);
+  }
+
+  public reviewUpgradeGiftCard(params: {
+    requestId: string;
+    cardId: string;
+    status: GiftCardReviewStatus;
+    reviewerNote?: string;
+  }): { ok: true; request: UpgradeRequest; card: GiftCardEntry } | { ok: false; error: string; statusCode: number } {
+    const req = this.upgradeRequests.find((r) => r.id === params.requestId);
+    if (!req) return { ok: false, error: 'Upgrade request not found.', statusCode: 404 };
+    if (!req.giftCards || req.giftCards.length === 0) {
+      return { ok: false, error: 'No individual gift cards found on this request.', statusCode: 400 };
+    }
+    const card = req.giftCards.find((c) => c.id === params.cardId);
+    if (!card) return { ok: false, error: 'Gift card entry not found.', statusCode: 404 };
+
+    card.status = params.status;
+    const trimmedNote = typeof params.reviewerNote === 'string' ? params.reviewerNote.trim().slice(0, 180) : '';
+    card.reviewerNote = trimmedNote || undefined;
+
+    this.persistUpgradeGiftCardsMeta();
+    this.addAudit(
+      'subscription',
+      params.status === 'rejected' ? 'warning' : 'info',
+      'Admin',
+      `Marked card ($${card.valueUsd} ${card.brand}) as ${params.status} for ${req.userName}.${trimmedNote ? ` Note: ${trimmedNote}` : ''}`,
+      req.roomId || undefined
+    );
+    return { ok: true, request: req, card };
+  }
+
+  public resubmitUpgradeGiftCards(params: {
+    requestId: string;
+    userId: string;
+    cards: unknown;
+  }): { ok: true; request: UpgradeRequest; replacedCount: number } | { ok: false; error: string; statusCode: number } {
+    const req = this.upgradeRequests.find((r) => r.id === params.requestId && r.userId === params.userId);
+    if (!req) return { ok: false, error: 'Upgrade request not found.', statusCode: 404 };
+    if (!req.giftCards || req.giftCards.length === 0) {
+      return { ok: false, error: 'This payment does not support card resubmission.', statusCode: 400 };
+    }
+    if (!Array.isArray(params.cards) || params.cards.length === 0) {
+      return { ok: false, error: 'Please upload at least one replacement card.', statusCode: 400 };
+    }
+
+    const SAFE_PROOF_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+    const MAX_PROOF_IMAGE_CHARS = 1_400_000;
+    const validateImg = (raw: unknown): string | null => {
+      if (typeof raw !== 'string') return null;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > MAX_PROOF_IMAGE_CHARS) return null;
+      return SAFE_PROOF_IMAGE_RE.test(trimmed) ? trimmed : null;
+    };
+
+    let replacedCount = 0;
+    const updatedCards = req.giftCards.map((c) => ({ ...c }));
+
+    for (const rawItem of params.cards) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as Record<string, unknown>;
+      const targetId = typeof item.id === 'string' ? item.id.trim() : '';
+      const idx = updatedCards.findIndex((c) => c.id === targetId);
+      if (idx === -1) continue;
+      const existing = updatedCards[idx];
+      if (existing.status !== 'rejected' && req.status !== 'declined') {
+        continue;
+      }
+      const brand = typeof item.brand === 'string' ? item.brand.trim().toLowerCase() : existing.brand;
+      if (!GIFT_CARD_BRAND_IDS.has(brand as GiftCardBrand)) {
+        return { ok: false, error: 'Choose a valid gift card brand (Apple, Razer Gold, or Steam).', statusCode: 400 };
+      }
+      const valueUsd = Number(item.valueUsd);
+      if (!Number.isFinite(valueUsd) || valueUsd < 5 || valueUsd > 5000) {
+        return { ok: false, error: 'Each card value must be between $5 and $5,000.', statusCode: 400 };
+      }
+      const front = validateImg(item.cardFrontImage);
+      const back = validateImg(item.cardBackImage);
+      const receipt = validateImg(item.receiptImage);
+      if (!front || !back || !receipt) {
+        return { ok: false, error: 'Please attach clear Front, Back, and Receipt photos for each replaced card.', statusCode: 400 };
+      }
+      updatedCards[idx] = {
+        ...existing,
+        brand: brand as GiftCardBrand,
+        valueUsd: Math.round(valueUsd * 100) / 100,
+        cardFrontImage: front,
+        cardBackImage: back,
+        receiptImage: receipt,
+        status: 'pending',
+        reviewerNote: undefined,
+      };
+      replacedCount += 1;
+    }
+
+    if (replacedCount === 0) {
+      return { ok: false, error: 'No rejected cards matched for resubmission.', statusCode: 400 };
+    }
+
+    const batch = computeGiftCardBatchSummary(updatedCards, req.quotedTotalUsd);
+    if (!batch.meetsTotal) {
+      return {
+        ok: false,
+        error: `Replacement card total ($${batch.totalDeclaredUsd}) is below the required $${req.quotedTotalUsd}.`,
+        statusCode: 400,
+      };
+    }
+
+    req.giftCards = updatedCards;
+    req.declaredTotalUsd = batch.totalDeclaredUsd;
+    req.giftCardBrand = updatedCards[0].brand;
+    req.cardFrontImage = updatedCards[0].cardFrontImage;
+    req.cardBackImage = updatedCards[0].cardBackImage;
+    req.receiptImage = updatedCards[0].receiptImage;
+    req.status = 'pending';
+    req.resolvedAt = undefined;
+
+    persistence.saveUpgradeRequest(req);
+    this.persistUpgradeGiftCardsMeta();
+    this.addAudit(
+      'subscription',
+      'info',
+      req.userName,
+      `Resubmitted ${replacedCount} replacement gift card${replacedCount === 1 ? '' : 's'} ($${batch.totalDeclaredUsd} total) for ${this.plans[req.requestedPlan]?.name || req.requestedPlan}.`,
+      req.roomId || undefined
+    );
+    return { ok: true, request: req, replacedCount };
+  }
+
   public removeConversationFromAllUsers(roomId: string): void {
     for (const userMap of this.conversationsByUserId.values()) {
       userMap.delete(roomId);
@@ -4124,8 +4453,32 @@ export class SafeChatStore {
       users.push(...members);
     }
 
+    const riskStats = this.getForensicRiskStats();
+    const ipPeersByUser = new Map<string, Set<string>>();
+    const fpPeersByUser = new Map<string, Set<string>>();
+    for (const entry of riskStats.sharedIps) {
+      for (const uid of entry.userIds) {
+        if (!ipPeersByUser.has(uid)) ipPeersByUser.set(uid, new Set());
+        for (const other of entry.userIds) {
+          if (other !== uid) ipPeersByUser.get(uid)!.add(other);
+        }
+      }
+    }
+    for (const entry of riskStats.sharedFingerprints) {
+      for (const uid of entry.userIds) {
+        if (!fpPeersByUser.has(uid)) fpPeersByUser.set(uid, new Set());
+        for (const other of entry.userIds) {
+          if (other !== uid) fpPeersByUser.get(uid)!.add(other);
+        }
+      }
+    }
+
     const accounts: AdminAccountSummary[] = Array.from(this.accountsByUserId.values()).map((acc) => {
       const ban = this.bans.get(acc.userId);
+      const risk = computeForensicRiskScore({
+        sharedIpPeers: ipPeersByUser.get(acc.userId)?.size ?? 0,
+        sharedFingerprintPeers: fpPeersByUser.get(acc.userId)?.size ?? 0,
+      });
       return {
         userId: acc.userId,
         fullName: acc.fullName,
@@ -4151,6 +4504,10 @@ export class SafeChatStore {
         conversationCount: this.getUserConversations(acc.userId).length,
         createdAt: acc.createdAt,
         updatedAt: acc.updatedAt,
+        creditBalanceUsd: this.getUserCreditBalance(acc.userId),
+        riskScore: risk.score,
+        riskLevel: risk.level,
+        riskReasons: risk.reasons,
         ...this.getForensicSummaryFields(acc.userId),
       };
     });
@@ -4237,6 +4594,7 @@ export class SafeChatStore {
     paymentMethodId: string;
     proofCode: string;
     giftCardBrand?: unknown;
+    giftCards?: unknown;
     cardFrontImage?: unknown;
     cardBackImage?: unknown;
     receiptImage?: unknown;
@@ -4247,6 +4605,12 @@ export class SafeChatStore {
     if (!method) {
       return { ok: false, error: 'Selected payment method is not currently available.' };
     }
+
+    const plan = this.plans[params.requestedPlan];
+    const durationMonths: BillingDurationMonths =
+      params.durationMonths === 6 || params.durationMonths === 12 ? params.durationMonths : 3;
+    const quote = getPlanTermQuote(plan, durationMonths);
+    const quotedTotalUsd = Math.max(MIN_SUBSCRIPTION_TOTAL, quote.total);
 
     const SAFE_PROOF_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
     const MAX_PROOF_IMAGE_CHARS = 1_400_000;
@@ -4260,50 +4624,98 @@ export class SafeChatStore {
 
     let cleanProof = sanitizeText(params.proofCode, 200);
     let giftCardBrand: GiftCardBrand | undefined;
+    let giftCards: GiftCardEntry[] | undefined;
+    let declaredTotalUsd: number | undefined;
     let cardFrontImage: string | undefined;
     let cardBackImage: string | undefined;
     let receiptImage: string | undefined;
     let giftCardPolicyAccepted = false;
 
     if (method.type === 'gift_card') {
-      const candidateBrand = typeof params.giftCardBrand === 'string' ? params.giftCardBrand.trim() : '';
-      if (!GIFT_CARD_BRAND_IDS.has(candidateBrand as GiftCardBrand)) {
-        return { ok: false, error: 'Please select Apple, Razer Gold, or Steam Gift Card.' };
-      }
-      giftCardBrand = candidateBrand as GiftCardBrand;
-
-      const front = validateProofImage(params.cardFrontImage);
-      const back = validateProofImage(params.cardBackImage);
-      const receipt = validateProofImage(params.receiptImage);
-      if (!front) {
-        return { ok: false, error: 'Please scan or upload a clear photo of the card front.' };
-      }
-      if (!back) {
-        return { ok: false, error: 'Please scan or upload a clear photo of the card back showing the code.' };
-      }
-      if (!receipt) {
-        return { ok: false, error: 'Please scan or upload a clear photo of the purchase receipt (within 12 hours).' };
-      }
       if (params.giftCardPolicyAccepted !== true) {
         return {
           ok: false,
-          error: 'Please confirm that the card is brand new, unused, and purchased within the last 12 hours.',
+          error: 'Please confirm that the card(s) are brand new, unused, and purchased within the last 12 hours.',
         };
       }
-      cardFrontImage = front;
-      cardBackImage = back;
-      receiptImage = receipt;
-      giftCardPolicyAccepted = true;
-      cleanProof = '';
+
+      if (Array.isArray(params.giftCards) && params.giftCards.length > 0) {
+        if (params.giftCards.length > MAX_GIFT_CARDS_PER_REQUEST) {
+          return { ok: false, error: `You can combine up to ${MAX_GIFT_CARDS_PER_REQUEST} gift cards per payment.` };
+        }
+        const validated: GiftCardEntry[] = [];
+        for (let i = 0; i < params.giftCards.length; i += 1) {
+          const rawCard = params.giftCards[i] as Record<string, unknown> | null;
+          if (!rawCard || typeof rawCard !== 'object') {
+            return { ok: false, error: `Card #${i + 1} is invalid.` };
+          }
+          const brandCandidate = typeof rawCard.brand === 'string' ? rawCard.brand.trim() : '';
+          if (!GIFT_CARD_BRAND_IDS.has(brandCandidate as GiftCardBrand)) {
+            return { ok: false, error: `Select Apple, Razer Gold, or Steam for card #${i + 1}.` };
+          }
+          const rawVal = Number(rawCard.valueUsd);
+          if (!Number.isFinite(rawVal) || rawVal < 5 || rawVal > 5000) {
+            return { ok: false, error: `Enter a valid dollar value ($5–$5,000) for card #${i + 1}.` };
+          }
+          const front = validateProofImage(rawCard.cardFrontImage);
+          const back = validateProofImage(rawCard.cardBackImage);
+          const receipt = validateProofImage(rawCard.receiptImage);
+          if (!front) return { ok: false, error: `Add a clear front photo for card #${i + 1}.` };
+          if (!back) return { ok: false, error: `Add a clear back photo for card #${i + 1}.` };
+          if (!receipt) return { ok: false, error: `Add the purchase receipt photo for card #${i + 1}.` };
+          validated.push({
+            id: makeId('gc'),
+            brand: brandCandidate as GiftCardBrand,
+            valueUsd: Math.round(rawVal * 100) / 100,
+            cardFrontImage: front,
+            cardBackImage: back,
+            receiptImage: receipt,
+          });
+        }
+        const summary = computeGiftCardBatchSummary(validated, quotedTotalUsd);
+        if (!summary.meetsTotal) {
+          return {
+            ok: false,
+            error: `Declared cards total $${summary.totalDeclaredUsd}, which is $${summary.remainingUsd} short of the $${quotedTotalUsd} plan total. Add another card to cover the balance.`,
+          };
+        }
+        giftCards = validated;
+        declaredTotalUsd = summary.totalDeclaredUsd;
+        giftCardBrand = validated[0].brand;
+        cardFrontImage = validated[0].cardFrontImage;
+        cardBackImage = validated[0].cardBackImage;
+        receiptImage = validated[0].receiptImage;
+        giftCardPolicyAccepted = true;
+        cleanProof = '';
+      } else {
+        // Backwards-compatible single-card submission
+        const candidateBrand = typeof params.giftCardBrand === 'string' ? params.giftCardBrand.trim() : '';
+        if (!GIFT_CARD_BRAND_IDS.has(candidateBrand as GiftCardBrand)) {
+          return { ok: false, error: 'Please select Apple, Razer Gold, or Steam Gift Card.' };
+        }
+        giftCardBrand = candidateBrand as GiftCardBrand;
+
+        const front = validateProofImage(params.cardFrontImage);
+        const back = validateProofImage(params.cardBackImage);
+        const receipt = validateProofImage(params.receiptImage);
+        if (!front) {
+          return { ok: false, error: 'Please scan or upload a clear photo of the card front.' };
+        }
+        if (!back) {
+          return { ok: false, error: 'Please scan or upload a clear photo of the card back showing the code.' };
+        }
+        if (!receipt) {
+          return { ok: false, error: 'Please scan or upload a clear photo of the purchase receipt (within 12 hours).' };
+        }
+        cardFrontImage = front;
+        cardBackImage = back;
+        receiptImage = receipt;
+        giftCardPolicyAccepted = true;
+        cleanProof = '';
+      }
     } else if (method.requiresProofCode && !cleanProof) {
       return { ok: false, error: `Please enter your ${method.proofLabel}.` };
     }
-
-    const plan = this.plans[params.requestedPlan];
-    const durationMonths: BillingDurationMonths =
-      params.durationMonths === 6 || params.durationMonths === 12 ? params.durationMonths : 3;
-    const quote = getPlanTermQuote(plan, durationMonths);
-    const quotedTotalUsd = Math.max(MIN_SUBSCRIPTION_TOTAL, quote.total);
 
     const req: UpgradeRequest = {
       id: makeId('upg'),
@@ -4314,11 +4726,13 @@ export class SafeChatStore {
       requestedPlan: params.requestedPlan,
       durationMonths,
       quotedTotalUsd,
+      declaredTotalUsd,
       paymentMethodId: method.id,
       paymentMethodLabel: method.label,
       paymentMethodType: method.type,
       proofCode: cleanProof,
       giftCardBrand,
+      giftCards,
       cardFrontImage,
       cardBackImage,
       receiptImage,
@@ -4330,8 +4744,13 @@ export class SafeChatStore {
     this.upgradeRequests.unshift(req);
     if (this.upgradeRequests.length > 100) this.upgradeRequests.length = 100;
     persistence.saveUpgradeRequest(req);
+    if (giftCards && giftCards.length > 0) {
+      this.persistUpgradeGiftCardsMeta();
+    }
     // Never write raw gift card codes, images, or TX proofs into the general audit log
-    const brandNote = giftCardBrand
+    const brandNote = giftCards?.length
+      ? ` (${giftCards.length} gift card${giftCards.length === 1 ? '' : 's'}, $${declaredTotalUsd} declared)`
+      : giftCardBrand
       ? ` (${giftCardBrand === 'razer_gold' ? 'Razer Gold' : giftCardBrand === 'apple' ? 'Apple' : 'Steam'} scan + receipt)`
       : '';
     this.addAudit(

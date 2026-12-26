@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  enqueueOfflineMessage,
+  getOfflineQueue,
+  removeOfflineMessage,
+} from '../lib/offlineQueue';
+import {
   ArrowLeft,
   BarChart3,
   Check,
@@ -237,6 +242,7 @@ export function MessengerClient({
   const [cooldownEndAt, setCooldownEndAt] = useState<number | null>(null);
   const [cooldownSecs, setCooldownSecs] = useState(0);
   const [pendingTempIds, setPendingTempIds] = useState<Set<string>>(() => new Set());
+  const [queuedTempIds, setQueuedTempIds] = useState<Set<string>>(() => new Set());
   const [failedTempIds, setFailedTempIds] = useState<Set<string>>(() => new Set());
   const [uploadingImage, setUploadingImage] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -251,6 +257,8 @@ export function MessengerClient({
   const [callKind, setCallKind] = useState<'voice' | 'video'>('voice');
   const [callPeer, setCallPeer] = useState<{ id: string; name: string; color: string } | null>(null);
   const [callSeconds, setCallSeconds] = useState(0);
+  const [callReconnecting, setCallReconnecting] = useState(false);
+  const [callSignal, setCallSignal] = useState<{ bars: 1 | 2 | 3 | 4; rttMs: number | null } | null>(null);
   const [micMuted, setMicMuted] = useState(false);
   const [camOff, setCamOff] = useState(false);
   const [mirrorLocalPreview, setMirrorLocalPreview] = useState<boolean>(() => loadMediaPrefs().mirrorLocalPreview);
@@ -333,6 +341,10 @@ export function MessengerClient({
   const callKindRef = useRef<'voice' | 'video'>('voice');
   const callSecondsRef = useRef(0);
   const callPeerRef = useRef<{ id: string; name: string; color: string } | null>(null);
+  const callReconnectAttemptRef = useRef(0);
+  const callDisconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callGiveUpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callIceRestartingRef = useRef(false);
   const failedPayloadsRef = useRef<Map<string, Record<string, unknown>>>(new Map());
   const swipeTouchRef = useRef<{ id: string; x: number; y: number } | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: 'stun:stun.l.google.com:19302' }]);
@@ -466,11 +478,76 @@ export function MessengerClient({
     return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   }
 
+  function clearCallReconnectTimers() {
+    if (callDisconnectTimerRef.current) {
+      clearTimeout(callDisconnectTimerRef.current);
+      callDisconnectTimerRef.current = null;
+    }
+    if (callGiveUpTimerRef.current) {
+      clearTimeout(callGiveUpTimerRef.current);
+      callGiveUpTimerRef.current = null;
+    }
+  }
+
+  function scheduleCallGiveUp(pc: RTCPeerConnection) {
+    if (callGiveUpTimerRef.current) return;
+    callGiveUpTimerRef.current = setTimeout(() => {
+      callGiveUpTimerRef.current = null;
+      if (pcRef.current !== pc || callPhaseRef.current === 'idle') return;
+      cleanupCall();
+      setNotice({ text: 'Call lost due to connection drop.', tone: 'warning' });
+    }, 18_000);
+  }
+
+  async function attemptCallIceRestart(pc: RTCPeerConnection) {
+    if (pcRef.current !== pc || callPhaseRef.current === 'idle') return;
+    if (pc.connectionState === 'closed' || pc.signalingState === 'closed') return;
+    if (callIceRestartingRef.current) return;
+    if (callReconnectAttemptRef.current >= 3) {
+      cleanupCall();
+      setNotice({ text: 'Call lost due to connection drop.', tone: 'warning' });
+      return;
+    }
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      scheduleCallGiveUp(pc);
+      return;
+    }
+    callIceRestartingRef.current = true;
+    callReconnectAttemptRef.current += 1;
+    setCallReconnecting(true);
+    scheduleCallGiveUp(pc);
+    try {
+      const offer = await pc.createOffer({ iceRestart: true });
+      if (pcRef.current !== pc) return;
+      await pc.setLocalDescription(offer);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'call:offer',
+            callKind: callKindRef.current,
+            sdp: offer,
+            iceRestart: true,
+          })
+        );
+      }
+    } catch {
+      // allow retry or give-up timer to end the call
+    } finally {
+      callIceRestartingRef.current = false;
+    }
+  }
+
   function cleanupCall() {
+    clearCallReconnectTimers();
+    callReconnectAttemptRef.current = 0;
+    callIceRestartingRef.current = false;
+    setCallReconnecting(false);
+    setCallSignal(null);
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
       pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
       try {
         pcRef.current.close();
       } catch {
@@ -563,13 +640,53 @@ export function MessengerClient({
       }
     };
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') {
+    const handleCallLinkState = (state: RTCPeerConnectionState | RTCIceConnectionState) => {
+      if (pcRef.current !== pc) return;
+      if (state === 'connected' || state === 'completed') {
+        clearCallReconnectTimers();
+        callReconnectAttemptRef.current = 0;
+        callIceRestartingRef.current = false;
+        setCallReconnecting(false);
         setCallPhase('active');
         attachStreamsToMedia();
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      } else if (state === 'disconnected') {
+        if (callPhaseRef.current === 'active') {
+          setCallReconnecting(true);
+          scheduleCallGiveUp(pc);
+          if (!callDisconnectTimerRef.current) {
+            const delayMs = callDirectionRef.current === 'outgoing' ? 2500 : 5000;
+            callDisconnectTimerRef.current = setTimeout(() => {
+              callDisconnectTimerRef.current = null;
+              if (pcRef.current !== pc || callPhaseRef.current !== 'active') return;
+              const connState = pc.connectionState;
+              const iceState = pc.iceConnectionState;
+              if (connState === 'connected' || iceState === 'connected' || iceState === 'completed') {
+                return;
+              }
+              void attemptCallIceRestart(pc);
+            }, delayMs);
+          }
+        }
+      } else if (state === 'failed') {
+        if (callPhaseRef.current === 'active' && callReconnectAttemptRef.current < 3) {
+          setCallReconnecting(true);
+          scheduleCallGiveUp(pc);
+          void attemptCallIceRestart(pc);
+        } else {
+          cleanupCall();
+          setNotice({ text: 'Call lost due to connection drop.', tone: 'warning' });
+        }
+      } else if (state === 'closed') {
         cleanupCall();
       }
+    };
+
+    pc.onconnectionstatechange = () => {
+      handleCallLinkState(pc.connectionState);
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      handleCallLinkState(pc.iceConnectionState);
     };
 
     setCallKind(kind);
@@ -597,10 +714,49 @@ export function MessengerClient({
   useEffect(() => {
     if (callPhase !== 'active') {
       setCallSeconds(0);
+      setCallSignal(null);
       return;
     }
     const id = setInterval(() => setCallSeconds((s) => s + 1), 1000);
-    return () => clearInterval(id);
+    const pollStats = async () => {
+      const pc = pcRef.current;
+      if (!pc || pc.connectionState === 'closed') return;
+      try {
+        const stats = await pc.getStats();
+        let rttMs: number | null = null;
+        let packetsLost = 0;
+        let packetsReceived = 0;
+        stats.forEach((report) => {
+          if (
+            report.type === 'candidate-pair' &&
+            report.state === 'succeeded' &&
+            typeof report.currentRoundTripTime === 'number'
+          ) {
+            const candidateRtt = Math.round(report.currentRoundTripTime * 1000);
+            if (rttMs === null || candidateRtt < rttMs) rttMs = candidateRtt;
+          } else if (report.type === 'inbound-rtp') {
+            if (typeof report.packetsLost === 'number') packetsLost += Math.max(0, report.packetsLost);
+            if (typeof report.packetsReceived === 'number') packetsReceived += Math.max(0, report.packetsReceived);
+          }
+        });
+        const lossRatio = packetsReceived + packetsLost > 0 ? packetsLost / (packetsReceived + packetsLost) : 0;
+        let bars: 1 | 2 | 3 | 4 = 4;
+        if ((rttMs !== null && rttMs > 400) || lossRatio > 0.08) bars = 1;
+        else if ((rttMs !== null && rttMs > 220) || lossRatio > 0.04) bars = 2;
+        else if ((rttMs !== null && rttMs > 110) || lossRatio > 0.015) bars = 3;
+        setCallSignal({ bars, rttMs });
+      } catch {
+        // ignore transient stats read error
+      }
+    };
+    void pollStats();
+    const statsTimer = setInterval(() => {
+      void pollStats();
+    }, 2500);
+    return () => {
+      clearInterval(id);
+      clearInterval(statsTimer);
+    };
   }, [callPhase]);
 
   // Play classic telephone ringback (caller) or incoming ringtone (receiver) until answered/ended
@@ -717,6 +873,23 @@ export function MessengerClient({
             ...(sessionToken ? { sessionToken } : {}),
           })
         );
+        // Flush any text/like messages queued while offline in strict send order
+        const queued = getOfflineQueue(roomId);
+        if (queued.length > 0) {
+          for (const item of queued) {
+            failedPayloadsRef.current.set(item.id, item.payload);
+            setPendingTempIds((prev) => new Set(prev).add(item.id));
+            try {
+              ws.send(JSON.stringify(item.payload));
+            } catch {
+              // keep in queue for the next reconnect
+            }
+          }
+          setNotice({
+            text: `Sending ${queued.length} queued message${queued.length === 1 ? '' : 's'}...`,
+            tone: 'info',
+          });
+        }
         isTypingRef.current = false;
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -745,6 +918,38 @@ export function MessengerClient({
 
         if ((type === 'room:joined' || type === 'room:state') && data.room) {
           const nextRoom = data.room as RoomPublicState;
+          const queued = getOfflineQueue(roomId);
+          if (queued.length > 0) {
+            const existingIds = new Set(nextRoom.messages.map((m) => m.id));
+            const restored: ChatMessage[] = [];
+            const nextQueuedIds = new Set<string>();
+            for (const item of queued) {
+              if (existingIds.has(item.id)) {
+                removeOfflineMessage(roomId, item.id);
+                continue;
+              }
+              failedPayloadsRef.current.set(item.id, item.payload);
+              nextQueuedIds.add(item.id);
+              restored.push({
+                id: item.id,
+                roomId,
+                senderId: userId,
+                senderName: userName,
+                senderColor: avatarColor,
+                senderPlan: effectivePlanId,
+                kind: item.payload.kind === 'like' ? 'like' : 'text',
+                text: String(item.payload.text ?? ''),
+                reactions: {},
+                createdAt: item.createdAt,
+              });
+            }
+            if (restored.length > 0) {
+              nextRoom.messages = [...nextRoom.messages, ...restored];
+            }
+            setQueuedTempIds(nextQueuedIds);
+          } else {
+            setQueuedTempIds(new Set());
+          }
           setRoomState(nextRoom);
           setLocalBroadcast(nextRoom.broadcast);
           if (type === 'room:joined' && autoAcceptRef.current) {
@@ -761,6 +966,13 @@ export function MessengerClient({
         if (type === 'message:new' && data.message) {
           const msg = data.message as ChatMessage;
           failedPayloadsRef.current.delete(msg.id);
+          removeOfflineMessage(roomId, msg.id);
+          setQueuedTempIds((prev) => {
+            if (!prev.has(msg.id)) return prev;
+            const next = new Set(prev);
+            next.delete(msg.id);
+            return next;
+          });
           setFailedTempIds((prev) => {
             if (!prev.has(msg.id)) return prev;
             const next = new Set(prev);
@@ -1004,6 +1216,23 @@ export function MessengerClient({
         }
 
         if (type === 'call:offer' && data.sdp) {
+          if (Boolean(data.iceRestart) && callPhaseRef.current === 'active' && pcRef.current) {
+            const pc = pcRef.current;
+            setCallReconnecting(true);
+            pc.setRemoteDescription(new RTCSessionDescription(data.sdp as RTCSessionDescriptionInit))
+              .then(async () => {
+                await flushPendingIce(pc);
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'call:answer', sdp: answer }));
+                }
+              })
+              .catch(() => {
+                // keep existing give-up timer in control if restart fails
+              });
+            return;
+          }
           if (callPhaseRef.current !== 'idle') {
             ws.send(JSON.stringify({ type: 'call:reject', reason: 'Busy' }));
             return;
@@ -1369,22 +1598,54 @@ export function MessengerClient({
     sendTyping(false);
 
     const ws = wsRef.current;
+    const canQueueOffline = kind === 'text' || kind === 'like';
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setFailedTempIds((prev) => new Set(prev).add(id));
-      setNotice({ text: 'Message could not send. Tap Retry when connected.', tone: 'warning' });
+      if (canQueueOffline) {
+        enqueueOfflineMessage(roomId, id, payload, optimisticMsg.createdAt);
+        setQueuedTempIds((prev) => new Set(prev).add(id));
+        setPendingTempIds((prev) => new Set(prev).add(id));
+        setNotice({ text: 'Offline — message queued and will send when back online.', tone: 'info' });
+      } else {
+        setFailedTempIds((prev) => new Set(prev).add(id));
+        setNotice({ text: 'Message could not send. Tap Retry when connected.', tone: 'warning' });
+      }
       return;
     }
     setPendingTempIds((prev) => new Set(prev).add(id));
     try {
       ws.send(JSON.stringify(payload));
     } catch {
-      setPendingTempIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      setFailedTempIds((prev) => new Set(prev).add(id));
+      if (canQueueOffline) {
+        enqueueOfflineMessage(roomId, id, payload, optimisticMsg.createdAt);
+        setQueuedTempIds((prev) => new Set(prev).add(id));
+        setNotice({ text: 'Offline — message queued and will send when back online.', tone: 'info' });
+      } else {
+        setPendingTempIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setFailedTempIds((prev) => new Set(prev).add(id));
+      }
     }
+  }
+
+  function handleCancelQueuedMessage(tempId: string) {
+    removeOfflineMessage(roomId, tempId);
+    failedPayloadsRef.current.delete(tempId);
+    setQueuedTempIds((prev) => {
+      const next = new Set(prev);
+      next.delete(tempId);
+      return next;
+    });
+    setPendingTempIds((prev) => {
+      const next = new Set(prev);
+      next.delete(tempId);
+      return next;
+    });
+    setRoomState((prev) =>
+      prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== tempId) } : prev
+    );
   }
 
   function handleRetryMessage(messageId: string) {
@@ -3276,6 +3537,7 @@ export function MessengerClient({
 
                 const isOwn = msg.senderId === userId;
                 const isFailed = isOwn && failedTempIds.has(msg.id);
+                const isQueued = isOwn && queuedTempIds.has(msg.id);
                 const isStarred = chatPrefs.starredMessages.some((s) => s.id === msg.id);
                 const sameAsPrev =
                   prev &&
@@ -3787,6 +4049,29 @@ export function MessengerClient({
                                 renderStatusIcon('onBlue')
                               )}
                             </span>
+                          </div>
+                        )}
+
+                        {isQueued && !isFailed && (
+                          <div className="mt-1 flex flex-wrap items-center justify-end gap-1.5 text-[10.5px]">
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                              <Clock className="h-2.5 w-2.5" />
+                              Queued offline
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRetryMessage(msg.id)}
+                              className="rounded-lg bg-[#0084FF]/15 px-2 py-0.5 font-semibold text-[#0084FF] hover:bg-[#0084FF]/25"
+                            >
+                              Retry
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelQueuedMessage(msg.id)}
+                              className="rounded-lg bg-[#FEE2E2] px-2 py-0.5 font-semibold text-[#DC2626] hover:bg-[#FECACA] dark:bg-[#2B171A] dark:text-[#F87171]"
+                            >
+                              Cancel
+                            </button>
                           </div>
                         )}
 
@@ -4417,13 +4702,45 @@ export function MessengerClient({
             <h2 className="mt-0.5 font-display text-lg font-bold sm:mt-1 sm:text-xl">
               {callPeer?.name || primaryPeer?.name || 'Partner'}
             </h2>
-            <p className="mt-0.5 font-mono text-xs tabular-nums text-white/75 sm:mt-1 sm:text-sm">
-              {callPhase === 'incoming'
-                ? 'Incoming call...'
-                : callPhase === 'outgoing'
-                ? 'Calling...'
-                : formatCallTimer(callSeconds)}
-            </p>
+            <div className="mt-0.5 flex items-center justify-center gap-2 font-mono text-xs tabular-nums text-white/75 sm:mt-1 sm:text-sm">
+              <span>
+                {callPhase === 'incoming'
+                  ? 'Incoming call...'
+                  : callPhase === 'outgoing'
+                  ? 'Calling...'
+                  : formatCallTimer(callSeconds)}
+              </span>
+              {callPhase === 'active' && callSignal && (
+                <span
+                  className="inline-flex items-end gap-[2px]"
+                  title={`Signal ${callSignal.bars}/4${callSignal.rttMs !== null ? ` · ${callSignal.rttMs} ms` : ''}`}
+                  aria-label={`Call signal ${callSignal.bars} of 4 bars`}
+                >
+                  {[1, 2, 3, 4].map((lvl) => {
+                    const active = lvl <= callSignal.bars;
+                    const barColor =
+                      callSignal.bars <= 1
+                        ? 'bg-rose-400'
+                        : callSignal.bars === 2
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400';
+                    const heights = ['h-1.5', 'h-2', 'h-2.5', 'h-3'];
+                    return (
+                      <span
+                        key={lvl}
+                        className={`w-[3px] rounded-xs transition-colors ${heights[lvl - 1]} ${active ? barColor : 'bg-white/25'}`}
+                      />
+                    );
+                  })}
+                </span>
+              )}
+            </div>
+            {callPhase === 'active' && callReconnecting && (
+              <span className="mt-1.5 mr-1.5 inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                Reconnecting...
+              </span>
+            )}
             {micMuted && callPhase === 'active' && (
               <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-rose-500/90 px-2.5 py-0.5 text-[11px] font-semibold text-white">
                 <MicOff className="h-3 w-3" />
