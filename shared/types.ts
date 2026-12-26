@@ -1124,6 +1124,63 @@ export type DisplayDensity = 'compact' | 'comfortable' | 'spacious';
 export type DisplayBubbleRadius = 'sharp' | 'rounded' | 'pill';
 export type DisplayAvatarSize = 'small' | 'normal' | 'large';
 export type DisplayFontWeight = 'normal' | 'medium' | 'bold';
+export type DisplayDesignStyle = 'classic' | 'emerald' | 'editorial';
+
+export interface DesignStylePreset {
+  id: DisplayDesignStyle;
+  name: string;
+  subtitle: string;
+  accentLight: string;
+  accentDark: string;
+  canvasLight: string;
+  canvasDark: string;
+  surfaceLight: string;
+  surfaceDark: string;
+  bubbleInLight: string;
+  bubbleInDark: string;
+}
+
+export const DESIGN_STYLE_PRESETS: DesignStylePreset[] = [
+  {
+    id: 'classic',
+    name: 'Classic Blue',
+    subtitle: 'Crisp messenger look with vivid cobalt accent',
+    accentLight: '#0084FF',
+    accentDark: '#2E9BFF',
+    canvasLight: '#F5F6F8',
+    canvasDark: '#0B0D10',
+    surfaceLight: '#FFFFFF',
+    surfaceDark: '#111318',
+    bubbleInLight: 'rgba(255,255,255,0.92)',
+    bubbleInDark: 'rgba(31,35,43,0.90)',
+  },
+  {
+    id: 'emerald',
+    name: 'Botanical Slate',
+    subtitle: 'Calm sage-tinted surfaces with forest emerald accent',
+    accentLight: '#0F766E',
+    accentDark: '#14B8A6',
+    canvasLight: '#EFF4F1',
+    canvasDark: '#0A1311',
+    surfaceLight: '#F9FBF9',
+    surfaceDark: '#101D1A',
+    bubbleInLight: 'rgba(244,249,246,0.94)',
+    bubbleInDark: 'rgba(23,41,36,0.92)',
+  },
+  {
+    id: 'editorial',
+    name: 'Graphite Studio',
+    subtitle: 'Warm stone & deep obsidian with sharp indigo ink',
+    accentLight: '#4338CA',
+    accentDark: '#818CF8',
+    canvasLight: '#F4F2EC',
+    canvasDark: '#09090B',
+    surfaceLight: '#FCFBFA',
+    surfaceDark: '#121216',
+    bubbleInLight: 'rgba(255,254,251,0.94)',
+    bubbleInDark: 'rgba(30,30,38,0.92)',
+  },
+];
 
 export interface DisplaySettings {
   textSize: DisplayTextSize;
@@ -1138,6 +1195,8 @@ export interface DisplaySettings {
   showTimestamps: boolean;
   showAvatars: boolean;
   forcedThemeMode: 'user' | 'light' | 'dark';
+  designStyle: DisplayDesignStyle;
+  tierWallpapersEnabled: boolean;
 }
 
 export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
@@ -1153,6 +1212,8 @@ export const DEFAULT_DISPLAY_SETTINGS: DisplaySettings = {
   showTimestamps: true,
   showAvatars: true,
   forcedThemeMode: 'user',
+  designStyle: 'classic',
+  tierWallpapersEnabled: true,
 };
 
 export function normalizeDisplaySettings(
@@ -1188,6 +1249,10 @@ export function normalizeDisplaySettings(
     src.forcedThemeMode === 'user' || src.forcedThemeMode === 'light' || src.forcedThemeMode === 'dark'
       ? src.forcedThemeMode
       : base.forcedThemeMode;
+  const designStyle: DisplayDesignStyle =
+    src.designStyle === 'classic' || src.designStyle === 'emerald' || src.designStyle === 'editorial'
+      ? src.designStyle
+      : base.designStyle;
 
   return {
     textSize,
@@ -1202,6 +1267,9 @@ export function normalizeDisplaySettings(
     showTimestamps: typeof src.showTimestamps === 'boolean' ? src.showTimestamps : base.showTimestamps,
     showAvatars: typeof src.showAvatars === 'boolean' ? src.showAvatars : base.showAvatars,
     forcedThemeMode,
+    designStyle,
+    tierWallpapersEnabled:
+      typeof src.tierWallpapersEnabled === 'boolean' ? src.tierWallpapersEnabled : base.tierWallpapersEnabled,
   };
 }
 
@@ -1589,11 +1657,36 @@ export interface AdminAccountSummary {
   riskReasons?: string[];
 }
 
+export interface CreditLedgerEntry {
+  id: string;
+  amountUsd: number; // positive credit or negative debit
+  balanceAfterUsd: number;
+  reason: string;
+  actor: string;
+  createdAt: number;
+}
+
 export function computeOverpaymentCredit(declaredTotalUsd: unknown, quotedTotalUsd: number): number {
   const declared = Number(declaredTotalUsd);
   const quoted = Number(quotedTotalUsd);
   if (!Number.isFinite(declared) || !Number.isFinite(quoted) || declared <= quoted) return 0;
   return Math.round((declared - quoted) * 100) / 100;
+}
+
+export function computeCreditRedemption(
+  creditBalanceUsd: unknown,
+  quotedTotalUsd: number
+): { canRedeemFull: boolean; creditToUseUsd: number; remainingDueUsd: number } {
+  const bal = Number(creditBalanceUsd);
+  const safeBal = Number.isFinite(bal) && bal > 0 ? Math.round(bal * 100) / 100 : 0;
+  const safeQuoted = Math.max(0, Number.isFinite(quotedTotalUsd) ? Math.round(quotedTotalUsd * 100) / 100 : 0);
+  if (safeQuoted <= 0) {
+    return { canRedeemFull: false, creditToUseUsd: 0, remainingDueUsd: 0 };
+  }
+  const canRedeemFull = safeBal >= safeQuoted;
+  const creditToUseUsd = canRedeemFull ? safeQuoted : Math.min(safeBal, safeQuoted);
+  const remainingDueUsd = Math.max(0, Math.round((safeQuoted - creditToUseUsd) * 100) / 100);
+  return { canRedeemFull, creditToUseUsd, remainingDueUsd };
 }
 
 export function computeForensicRiskScore(params: {
@@ -1651,6 +1744,7 @@ export interface AdminUserDetail {
   reports: SpamReportEntry[];
   audit: AuditEntry[];
   forensics?: UserForensicSummary;
+  creditLedger?: CreditLedgerEntry[];
 }
 
 export interface AdminRoomSummary {

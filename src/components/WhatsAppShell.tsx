@@ -71,6 +71,7 @@ import { Avatar } from './Avatar';
 import { MessengerClient } from './MessengerClient';
 import { StatusTab } from './StatusTab';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { getTierWallpaperStyle } from '../lib/wallpapers';
 
 interface ActivePeerInfo {
   name: string;
@@ -984,16 +985,16 @@ export function WhatsAppShell({
       }
       className={`${
         viewportBox ? '' : 'safechat-shell'
-      } fixed inset-x-0 top-0 bottom-0 flex w-full overflow-hidden bg-white dark:bg-[#0B0E14]`}
+      } sc-canvas fixed inset-x-0 top-0 bottom-0 flex w-full overflow-hidden`}
     >
       {/* Left Sidebar: Chat list */}
       <aside
-        className={`flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r border-[#E2E6EC] bg-white md:w-[360px] lg:w-[400px] dark:border-[#1E2430] dark:bg-[#0E131B] ${
+        className={`sc-surface sc-border flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r md:w-[360px] lg:w-[400px] ${
           hasActiveChat ? 'hidden md:flex' : 'flex'
         }`}
       >
         {/* Compact sidebar header */}
-        <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[#E2E6EC] bg-[#F8FAFC] px-2.5 sm:h-16 sm:px-3 dark:border-[#1E2430] dark:bg-[#111620]">
+        <header className="sc-surface-header sc-border flex h-13 shrink-0 items-center justify-between gap-2 border-b px-2.5 sm:h-16 sm:px-3">
           <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
               type="button"
@@ -1951,9 +1952,18 @@ export function WhatsAppShell({
 
       {/* Right Pane: Active chat */}
       <section
-        className={`flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC] dark:bg-[#0B0E14] ${
+        className={`sc-canvas flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
           hasActiveChat ? 'flex' : 'hidden md:flex'
         }`}
+        style={
+          !hasActiveChat
+            ? getTierWallpaperStyle(
+                currentPlanId ?? 'free',
+                dark,
+                config.settings.display?.tierWallpapersEnabled !== false
+              )
+            : undefined
+        }
       >
         {hasActiveChat && activePeer ? (
           <MessengerClient

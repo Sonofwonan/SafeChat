@@ -15,6 +15,7 @@ import type {
   ChatMessage,
   ConversationItem,
   ConversationKind,
+  CreditLedgerEntry,
   CryptoExchangeGuide,
   DisappearingTimer,
   GiftCardBrand,
@@ -65,6 +66,7 @@ import {
   computeForensicRiskScore,
   computeGiftCardBatchSummary,
   computeOverpaymentCredit,
+  computeCreditRedemption,
   formatIdleTimeoutLabel,
   getDirectNumbersFromId,
   getDisappearingTimerMs,
@@ -505,6 +507,7 @@ export class SafeChatStore {
     { recoveryKeySalt?: string; recoveryKeyHash?: string; blockedUsers: BlockedContactEntry[] }
   >();
   private userCredits = new Map<string, number>(); // userId -> reusable USD credit from gift card overpayments
+  private userCreditLedger = new Map<string, CreditLedgerEntry[]>();
   private userChatPrefs = new Map<string, SyncedChatPrefs>();
   private roomPolicies = new Map<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }>();
   public statusUpdates: StatusUpdate[] = [];
@@ -997,6 +1000,25 @@ export class SafeChatStore {
       }
     }
 
+    const rawUserCreditLedger = data.settingsMap.userCreditLedger;
+    if (rawUserCreditLedger && typeof rawUserCreditLedger === 'object') {
+      for (const [uid, arr] of Object.entries(rawUserCreditLedger as Record<string, unknown>)) {
+        if (!Array.isArray(arr)) continue;
+        const cleaned = arr
+          .filter(
+            (e): e is CreditLedgerEntry =>
+              Boolean(e) &&
+              typeof e.id === 'string' &&
+              typeof e.amountUsd === 'number' &&
+              typeof e.balanceAfterUsd === 'number' &&
+              typeof e.reason === 'string' &&
+              typeof e.createdAt === 'number'
+          )
+          .slice(0, 50);
+        if (cleaned.length > 0) this.userCreditLedger.set(uid, cleaned);
+      }
+    }
+
     this.persistenceReady = true;
     console.log(
       `[SafeChat] Synced from Supabase: ${this.accountsByUserId.size} accounts, ${this.rooms.size} rooms, ${this.auditLog.length} audit entries.`
@@ -1140,6 +1162,75 @@ export class SafeChatStore {
     persistence.saveSetting('userCredits', out);
   }
 
+  private persistUserCreditLedger(): void {
+    const out: Record<string, CreditLedgerEntry[]> = {};
+    for (const [uid, list] of this.userCreditLedger.entries()) {
+      if (list.length > 0) out[uid] = list.slice(0, 50);
+    }
+    persistence.saveSetting('userCreditLedger', out);
+  }
+
+  private appendCreditLedger(
+    userId: string,
+    amountUsd: number,
+    balanceAfterUsd: number,
+    reason: string,
+    actor: string
+  ): CreditLedgerEntry {
+    const entry: CreditLedgerEntry = {
+      id: this.makeSimpleId('cred'),
+      amountUsd: Math.round(amountUsd * 100) / 100,
+      balanceAfterUsd: Math.round(balanceAfterUsd * 100) / 100,
+      reason: reason.trim().slice(0, 180) || 'Account credit adjustment',
+      actor: actor.trim().slice(0, 60) || 'System',
+      createdAt: Date.now(),
+    };
+    const curr = this.userCreditLedger.get(userId) ?? [];
+    this.userCreditLedger.set(userId, [entry, ...curr].slice(0, 50));
+    this.persistUserCreditLedger();
+    return entry;
+  }
+
+  public getUserCreditLedger(userId: string): CreditLedgerEntry[] {
+    return (this.userCreditLedger.get(userId) ?? []).map((e) => ({ ...e }));
+  }
+
+  public adjustUserCredit(
+    userId: string,
+    deltaUsd: number,
+    reason: string,
+    actor = 'Admin'
+  ): { ok: true; balanceUsd: number; entry: CreditLedgerEntry } | { ok: false; error: string } {
+    if (!this.accountsByUserId.has(userId)) {
+      return { ok: false, error: 'Account not found.' };
+    }
+    const cleanDelta = Math.round(Number(deltaUsd) * 100) / 100;
+    if (!Number.isFinite(cleanDelta) || cleanDelta === 0 || Math.abs(cleanDelta) > 10_000) {
+      return { ok: false, error: 'Enter a non-zero credit adjustment between -$10,000 and $10,000.' };
+    }
+    const cleanReason = (reason || '').trim().slice(0, 180);
+    if (!cleanReason) {
+      return { ok: false, error: 'A reason is required for manual credit adjustments.' };
+    }
+    const curr = this.getUserCreditBalance(userId);
+    const nextBalance = Math.max(0, Math.round((curr + cleanDelta) * 100) / 100);
+    const actualDelta = Math.round((nextBalance - curr) * 100) / 100;
+    if (actualDelta === 0) {
+      return { ok: false, error: 'Credit balance is already $0.00.' };
+    }
+    this.userCredits.set(userId, nextBalance);
+    this.persistUserCredits();
+    const entry = this.appendCreditLedger(userId, actualDelta, nextBalance, cleanReason, actor);
+    const uname = this.accountsByUserId.get(userId)?.username || userId;
+    this.addAudit(
+      'subscription',
+      'info',
+      actor,
+      `${actualDelta >= 0 ? 'Added' : 'Deducted'} $${Math.abs(actualDelta).toFixed(2)} credit for ${uname} (new balance: $${nextBalance.toFixed(2)}). Reason: ${cleanReason}`
+    );
+    return { ok: true, balanceUsd: nextBalance, entry };
+  }
+
   public applyOverpaymentCreditOnApproval(req: UpgradeRequest): number {
     if (typeof req.creditedOverpaymentUsd === 'number' && req.creditedOverpaymentUsd > 0) {
       return 0; // guard against double-crediting
@@ -1151,7 +1242,70 @@ export class SafeChatStore {
     req.creditedOverpaymentUsd = overpayment;
     this.persistUserCredits();
     this.persistUpgradeGiftCardsMeta();
+    this.appendCreditLedger(
+      req.userId,
+      overpayment,
+      nextBalance,
+      `Gift card overpayment on ${this.plans[req.requestedPlan]?.name || req.requestedPlan} (${req.durationMonths}m)`,
+      'Admin approval'
+    );
     return overpayment;
+  }
+
+  public redeemCreditForUpgrade(params: {
+    userId: string;
+    requestedPlan: PlanId;
+    durationMonths: BillingDurationMonths;
+    roomId?: string;
+  }):
+    | { ok: true; balanceUsd: number; quotedTotalUsd: number; entry: CreditLedgerEntry; planId: PlanId }
+    | { ok: false; error: string } {
+    const account = this.accountsByUserId.get(params.userId);
+    if (!account) return { ok: false, error: 'Account not found.' };
+    if (params.requestedPlan !== 'pro' && params.requestedPlan !== 'business') {
+      return { ok: false, error: 'Choose Standard or Plus plan.' };
+    }
+    const plan = this.plans[params.requestedPlan];
+    const durationMonths: BillingDurationMonths =
+      params.durationMonths === 6 || params.durationMonths === 12 ? params.durationMonths : 3;
+    const quote = getPlanTermQuote(plan, durationMonths);
+    const balance = this.getUserCreditBalance(params.userId);
+    const check = computeCreditRedemption(balance, quote.total);
+    if (!check.canRedeemFull) {
+      return {
+        ok: false,
+        error: `Insufficient credit ($${balance.toFixed(2)} available, $${quote.total.toFixed(2)} needed).`,
+      };
+    }
+    const nextBalance = Math.round((balance - check.creditToUseUsd) * 100) / 100;
+    this.userCredits.set(params.userId, nextBalance);
+    this.persistUserCredits();
+    const entry = this.appendCreditLedger(
+      params.userId,
+      -check.creditToUseUsd,
+      nextBalance,
+      `Redeemed for ${plan.name} (${durationMonths}m)`,
+      account.username
+    );
+    this.setUserPlan(params.userId, params.requestedPlan);
+    if (params.roomId) {
+      const room = this.rooms.get(params.roomId);
+      if (room) room.planId = params.requestedPlan;
+    }
+    this.addAudit(
+      'subscription',
+      'info',
+      account.username,
+      `Redeemed $${check.creditToUseUsd.toFixed(2)} account credit for instant ${plan.name} (${durationMonths}m) upgrade (remaining credit: $${nextBalance.toFixed(2)}).`,
+      params.roomId || undefined
+    );
+    return {
+      ok: true,
+      balanceUsd: nextBalance,
+      quotedTotalUsd: quote.total,
+      entry,
+      planId: params.requestedPlan,
+    };
   }
 
   public findDuplicateForensicLinks(
@@ -3483,6 +3637,7 @@ export class SafeChatStore {
       conversationCount: this.getUserConversations(userId).length,
       createdAt: acc.createdAt,
       updatedAt: acc.updatedAt,
+      creditBalanceUsd: this.getUserCreditBalance(userId),
       ...this.getForensicSummaryFields(userId),
     };
 
@@ -3558,6 +3713,7 @@ export class SafeChatStore {
       reports,
       audit,
       forensics: this.getUserForensics(userId),
+      creditLedger: this.getUserCreditLedger(userId),
     };
   }
 

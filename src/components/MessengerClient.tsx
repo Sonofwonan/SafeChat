@@ -119,6 +119,7 @@ import {
   type VideoOrientation,
 } from '../lib/mediaDevices';
 import { loadUploadedVideoMeta, type SavedVideoMeta } from '../lib/videoSourceStore';
+import { getTierWallpaperStyle } from '../lib/wallpapers';
 
 const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '👍'];
 const EMOJI_PICKER_LIST = ['😀', '😂', '😍', '🥳', '😎', '🤔', '😅', '😭', '🙏', '🔥', '🎉', '❤️', '👍', '👏', '✨', '🚀'];
@@ -1486,6 +1487,21 @@ export function MessengerClient({
   }, [effectivePlanId, onPlanChange]);
 
   const activePlan = config.plans.find((p) => p.id === effectivePlanId) ?? config.plans[0];
+  const tierWallpaperStyle = useMemo(
+    () =>
+      getTierWallpaperStyle(
+        effectivePlanId,
+        dark,
+        config.settings.display?.tierWallpapersEnabled !== false
+      ),
+    [effectivePlanId, dark, config.settings.display?.tierWallpapersEnabled]
+  );
+  const ownBubbleBg =
+    activeTheme.id === 'messenger'
+      ? { backgroundColor: 'var(--sc-accent)' }
+      : {
+          backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
+        };
   const isMuted = Boolean(selfMember?.mutedUntil && selfMember.mutedUntil > Date.now());
   const isRestricted = Boolean(selfMember?.restrictedFromMessaging);
   const isSubscribed = selfMember ? selfMember.isSubscribed : effectivePlanId !== 'free';
@@ -3047,7 +3063,7 @@ export function MessengerClient({
       {/* Main Messenger Conversation Pane */}
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Compact Sticky Messenger Header */}
-        <div className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-[#E4E6EB] bg-white/95 px-1.5 backdrop-blur-sm sm:h-14 sm:gap-2 sm:px-3 dark:border-[#2A2E35] dark:bg-[#111318]/95">
+        <div className="sc-surface-header sc-border flex h-12 shrink-0 items-center justify-between gap-1 border-b px-1.5 backdrop-blur-sm sm:h-14 sm:gap-2 sm:px-3">
           <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2.5">
             <button
               type="button"
@@ -3429,7 +3445,8 @@ export function MessengerClient({
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
-          className="safechat-scroll relative min-h-0 flex-1 overflow-y-auto px-2 py-2.5 sm:px-4 sm:py-4"
+          style={tierWallpaperStyle}
+          className="safechat-scroll sc-canvas relative min-h-0 flex-1 overflow-y-auto px-2 py-2.5 sm:px-4 sm:py-4"
         >
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
@@ -3484,11 +3501,11 @@ export function MessengerClient({
                   return (
                     <div key={msg.id} className="my-3 flex flex-col items-center">
                       {showDateDivider && (
-                        <span className="mb-2 text-[11px] font-medium text-[#65676B] dark:text-[#8E95A0]">
+                        <span className="sc-date-chip mb-2 rounded-full px-2.5 py-0.5 text-[11px] font-medium shadow-2xs">
                           {formatDateDivider(msg.createdAt)}
                         </span>
                       )}
-                      <div className="max-w-[85%] text-center text-xs text-[#65676B] dark:text-[#9CA3AF]">
+                      <div className="sc-date-chip max-w-[85%] rounded-lg px-3 py-1 text-center text-xs shadow-2xs">
                         {msg.text}
                       </div>
                     </div>
@@ -3613,8 +3630,10 @@ export function MessengerClient({
                 return (
                   <div key={msg.id} id={`msg-${msg.id}`} className={`${sameAsPrev ? 'mt-0.5' : 'mt-2.5'} transition-all`}>
                     {showDateDivider && (
-                      <div className="my-3 text-center text-[11px] font-medium text-[#65676B] dark:text-[#8E95A0]">
-                        {formatDateDivider(msg.createdAt)}
+                      <div className="my-3 flex justify-center">
+                        <span className="sc-date-chip rounded-full px-2.5 py-0.5 text-[11px] font-medium shadow-2xs">
+                          {formatDateDivider(msg.createdAt)}
+                        </span>
                       </div>
                     )}
 
@@ -3738,17 +3757,9 @@ export function MessengerClient({
                           <div
                             onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
                             className={`px-3 py-2 ${bubbleRadius} ${
-                              isOwn
-                                ? 'text-white'
-                                : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                              isOwn ? 'text-white shadow-xs' : 'sc-bubble-in shadow-2xs'
                             }`}
-                            style={
-                              isOwn
-                                ? {
-                                    backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
-                                  }
-                                : undefined
-                            }
+                            style={isOwn ? ownBubbleBg : undefined}
                           >
                             <VoiceNotePlayer src={msg.audioData} durationSec={msg.audioDuration} isOwn={isOwn} />
                             <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${isOwn ? 'text-white/80' : 'text-[#65676B] dark:text-[#8E95A0]'}`}>
@@ -3772,17 +3783,9 @@ export function MessengerClient({
                         ) : msg.kind === 'file' && msg.fileData ? (
                           <div
                             className={`flex max-w-[260px] items-center gap-2.5 px-3 py-2 ${bubbleRadius} ${
-                              isOwn
-                                ? 'text-white'
-                                : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                              isOwn ? 'text-white shadow-xs' : 'sc-bubble-in shadow-2xs'
                             }`}
-                            style={
-                              isOwn
-                                ? {
-                                    backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
-                                  }
-                                : undefined
-                            }
+                            style={isOwn ? ownBubbleBg : undefined}
                           >
                             <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${isOwn ? 'bg-white/20 text-white' : 'bg-[#0084FF]/15 text-[#0084FF]'}`}>
                               <FileText className="h-4.5 w-4.5" />
@@ -4016,17 +4019,9 @@ export function MessengerClient({
                             onClick={() => setActiveReactionMsgId((c) => (c === msg.id ? null : msg.id))}
                             title={isOwn ? `${formattedMsgTime} · ${statusLabel}` : formattedMsgTime}
                             className={`flow-root cursor-pointer whitespace-pre-wrap break-words px-3.5 pb-1.5 pt-2 text-[14.5px] leading-[1.42] transition-all ${bubbleRadius} ${
-                              isOwn
-                                ? 'text-white'
-                                : 'bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
+                              isOwn ? 'text-white shadow-xs' : 'sc-bubble-in shadow-2xs'
                             }`}
-                            style={
-                              isOwn
-                                ? {
-                                    backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
-                                  }
-                                : undefined
-                            }
+                            style={isOwn ? ownBubbleBg : undefined}
                           >
                             <span>
                               {renderTextWithLinks(msg.text, isOwn)}
@@ -4526,7 +4521,7 @@ export function MessengerClient({
         {/* Messenger Composer (compact on 320px to 375px phones; 16px input avoids iOS Safari zoom) */}
         <form
           onSubmit={handleSubmit}
-          className="flex w-full min-w-0 shrink-0 items-center gap-1 border-t border-[#E4E6EB] bg-white px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:gap-1.5 sm:px-2.5 sm:py-2 dark:border-[#2A2E35] dark:bg-[#111318]"
+          className="sc-surface sc-border flex w-full min-w-0 shrink-0 items-center gap-1 border-t px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:gap-1.5 sm:px-2.5 sm:py-2"
         >
           <input
             ref={fileInputRef}

@@ -188,6 +188,8 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
 
   // Accounts & Bans state
   const [userSearch, setUserSearch] = useState('');
+  const [userRiskyOnly, setUserRiskyOnly] = useState(false);
+  const [userSortByRisk, setUserSortByRisk] = useState(false);
   const [banReasonDraft, setBanReasonDraft] = useState('Repeated policy violation');
   const [editingAccount, setEditingAccount] = useState<AdminAccountSummary | null>(null);
   const [accountEditDraft, setAccountEditDraft] = useState({
@@ -1587,18 +1589,28 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
 
   const filteredAccounts = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    const list = snapshot?.accounts ?? [];
-    if (!q) return list;
-    return list.filter(
-      (a) =>
-        a.username.toLowerCase().includes(q) ||
-        a.fullName.toLowerCase().includes(q) ||
-        a.safeNumber.includes(q.replace(/\D/g, '') || q) ||
-        a.country.toLowerCase().includes(q) ||
-        a.town.toLowerCase().includes(q) ||
-        a.planId.toLowerCase().includes(q)
-    );
-  }, [snapshot?.accounts, userSearch]);
+    let list = snapshot?.accounts ?? [];
+    if (userRiskyOnly) {
+      list = list.filter((a) => (a.riskScore ?? 0) > 0);
+    }
+    if (q) {
+      list = list.filter(
+        (a) =>
+          a.username.toLowerCase().includes(q) ||
+          a.fullName.toLowerCase().includes(q) ||
+          a.safeNumber.includes(q.replace(/\D/g, '') || q) ||
+          a.country.toLowerCase().includes(q) ||
+          a.town.toLowerCase().includes(q) ||
+          a.planId.toLowerCase().includes(q)
+      );
+    }
+    if (userSortByRisk) {
+      list = [...list].sort(
+        (a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0) || Number(b.online) - Number(a.online)
+      );
+    }
+    return list;
+  }, [snapshot?.accounts, userSearch, userRiskyOnly, userSortByRisk]);
 
   const filteredAudit = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -4144,6 +4156,30 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                       placeholder="Search name, SafeChat #, country..."
                       className="min-h-[36px] w-full rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] pl-9 pr-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                     />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setUserRiskyOnly((v) => !v)}
+                      className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                        userRiskyOnly
+                          ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          : 'border-[#E4E6EB] bg-[#F5F6F8] text-[#65676B] hover:text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-[#A0A6AE] dark:hover:text-white'
+                      }`}
+                    >
+                      Risky only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUserSortByRisk((v) => !v)}
+                      className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                        userSortByRisk
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'border-[#E4E6EB] bg-[#F5F6F8] text-[#65676B] hover:text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-[#A0A6AE] dark:hover:text-white'
+                      }`}
+                    >
+                      Sort by risk
+                    </button>
                   </div>
                   <input
                     type="text"

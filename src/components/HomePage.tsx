@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, HeartHandshake, Lock, MessageSquare, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { formatSafeNumber } from '../../shared/types';
+import heroImage from '../assets/images/safechat_home_hero_1797717166716.webp';
 
 interface HomePageProps {
   dark: boolean;
@@ -100,9 +101,9 @@ export function HomePage({
   const [heroError, setHeroError] = useState(false);
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-white text-[#0F172A] dark:bg-[#0B0E14] dark:text-[#F1F5F9]">
+    <div className="sc-canvas flex min-h-dvh w-full flex-col">
       {/* 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 w-full border-b border-[#E2E6EC] bg-white/95 backdrop-blur-sm dark:border-[#1E2430] dark:bg-[#0B0E14]/95">
+      <header className="sc-surface-header sc-border sticky top-0 z-30 w-full border-b backdrop-blur-sm">
         <div className="flex h-14 w-full items-center justify-between gap-3 px-3.5 sm:h-16 sm:gap-8 sm:px-8 lg:px-12 xl:px-16">
           {/* Zone 1: Brand mark */}
           <button
@@ -159,7 +160,7 @@ export function HomePage({
             <button
               type="button"
               onClick={onCreateAccount}
-              className="min-h-[36px] whitespace-nowrap shrink-0 rounded-xl bg-[#0084FF] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-2 sm:min-h-[40px] sm:px-4 sm:py-2 sm:text-sm dark:focus-visible:ring-offset-[#0B0E14]"
+              className="sc-accent-bg min-h-[36px] whitespace-nowrap shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 sm:min-h-[40px] sm:px-4 sm:py-2 sm:text-sm dark:focus-visible:ring-offset-[#0B0E14]"
             >
               Get free number
             </button>
@@ -207,7 +208,7 @@ export function HomePage({
         <section className="flex min-h-[calc(100dvh-4rem)] w-full items-center px-5 py-10 sm:px-8 lg:px-12 lg:py-12 xl:px-16">
           <div className="grid w-full grid-cols-1 items-stretch gap-10 lg:grid-cols-12 lg:gap-12 xl:gap-16">
             <div className="flex flex-col justify-center lg:col-span-6">
-              <p className="text-xs font-medium tracking-wide text-[#0084FF] dark:text-[#38BDF8]">
+              <p className="sc-accent-text text-xs font-medium tracking-wide">
                 Built purposely for privacy · Free 9 digit number
               </p>
               <h1 className="mt-3 text-balance font-display text-[clamp(2.25rem,4vw,3.5rem)] font-bold leading-[1.08] tracking-tight text-[#0F172A] dark:text-white">
@@ -225,7 +226,7 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={onCreateAccount}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-[#0084FF] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0B0E14]"
+                  className="sc-accent-bg inline-flex min-h-[48px] items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-xl px-6 py-3 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0B0E14]"
                 >
                   <span>Get your free number</span>
                   <ArrowRight className="h-4 w-4" />
@@ -281,7 +282,7 @@ export function HomePage({
               ) : (
                 <div className="relative overflow-hidden rounded-2xl bg-[#F1F5F9] lg:h-full dark:bg-[#111620]">
                   <img
-                    src="/src/assets/images/safechat_home_hero_1797717166716.jpg"
+                    src={heroImage}
                     alt="Smartphone resting on a sunlit oak desk showing a calm private chat"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroError(true)}

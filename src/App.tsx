@@ -895,7 +895,9 @@ export default function App() {
 
   return (
     <div
-      className="sc-user-root flex min-h-dvh w-full flex-col bg-[#F5F6F8] text-[#1C1E21] dark:bg-[#0B0D10] dark:text-[#F0F2F5]"
+      className="sc-user-root sc-canvas flex min-h-dvh w-full flex-col"
+      data-sc-style={displaySettings.designStyle}
+      data-sc-wallpapers={String(displaySettings.tierWallpapersEnabled)}
       data-sc-text={displaySettings.textSize}
       data-sc-icons={displaySettings.iconSize}
       data-sc-avatars={displaySettings.avatarSize}
@@ -925,7 +927,7 @@ export default function App() {
           onRefreshConversations={() => refreshConversations(sessionToken)}
           onConversationsSync={setConversations}
           config={config}
-          dark={dark}
+          dark={effectiveDark}
           onToggleDark={() => setDark((d) => !d)}
           onConfigUpdate={setConfig}
           onProfileUpdate={setProfile}

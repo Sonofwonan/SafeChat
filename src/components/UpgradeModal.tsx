@@ -215,6 +215,7 @@ export function UpgradeModal({
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [redeemingCredit, setRedeemingCredit] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -741,9 +742,55 @@ export function UpgradeModal({
           )}
 
           {creditBalanceUsd > 0 && (
-            <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#16A34A]/12 px-2.5 py-1 text-[11px] font-semibold text-[#15803D] dark:text-[#4ADE80]">
-              <Wallet className="h-3.5 w-3.5" />
-              <span>Account credit: ${creditBalanceUsd.toFixed(2)} USD</span>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#16A34A]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#15803D] dark:text-[#4ADE80]">
+              <span className="inline-flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5" />
+                <span>Account credit: ${creditBalanceUsd.toFixed(2)} USD</span>
+              </span>
+              {selectedPlan !== 'free' &&
+                selectedPlan !== currentPlanId &&
+                creditBalanceUsd >= selectedQuote.total && (
+                  <button
+                    type="button"
+                    disabled={redeemingCredit}
+                    onClick={async () => {
+                      if (!sessionToken) return;
+                      setRedeemingCredit(true);
+                      setErrorMsg(null);
+                      try {
+                        const res = await fetch('/api/upgrades/redeem-credit', {
+                          method: 'POST',
+                          credentials: 'same-origin',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            'X-Requested-With': 'SafeChat',
+                            Authorization: `Bearer ${sessionToken}`,
+                          },
+                          body: JSON.stringify({
+                            requestedPlan: selectedPlan,
+                            durationMonths,
+                            roomId,
+                          }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          throw new Error(data.error || 'Could not redeem credit.');
+                        }
+                        setSubmittedMsg(
+                          `Unlocked ${selectedPlan === 'business' ? 'Plus' : 'Standard'} (${durationMonths}m) instantly using $${selectedQuote.total.toFixed(2)} credit!`
+                        );
+                        setStep('status');
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Could not redeem credit.');
+                      } finally {
+                        setRedeemingCredit(false);
+                      }
+                    }}
+                    className="rounded-md bg-[#16A34A] px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-[#15803D] disabled:opacity-50"
+                  >
+                    {redeemingCredit ? 'Redeeming...' : `Redeem $${selectedQuote.total.toFixed(2)} · Unlock now`}
+                  </button>
+                )}
             </div>
           )}
 

@@ -192,3 +192,248 @@
   scroll-behavior: auto !important;
 }
 
+/* ==========================================================================
+   Admin-switchable SafeChat Design Styles (3 distinct presets)
+   Scoped strictly to .sc-user-root so Admin Control remains untouched.
+   Supports both .dark on <html> and [data-sc-preview-dark="true"] in Admin preview.
+   ========================================================================== */
+
+/* 1. Classic Blue (Default) */
+.sc-user-root,
+.sc-user-root[data-sc-style="classic"] {
+  --sc-canvas: #f5f6f8;
+  --sc-surface: #ffffff;
+  --sc-surface-header: rgba(255, 255, 255, 0.92);
+  --sc-surface-muted: #f0f2f5;
+  --sc-border: #e4e6eb;
+  --sc-ink: #1c1e21;
+  --sc-ink-muted: #65676b;
+  --sc-accent: #0084ff;
+  --sc-accent-hover: #0073e0;
+  --sc-accent-soft: rgba(0, 132, 255, 0.12);
+  --sc-bubble-in: rgba(255, 255, 255, 0.94);
+  --sc-bubble-in-border: rgba(226, 232, 240, 0.85);
+  --sc-date-chip-bg: rgba(255, 255, 255, 0.80);
+  --sc-date-chip-ink: #475569;
+  --sc-card-radius: 1rem;
+}
+
+.dark .sc-user-root,
+.dark .sc-user-root[data-sc-style="classic"],
+.sc-user-root[data-sc-style="classic"][data-sc-preview-dark="true"] {
+  --sc-canvas: #0b0d10;
+  --sc-surface: #111318;
+  --sc-surface-header: rgba(17, 19, 24, 0.90);
+  --sc-surface-muted: #1b1f27;
+  --sc-border: #242934;
+  --sc-ink: #f0f2f5;
+  --sc-ink-muted: #9aa0a8;
+  --sc-accent: #2e9bff;
+  --sc-accent-hover: #1d8cf8;
+  --sc-accent-soft: rgba(46, 155, 255, 0.18);
+  --sc-bubble-in: rgba(31, 35, 43, 0.90);
+  --sc-bubble-in-border: rgba(255, 255, 255, 0.08);
+  --sc-date-chip-bg: rgba(17, 20, 26, 0.72);
+  --sc-date-chip-ink: #cbd5e1;
+}
+
+/* 2. Botanical Slate (Calm Emerald) */
+.sc-user-root[data-sc-style="emerald"] {
+  --sc-canvas: #eff4f1;
+  --sc-surface: #f9fbf9;
+  --sc-surface-header: rgba(246, 250, 247, 0.90);
+  --sc-surface-muted: #e4ede8;
+  --sc-border: #d2e0d8;
+  --sc-ink: #11211c;
+  --sc-ink-muted: #4b655c;
+  --sc-accent: #0f766e;
+  --sc-accent-hover: #0d5e58;
+  --sc-accent-soft: rgba(15, 118, 110, 0.12);
+  --sc-bubble-in: rgba(250, 253, 251, 0.94);
+  --sc-bubble-in-border: rgba(15, 118, 110, 0.14);
+  --sc-date-chip-bg: rgba(244, 250, 246, 0.84);
+  --sc-date-chip-ink: #2c4a41;
+  --sc-card-radius: 1.25rem;
+}
+
+.dark .sc-user-root[data-sc-style="emerald"],
+.sc-user-root[data-sc-style="emerald"][data-sc-preview-dark="true"] {
+  --sc-canvas: #0a1311;
+  --sc-surface: #0f1c19;
+  --sc-surface-header: rgba(14, 26, 23, 0.90);
+  --sc-surface-muted: #162824;
+  --sc-border: #1e3630;
+  --sc-ink: #e9f2ee;
+  --sc-ink-muted: #8aa89e;
+  --sc-accent: #14b8a6;
+  --sc-accent-hover: #0d9488;
+  --sc-accent-soft: rgba(20, 184, 166, 0.18);
+  --sc-bubble-in: rgba(21, 38, 34, 0.92);
+  --sc-bubble-in-border: rgba(94, 234, 212, 0.14);
+  --sc-date-chip-bg: rgba(12, 24, 21, 0.74);
+  --sc-date-chip-ink: #b9d4cb;
+}
+
+/* 3. Graphite Studio (Editorial Stone & Obsidian + Indigo Ink) */
+.sc-user-root[data-sc-style="editorial"] {
+  --sc-canvas: #f4f2ec;
+  --sc-surface: #fcfbfa;
+  --sc-surface-header: rgba(252, 251, 250, 0.94);
+  --sc-surface-muted: #e8e5dd;
+  --sc-border: #dbd7cd;
+  --sc-ink: #18181b;
+  --sc-ink-muted: #5c5b63;
+  --sc-accent: #4338ca;
+  --sc-accent-hover: #3730a3;
+  --sc-accent-soft: rgba(67, 56, 202, 0.11);
+  --sc-bubble-in: rgba(255, 254, 251, 0.95);
+  --sc-bubble-in-border: rgba(24, 24, 27, 0.10);
+  --sc-date-chip-bg: rgba(252, 251, 248, 0.86);
+  --sc-date-chip-ink: #3f3f46;
+  --sc-card-radius: 0.625rem;
+}
+
+.dark .sc-user-root[data-sc-style="editorial"],
+.sc-user-root[data-sc-style="editorial"][data-sc-preview-dark="true"] {
+  --sc-canvas: #09090b;
+  --sc-surface: #121216;
+  --sc-surface-header: rgba(16, 16, 21, 0.92);
+  --sc-surface-muted: #1b1b22;
+  --sc-border: #272730;
+  --sc-ink: #f4f4f6;
+  --sc-ink-muted: #9898a6;
+  --sc-accent: #818cf8;
+  --sc-accent-hover: #6366f1;
+  --sc-accent-soft: rgba(129, 140, 248, 0.18);
+  --sc-bubble-in: rgba(29, 29, 36, 0.92);
+  --sc-bubble-in-border: rgba(255, 255, 255, 0.10);
+  --sc-date-chip-bg: rgba(14, 14, 18, 0.78);
+  --sc-date-chip-ink: #d4d4d8;
+}
+
+/* Override preview explicitly when Admin forces Light inside Dark admin UI */
+.sc-user-root[data-sc-style="classic"][data-sc-preview-dark="false"] {
+  --sc-canvas: #f5f6f8;
+  --sc-surface: #ffffff;
+  --sc-surface-header: rgba(255, 255, 255, 0.92);
+  --sc-surface-muted: #f0f2f5;
+  --sc-border: #e4e6eb;
+  --sc-ink: #1c1e21;
+  --sc-ink-muted: #65676b;
+  --sc-accent: #0084ff;
+  --sc-accent-hover: #0073e0;
+  --sc-accent-soft: rgba(0, 132, 255, 0.12);
+  --sc-bubble-in: rgba(255, 255, 255, 0.94);
+  --sc-bubble-in-border: rgba(226, 232, 240, 0.85);
+  --sc-date-chip-bg: rgba(255, 255, 255, 0.80);
+  --sc-date-chip-ink: #475569;
+}
+
+.sc-user-root[data-sc-style="emerald"][data-sc-preview-dark="false"] {
+  --sc-canvas: #eff4f1;
+  --sc-surface: #f9fbf9;
+  --sc-surface-header: rgba(246, 250, 247, 0.90);
+  --sc-surface-muted: #e4ede8;
+  --sc-border: #d2e0d8;
+  --sc-ink: #11211c;
+  --sc-ink-muted: #4b655c;
+  --sc-accent: #0f766e;
+  --sc-accent-hover: #0d5e58;
+  --sc-accent-soft: rgba(15, 118, 110, 0.12);
+  --sc-bubble-in: rgba(250, 253, 251, 0.94);
+  --sc-bubble-in-border: rgba(15, 118, 110, 0.14);
+  --sc-date-chip-bg: rgba(244, 250, 246, 0.84);
+  --sc-date-chip-ink: #2c4a41;
+}
+
+.sc-user-root[data-sc-style="editorial"][data-sc-preview-dark="false"] {
+  --sc-canvas: #f4f2ec;
+  --sc-surface: #fcfbfa;
+  --sc-surface-header: rgba(252, 251, 250, 0.94);
+  --sc-surface-muted: #e8e5dd;
+  --sc-border: #dbd7cd;
+  --sc-ink: #18181b;
+  --sc-ink-muted: #5c5b63;
+  --sc-accent: #4338ca;
+  --sc-accent-hover: #3730a3;
+  --sc-accent-soft: rgba(67, 56, 202, 0.11);
+  --sc-bubble-in: rgba(255, 254, 251, 0.95);
+  --sc-bubble-in-border: rgba(24, 24, 27, 0.10);
+  --sc-date-chip-bg: rgba(252, 251, 248, 0.86);
+  --sc-date-chip-ink: #3f3f46;
+}
+
+/* Semantic surface classes bound to active design style */
+.sc-user-root .sc-canvas,
+.sc-user-root.sc-canvas {
+  background-color: var(--sc-canvas);
+  color: var(--sc-ink);
+}
+
+.sc-user-root .sc-surface {
+  background-color: var(--sc-surface);
+  color: var(--sc-ink);
+}
+
+.sc-user-root .sc-surface-header {
+  background-color: var(--sc-surface-header);
+  color: var(--sc-ink);
+}
+
+.sc-user-root .sc-surface-muted {
+  background-color: var(--sc-surface-muted);
+}
+
+.sc-user-root .sc-border {
+  border-color: var(--sc-border);
+}
+
+.sc-user-root .sc-accent-bg {
+  background-color: var(--sc-accent);
+  color: #ffffff;
+}
+
+.sc-user-root .sc-accent-bg:hover {
+  background-color: var(--sc-accent-hover);
+}
+
+.sc-user-root .sc-accent-soft {
+  background-color: var(--sc-accent-soft);
+  color: var(--sc-accent);
+}
+
+.sc-user-root .sc-accent-text {
+  color: var(--sc-accent);
+}
+
+.sc-user-root .sc-bubble-in {
+  background-color: var(--sc-bubble-in);
+  border: 1px solid var(--sc-bubble-in-border);
+  color: var(--sc-ink);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.sc-user-root .sc-date-chip {
+  background-color: var(--sc-date-chip-bg);
+  color: var(--sc-date-chip-ink);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Subtle structural polish for Emerald & Editorial styles */
+.sc-user-root[data-sc-style="editorial"] .safechat-msg-enter > div {
+  border-radius: 0.75rem;
+}
+
+.sc-user-root[data-sc-style="editorial"] button.rounded-xl {
+  border-radius: 0.5rem;
+}
+
+.sc-user-root[data-sc-style="emerald"] button.rounded-xl {
+  border-radius: 0.95rem;
+}
+
+.sc-user-root[data-sc-style="emerald"] aside header {
+  backdrop-filter: blur(10px);
+}

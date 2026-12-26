@@ -179,6 +179,8 @@ export function AdminUserControlCenter({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [creditAmountDraft, setCreditAmountDraft] = useState('');
+  const [creditReasonDraft, setCreditReasonDraft] = useState('');
   const [banReasonDraft, setBanReasonDraft] = useState('');
   const [customTimeoutInput, setCustomTimeoutInput] = useState('');
   const [reviewTarget, setReviewTarget] = useState<{ id: string; decision: 'approve' | 'decline' } | null>(null);
@@ -1539,6 +1541,131 @@ export function AdminUserControlCenter({
           {/* SECTION 4: PLAN & PAYMENTS */}
           {section === 'plan' && (
             <div className="space-y-5">
+              {/* Account Credit & Ledger */}
+              <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                      Account Credit Balance
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#8E95A0]">
+                      Overpayments auto-credit on approval. Users can redeem full credit for instant upgrades.
+                    </p>
+                  </div>
+                  <span className="rounded-lg bg-emerald-500/15 px-3 py-1 font-mono text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                    ${(detail?.account.creditBalanceUsd ?? liveAcc.creditBalanceUsd ?? 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={creditAmountDraft}
+                    onChange={(e) => setCreditAmountDraft(e.target.value)}
+                    placeholder="Amount ($)"
+                    className="min-h-[34px] w-28 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={creditReasonDraft}
+                    onChange={(e) => setCreditReasonDraft(e.target.value)}
+                    placeholder="Required reason (e.g. promo credit or correction)"
+                    className="min-h-[34px] min-w-[200px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyKey === 'credit-add' || busyKey === 'credit-deduct'}
+                    onClick={() => {
+                      const amt = Math.abs(Number(creditAmountDraft));
+                      if (!Number.isFinite(amt) || amt <= 0) {
+                        showToast('Enter a positive amount.', 'error');
+                        return;
+                      }
+                      if (!creditReasonDraft.trim()) {
+                        showToast('Enter a reason for this credit adjustment.', 'error');
+                        return;
+                      }
+                      void runAndReload('credit-add', async () => {
+                        await adminFetch(`/api/admin/users/${encodeURIComponent(liveAcc.userId)}/credits`, {
+                          method: 'POST',
+                          body: JSON.stringify({ deltaUsd: amt, reason: creditReasonDraft.trim() }),
+                        });
+                        setCreditAmountDraft('');
+                        setCreditReasonDraft('');
+                        showToast(`Added $${amt.toFixed(2)} credit.`);
+                      });
+                    }}
+                    className="min-h-[34px] rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                  >
+                    + Add
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'credit-add' || busyKey === 'credit-deduct'}
+                    onClick={() => {
+                      const amt = Math.abs(Number(creditAmountDraft));
+                      if (!Number.isFinite(amt) || amt <= 0) {
+                        showToast('Enter a positive amount.', 'error');
+                        return;
+                      }
+                      if (!creditReasonDraft.trim()) {
+                        showToast('Enter a reason for this credit adjustment.', 'error');
+                        return;
+                      }
+                      void runAndReload('credit-deduct', async () => {
+                        await adminFetch(`/api/admin/users/${encodeURIComponent(liveAcc.userId)}/credits`, {
+                          method: 'POST',
+                          body: JSON.stringify({ deltaUsd: -amt, reason: creditReasonDraft.trim() }),
+                        });
+                        setCreditAmountDraft('');
+                        setCreditReasonDraft('');
+                        showToast(`Deducted $${amt.toFixed(2)} credit.`);
+                      });
+                    }}
+                    className="min-h-[34px] rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                  >
+                    - Deduct
+                  </button>
+                </div>
+                {detail?.creditLedger && detail.creditLedger.length > 0 && (
+                  <div className="mt-3 max-h-48 overflow-y-auto rounded-lg border border-[#E4E6EB] dark:border-[#2A2E35]">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="bg-[#F8F9FB] text-[#65676B] dark:bg-[#191C23] dark:text-[#8E95A0]">
+                        <tr>
+                          <th className="px-3 py-1.5 font-semibold">Amount</th>
+                          <th className="px-3 py-1.5 font-semibold">Balance</th>
+                          <th className="px-3 py-1.5 font-semibold">Reason</th>
+                          <th className="px-3 py-1.5 font-semibold">By</th>
+                          <th className="px-3 py-1.5 font-semibold">When</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                        {detail.creditLedger.map((entry) => (
+                          <tr key={entry.id}>
+                            <td className={`whitespace-nowrap px-3 py-1.5 font-mono font-bold ${entry.amountUsd >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                              {entry.amountUsd >= 0 ? '+' : '-'}${Math.abs(entry.amountUsd).toFixed(2)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[#1C1E21] dark:text-white">
+                              ${entry.balanceAfterUsd.toFixed(2)}
+                            </td>
+                            <td className="max-w-[200px] truncate px-3 py-1.5 text-[#65676B] dark:text-[#A0A6AE]" title={entry.reason}>
+                              {entry.reason}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-1.5 text-[#65676B] dark:text-[#8E95A0]">
+                              {entry.actor}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-1.5 text-[#65676B] dark:text-[#8E95A0]">
+                              {formatDateTime(entry.createdAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
               {/* Plan Switcher */}
               <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
                 <h3 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">

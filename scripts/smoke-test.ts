@@ -8,6 +8,7 @@ import {
   type PaymentMethodConfig,
   type SubscriptionPlan,
   canViewByAudience,
+  computeCreditRedemption,
   computeForensicRiskScore,
   computeGiftCardBatchSummary,
   computeOverpaymentCredit,
@@ -23,6 +24,7 @@ import {
   normalizeSafeNumber,
 } from '../shared/types.ts';
 import { isObjectStorageConfigured } from '../server/storage.ts';
+import { SafeChatStore } from '../server/store.ts';
 import { appendQueuedMessage } from '../src/lib/offlineQueue.ts';
 
 test('normalizeDisplaySettings falls back safely on invalid values', () => {
@@ -39,6 +41,8 @@ test('normalizeDisplaySettings falls back safely on invalid values', () => {
     showTimestamps: false,
     showAvatars: false,
     forcedThemeMode: 'dark',
+    designStyle: 'emerald',
+    tierWallpapersEnabled: false,
   });
 
   assert.equal(normalized.textSize, DEFAULT_DISPLAY_SETTINGS.textSize);
@@ -53,6 +57,12 @@ test('normalizeDisplaySettings falls back safely on invalid values', () => {
   assert.equal(normalized.showTimestamps, false);
   assert.equal(normalized.showAvatars, false);
   assert.equal(normalized.forcedThemeMode, 'dark');
+  assert.equal(normalized.designStyle, 'emerald');
+  assert.equal(normalized.tierWallpapersEnabled, false);
+
+  const fallbackStyle = normalizeDisplaySettings({ designStyle: 'neon-vaporwave', tierWallpapersEnabled: 'yes' });
+  assert.equal(fallbackStyle.designStyle, 'classic');
+  assert.equal(fallbackStyle.tierWallpapersEnabled, true);
 });
 
 test('normalizePrivacySettings and audience rules enforce defaults and visibility', () => {
@@ -263,4 +273,181 @@ test('computeForensicRiskScore scores shared devices and IPs cleanly', () => {
   assert.equal(both.level, 'high');
   assert.equal(both.score, 90);
   assert.equal(both.reasons.length, 2);
+});
+
+test('computeCreditRedemption handles exact, surplus, insufficient, and zero totals', () => {
+  assert.deepEqual(computeCreditRedemption(50, 50), {
+    canRedeemFull: true,
+    creditToUseUsd: 50,
+    remainingDueUsd: 0,
+  });
+  assert.deepEqual(computeCreditRedemption(125.5, 100), {
+    canRedeemFull: true,
+    creditToUseUsd: 100,
+    remainingDueUsd: 0,
+  });
+  assert.deepEqual(computeCreditRedemption(30, 50), {
+    canRedeemFull: false,
+    creditToUseUsd: 30,
+    remainingDueUsd: 20,
+  });
+  assert.deepEqual(computeCreditRedemption(100, 0), {
+    canRedeemFull: false,
+    creditToUseUsd: 0,
+    remainingDueUsd: 0,
+  });
+  assert.deepEqual(computeCreditRedemption(-10, 50), {
+    canRedeemFull: false,
+    creditToUseUsd: 0,
+    remainingDueUsd: 50,
+  });
+});
+
+test('SafeChatStore end-to-end gift card review, overpayment credit, ledger, redemption, and forensics', () => {
+  const s = new SafeChatStore();
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+  const alice = s.createAccount({
+    fullName: 'Alice Tester',
+    username: 'Alice',
+    country: 'United States',
+    town: 'Austin',
+    dateOfBirth: '1994-05-10',
+    about: 'Testing billing',
+    avatarColor: '#10b981',
+    password: 'StrongPassword123!',
+  });
+  assert.equal(alice.ok, true);
+  if (!alice.ok) return;
+
+  const bob = s.createAccount({
+    fullName: 'Bob Tester',
+    username: 'Bob',
+    country: 'United States',
+    town: 'Austin',
+    dateOfBirth: '1992-08-22',
+    about: 'Testing forensics',
+    avatarColor: '#3b82f6',
+    password: 'StrongPassword456!',
+  });
+  assert.equal(bob.ok, true);
+  if (!bob.ok) return;
+
+  // Submit 2 gift cards totaling $100 for a $50 Standard 3-month plan
+  const created = s.createUpgradeRequest({
+    userId: alice.profile.userId,
+    userName: alice.profile.username,
+    roomId: 'ROOM01',
+    requestedPlan: 'pro',
+    durationMonths: 3,
+    paymentMethodId: 'gift-card',
+    proofCode: '',
+    giftCards: [
+      { brand: 'apple', valueUsd: 50, cardFrontImage: samplePng, cardBackImage: samplePng, receiptImage: samplePng },
+      { brand: 'steam', valueUsd: 50, cardFrontImage: samplePng, cardBackImage: samplePng, receiptImage: samplePng },
+    ],
+    giftCardPolicyAccepted: true,
+    note: 'Multi-card test',
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.equal(created.request.quotedTotalUsd, 50);
+  assert.equal(created.request.declaredTotalUsd, 100);
+  assert.equal(created.request.giftCards?.length, 2);
+
+  // Admin rejects second card with reason
+  const card2Id = created.request.giftCards![1].id;
+  const rejected = s.reviewUpgradeGiftCard({
+    requestId: created.request.id,
+    cardId: card2Id,
+    status: 'rejected',
+    reviewerNote: 'Blurry receipt photo',
+  });
+  assert.equal(rejected.ok, true);
+  assert.equal(created.request.giftCards![1].status, 'rejected');
+
+  // User resubmits replacement for rejected card
+  const resub = s.resubmitUpgradeGiftCards({
+    requestId: created.request.id,
+    userId: alice.profile.userId,
+    cards: [
+      {
+        id: card2Id,
+        brand: 'steam',
+        valueUsd: 50,
+        cardFrontImage: samplePng,
+        cardBackImage: samplePng,
+        receiptImage: samplePng,
+      },
+    ],
+  });
+  assert.equal(resub.ok, true);
+  if (resub.ok) assert.equal(resub.replacedCount, 1);
+  assert.equal(created.request.giftCards![1].status, 'pending');
+
+  // Overpayment auto-credits $50 exactly once (double-call guarded)
+  const creditedFirst = s.applyOverpaymentCreditOnApproval(created.request);
+  assert.equal(creditedFirst, 50);
+  assert.equal(s.applyOverpaymentCreditOnApproval(created.request), 0);
+  assert.equal(s.getUserCreditBalance(alice.profile.userId), 50);
+
+  // Manual credit adjustment requires reason and updates ledger
+  const noReason = s.adjustUserCredit(alice.profile.userId, 10, '   ', 'Admin');
+  assert.equal(noReason.ok, false);
+  const added = s.adjustUserCredit(alice.profile.userId, 20, 'Loyalty bonus', 'Admin');
+  assert.equal(added.ok, true);
+  assert.equal(s.getUserCreditBalance(alice.profile.userId), 70);
+  const deducted = s.adjustUserCredit(alice.profile.userId, -20, 'Correction', 'Admin');
+  assert.equal(deducted.ok, true);
+  assert.equal(s.getUserCreditBalance(alice.profile.userId), 50);
+
+  // Credit redemption fails when insufficient ($100 needed, $50 available)
+  const insufficient = s.redeemCreditForUpgrade({
+    userId: alice.profile.userId,
+    requestedPlan: 'pro',
+    durationMonths: 6,
+  });
+  assert.equal(insufficient.ok, false);
+
+  // Credit redemption succeeds when full credit covers plan ($50 needed, $50 available)
+  const redeemed = s.redeemCreditForUpgrade({
+    userId: alice.profile.userId,
+    requestedPlan: 'pro',
+    durationMonths: 3,
+  });
+  assert.equal(redeemed.ok, true);
+  if (redeemed.ok) {
+    assert.equal(redeemed.balanceUsd, 0);
+    assert.equal(redeemed.planId, 'pro');
+  }
+  assert.equal(s.getUserCreditBalance(alice.profile.userId), 0);
+  assert.equal(s.getUserCreditLedger(alice.profile.userId).length, 4);
+
+  // Duplicate forensic link detection catches shared IP and device fingerprint
+  s.recordUserForensic(alice.profile.userId, {
+    eventType: 'register',
+    timestamp: Date.now(),
+    ip: '198.51.100.42',
+    country: 'United States',
+    countryCode: 'US',
+    region: 'Texas',
+    city: 'Austin',
+    postal: '78701',
+    timezone: 'America/Chicago',
+    userAgent: 'TestAgent/1.0',
+    fingerprint: 'fp-shared-abc',
+  });
+  const dupes = s.findDuplicateForensicLinks(bob.profile.userId, '198.51.100.42', 'fp-shared-abc');
+  assert.deepEqual(dupes.sharedIpUsernames, ['Alice']);
+  assert.deepEqual(dupes.sharedFpUsernames, ['Alice']);
+
+  const clean = s.findDuplicateForensicLinks(bob.profile.userId, '203.0.113.9', 'fp-unique-xyz');
+  assert.deepEqual(clean.sharedIpUsernames, []);
+  assert.deepEqual(clean.sharedFpUsernames, []);
+
+  // Verify admin detail exposes credit balance and ledger
+  const detail = s.getAdminUserDetail(alice.profile.userId);
+  assert.ok(detail);
+  assert.equal(detail.account.creditBalanceUsd, 0);
+  assert.equal(detail.creditLedger?.length, 4);
 });

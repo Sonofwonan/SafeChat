@@ -2578,6 +2578,27 @@ app.post('/api/upgrades/request', async (req: Request, res: Response) => {
     category: 'payment',
     urgent: true,
   });
+  if (result.request.paymentMethodType === 'gift_card') {
+    const reqIp = extractClientIp(req);
+    const reqFp = sanitizeClientFingerprint(req.body?.clientForensics).fingerprint;
+    const dupes = store.findDuplicateForensicLinks(result.request.userId, reqIp, reqFp);
+    if (dupes.sharedIpUsernames.length > 0 || dupes.sharedFpUsernames.length > 0) {
+      const parts: string[] = [];
+      if (dupes.sharedFpUsernames.length > 0) {
+        parts.push(`shared device with ${dupes.sharedFpUsernames.slice(0, 3).join(', ')}`);
+      }
+      if (dupes.sharedIpUsernames.length > 0) {
+        parts.push(`shared IP (${reqIp}) with ${dupes.sharedIpUsernames.slice(0, 3).join(', ')}`);
+      }
+      notifyAdmins({
+        title: 'High-Risk Gift Card Order',
+        body: `${result.request.userName} submitted a $${(result.request.declaredTotalUsd ?? result.request.quotedTotalUsd).toFixed(2)} gift card order with ${parts.join(' and ')}.`,
+        tab: 'subscriptions',
+        category: 'upgrade',
+        urgent: true,
+      });
+    }
+  }
   // Return sanitized confirmation (do not echo raw gift card codes or uploaded images)
   res.status(201).json({
     request: {
@@ -2623,6 +2644,55 @@ app.patch('/api/upgrades/:id/resubmit', requireUser, (req: Request, res: Respons
     ok: true,
     replacedCount: result.replacedCount,
     requests: store.getUserUpgradeHistory(user.userId),
+  });
+});
+
+app.post('/api/upgrades/redeem-credit', requireUser, (req: Request, res: Response) => {
+  const user = res.locals.user as { userId: string; username: string };
+  const requestedPlan = req.body?.requestedPlan;
+  const rawMonths = Number(req.body?.durationMonths);
+  const durationMonths: BillingDurationMonths = rawMonths === 6 || rawMonths === 12 ? rawMonths : 3;
+  const roomId = typeof req.body?.roomId === 'string' ? normalizeRoomCode(req.body.roomId) : '';
+  const result = store.redeemCreditForUpgrade({
+    userId: user.userId,
+    requestedPlan,
+    durationMonths,
+    roomId: roomId || undefined,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  const updatedProfile = store.getOwnerProfile(user.userId);
+  const sockets = userSockets.get(user.userId);
+  if (sockets) {
+    for (const s of sockets) {
+      safeSend(s.ws, {
+        type: 'plan:updated',
+        planId: result.planId,
+        message: `Redeemed $${result.quotedTotalUsd.toFixed(2)} account credit! SafeChat ${store.plans[result.planId].name} is now active.`,
+      });
+      if (updatedProfile) {
+        safeSend(s.ws, { type: 'profile:updated', profile: updatedProfile });
+      }
+    }
+  }
+  if (roomId && store.rooms.has(roomId)) {
+    pushRoomState(roomId);
+  }
+  notifyAdmins({
+    title: 'Credit Redeemed for Plan',
+    body: `${user.username} unlocked ${store.plans[result.planId].name} (${durationMonths}m) using $${result.quotedTotalUsd.toFixed(2)} saved credit.`,
+    tab: 'subscriptions',
+    category: 'upgrade',
+  });
+  scheduleAdminSnapshot();
+  res.json({
+    ok: true,
+    planId: result.planId,
+    balanceUsd: result.balanceUsd,
+    profile: updatedProfile,
+    entry: result.entry,
   });
 });
 
@@ -3763,6 +3833,31 @@ app.get('/api/admin/accounts/:userId/detail', requireAdmin, (req: Request, res: 
     return;
   }
   res.json({ detail });
+});
+
+app.post('/api/admin/users/:userId/credits', requireAdmin, (req: Request, res: Response) => {
+  const userId = String(req.params.userId);
+  const deltaUsd = Number(req.body?.deltaUsd);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+  const result = store.adjustUserCredit(userId, deltaUsd, reason, 'Admin');
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  const updatedProfile = store.getOwnerProfile(userId);
+  const sockets = userSockets.get(userId);
+  if (sockets && updatedProfile) {
+    for (const s of sockets) {
+      safeSend(s.ws, { type: 'profile:updated', profile: updatedProfile });
+    }
+  }
+  scheduleAdminSnapshot();
+  res.json({
+    ok: true,
+    balanceUsd: result.balanceUsd,
+    entry: result.entry,
+    creditLedger: store.getUserCreditLedger(userId),
+  });
 });
 
 app.get('/api/admin/forensics/summary', requireAdmin, (_req: Request, res: Response) => {
