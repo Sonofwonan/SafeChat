@@ -3060,7 +3060,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                 <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
                   Only enabled methods appear to users. Regional routing applies automatically:{' '}
                   <span className="font-semibold text-[#1C1E21] dark:text-[#E5E7EB]">
-                    USA shows Gift Cards only · Asia &amp; Russia show Card only · All other countries show Gift Cards and Crypto matched to their country and currency.
+                    USA shows Gift Cards &amp; all admin-enabled methods · Asia &amp; Russia show Card only · All other countries show Gift Cards and Crypto matched to their country and currency.
                   </span>
                 </p>
 
@@ -3325,7 +3325,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                         <div className="flex flex-wrap items-center gap-2 text-[11px]">
                           {isGiftCard ? (
                             <span className="font-medium text-[#0084FF]">
-                              USA always shows Gift Cards only · Also selectable in Europe, Africa &amp; Other
+                              Shown in USA, Europe, Africa &amp; Other (or override with ISO country codes above)
                             </span>
                           ) : isCard ? (
                             <span className="font-medium text-[#0084FF]">
@@ -3337,10 +3337,14 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                 Regions:
                               </span>
                               {REGION_OPTIONS.filter(
-                                (reg) => reg.id === 'europe' || reg.id === 'africa' || reg.id === 'other'
+                                (reg) =>
+                                  reg.id === 'us' ||
+                                  reg.id === 'europe' ||
+                                  reg.id === 'africa' ||
+                                  reg.id === 'other'
                               ).map((reg) => {
                                 const currentRegions =
-                                  method.allowedRegions ?? ['europe', 'africa', 'other'];
+                                  method.allowedRegions ?? ['us', 'europe', 'africa', 'other'];
                                 const checked = currentRegions.includes(reg.id);
                                 return (
                                   <label key={reg.id} className="inline-flex cursor-pointer items-center gap-1">
@@ -3737,7 +3741,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                             </label>
                             <div className="space-y-2 rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] p-3 dark:border-[#2A2E35] dark:bg-[#191C23]">
                               <p className="text-[11px] font-semibold text-[#1C1E21] dark:text-white">
-                                Discounted term totals (${MIN_SUBSCRIPTION_TOTAL} min)
+                                Discounted term totals (${MIN_SUBSCRIPTION_TOTAL} min · gift-card values)
                               </p>
                               {BILLING_DURATIONS.map((months) => {
                                 const q = getPlanTermQuote(p, months);

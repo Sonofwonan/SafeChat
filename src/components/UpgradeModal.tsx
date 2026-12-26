@@ -743,7 +743,7 @@ export function UpgradeModal({
                   <InfoButton
                     active={openInfo === 'exact'}
                     onClick={() => toggleInfo('exact')}
-                    label="Exact amount rule"
+                    label="Payment amount rule"
                   />
                   <button
                     type="button"
@@ -757,8 +757,19 @@ export function UpgradeModal({
 
               <InfoDrawer open={openInfo === 'exact'}>
                 <p>
-                  Pay exactly <strong>{formatLocalPrice(selectedQuote.total, geo)}</strong>
-                  {!isUsd ? ` ($${selectedQuote.total} USD)` : ''}. Lower amounts delay manual review.
+                  {isGiftCard ? (
+                    <>
+                      Plan totals match standard gift card values (<strong>$50</strong>, <strong>$100</strong>,{' '}
+                      <strong>$150</strong>). Use a card for{' '}
+                      <strong>{formatLocalPrice(selectedQuote.total, geo)}</strong>
+                      {!isUsd ? ` ($${selectedQuote.total} USD)` : ''} or the next standard value up—lower amounts delay manual review.
+                    </>
+                  ) : (
+                    <>
+                      Send <strong>{formatLocalPrice(selectedQuote.total, geo)}</strong>
+                      {!isUsd ? ` ($${selectedQuote.total} USD)` : ''}. Lower amounts delay manual review.
+                    </>
+                  )}
                 </p>
                 {showPrivacyReason && (
                   <p className="mt-1">Gift cards and crypto keep your bank details private.</p>
@@ -974,7 +985,9 @@ export function UpgradeModal({
                           }}
                           className="h-4 w-4 shrink-0 accent-[#0084FF]"
                         />
-                        <span>New unused card, exact total, receipt ≤ 12h</span>
+                        <span>
+                          New unused card (${selectedQuote.total}+ standard value), receipt ≤ 12h
+                        </span>
                       </label>
                     </>
                   )}
@@ -1373,7 +1386,7 @@ export function UpgradeModal({
             </button>
             <img src={previewSample.src} alt={previewSample.label} className="max-h-[68vh] w-full rounded-xl bg-[#F4F6F9] object-contain" />
             <p className="mt-2 text-center text-[11px] font-medium text-amber-300">
-              Sample only · Buy exact total ({formatLocalPrice(selectedQuote.total, geo)})
+              Sample only · Standard card matching {formatLocalPrice(selectedQuote.total, geo)} (or next value up)
             </p>
           </div>
         </div>

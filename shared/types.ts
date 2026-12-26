@@ -67,7 +67,7 @@ export const AVATAR_COLORS = [
 
 export type BillingDurationMonths = 3 | 6 | 12;
 export const BILLING_DURATIONS: BillingDurationMonths[] = [3, 6, 12];
-export const MIN_SUBSCRIPTION_TOTAL = 84;
+export const MIN_SUBSCRIPTION_TOTAL = 50;
 
 export interface PlanTermPrices {
   3: number;
@@ -442,7 +442,7 @@ export interface SubscriptionPlan {
   tagline: string;
   priceMonthly: number; // effective monthly rate at 3 months
   listPriceMonthly: number; // regular monthly rate before discount
-  termPrices: PlanTermPrices; // exact discounted totals (always >= $84 for paid tiers)
+  termPrices: PlanTermPrices; // gift-card-friendly discounted totals (always >= $50 for paid tiers)
   dailyMessageLimit: number; // 0 = unlimited
   rateLimitMultiplier: number; // multiplier on global window maxMessages
   maxRoomSize: number; // always 2 for one on one chats
@@ -987,12 +987,16 @@ export function filterPaymentMethodsForRegion(
     Array.isArray(m.allowedCountries) && m.allowedCountries.length > 0 && code !== '' && m.allowedCountries.includes(code);
 
   const filtered = methods.filter((m) => {
+    if (m.enabled === false) return false;
     // If admin explicitly targeted specific country codes on this method, honor it strictly
     if (Array.isArray(m.allowedCountries) && m.allowedCountries.length > 0) {
       return code !== '' && m.allowedCountries.includes(code);
     }
     if (regionGroup === 'us') {
-      return m.type === 'gift_card';
+      if (Array.isArray(m.allowedRegions) && m.allowedRegions.length > 0) {
+        return m.allowedRegions.includes('us');
+      }
+      return true;
     }
     if (regionGroup === 'asia' || regionGroup === 'russia') {
       return m.type === 'card';

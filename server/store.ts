@@ -126,9 +126,9 @@ export const DEFAULT_PLANS: Record<PlanId, SubscriptionPlan> = {
     id: 'pro',
     name: 'Standard',
     tagline: 'More messages, photos, and voice calls',
-    priceMonthly: 28,
-    listPriceMonthly: 32,
-    termPrices: { 3: 84, 6: 156, 12: 276 },
+    priceMonthly: 17,
+    listPriceMonthly: 20,
+    termPrices: { 3: 50, 6: 100, 12: 150 },
     dailyMessageLimit: 500,
     rateLimitMultiplier: 2,
     maxRoomSize: 2,
@@ -143,9 +143,9 @@ export const DEFAULT_PLANS: Record<PlanId, SubscriptionPlan> = {
     id: 'business',
     name: 'Plus',
     tagline: 'Unlimited chat, photos, voice, and video calls',
-    priceMonthly: 40,
-    listPriceMonthly: 48,
-    termPrices: { 3: 120, 6: 216, 12: 384 },
+    priceMonthly: 33,
+    listPriceMonthly: 40,
+    termPrices: { 3: 100, 6: 150, 12: 250 },
     dailyMessageLimit: 0,
     rateLimitMultiplier: 4,
     maxRoomSize: 2,
@@ -207,7 +207,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your BTC wallet address in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transaction Hash (TXID)',
-    allowedRegions: ['europe', 'africa', 'other'],
+    allowedRegions: ['us', 'europe', 'africa', 'other'],
   },
   {
     id: 'usdt-trc20',
@@ -219,7 +219,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your USDT TRC20 wallet address in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transaction Hash (TXID)',
-    allowedRegions: ['europe', 'africa', 'other'],
+    allowedRegions: ['us', 'europe', 'africa', 'other'],
   },
   {
     id: 'eth',
@@ -231,7 +231,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your ETH wallet address in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transaction Hash (TXID)',
-    allowedRegions: ['europe', 'africa', 'other'],
+    allowedRegions: ['us', 'europe', 'africa', 'other'],
   },
   {
     id: 'sol',
@@ -243,7 +243,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your Solana wallet address in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transaction Signature',
-    allowedRegions: ['europe', 'africa', 'other'],
+    allowedRegions: ['us', 'europe', 'africa', 'other'],
   },
   {
     id: 'usdc',
@@ -255,7 +255,7 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
     instructions: 'Configure your USDC wallet address in Admin → Subscriptions → Payment Methods.',
     requiresProofCode: true,
     proofLabel: 'Transaction Hash (TXID)',
-    allowedRegions: ['europe', 'africa', 'other'],
+    allowedRegions: ['us', 'europe', 'africa', 'other'],
   },
   {
     id: 'bank-transfer',
@@ -606,12 +606,57 @@ export class SafeChatStore {
     }
     if (data.settingsMap.plans && typeof data.settingsMap.plans === 'object') {
       const p = data.settingsMap.plans as Partial<Record<PlanId, SubscriptionPlan>>;
+      let migratedLegacyPlans = false;
       if (p.free) this.plans.free = p.free;
-      if (p.pro) this.plans.pro = p.pro;
-      if (p.business) this.plans.business = p.business;
+      if (p.pro) {
+        const tp = p.pro.termPrices;
+        if (tp && tp[3] === 84 && tp[6] === 156 && tp[12] === 276) {
+          this.plans.pro = {
+            ...p.pro,
+            priceMonthly: DEFAULT_PLANS.pro.priceMonthly,
+            listPriceMonthly: DEFAULT_PLANS.pro.listPriceMonthly,
+            termPrices: { ...DEFAULT_PLANS.pro.termPrices },
+          };
+          migratedLegacyPlans = true;
+        } else {
+          this.plans.pro = p.pro;
+        }
+      }
+      if (p.business) {
+        const tp = p.business.termPrices;
+        if (tp && tp[3] === 120 && tp[6] === 216 && tp[12] === 384) {
+          this.plans.business = {
+            ...p.business,
+            priceMonthly: DEFAULT_PLANS.business.priceMonthly,
+            listPriceMonthly: DEFAULT_PLANS.business.listPriceMonthly,
+            termPrices: { ...DEFAULT_PLANS.business.termPrices },
+          };
+          migratedLegacyPlans = true;
+        } else {
+          this.plans.business = p.business;
+        }
+      }
+      if (migratedLegacyPlans) {
+        persistence.saveSetting('plans', this.plans);
+      }
     }
     if (Array.isArray(data.settingsMap.paymentMethods)) {
-      this.paymentMethods = data.settingsMap.paymentMethods as PaymentMethodConfig[];
+      let migratedUsaPayments = false;
+      this.paymentMethods = (data.settingsMap.paymentMethods as PaymentMethodConfig[]).map((pm) => {
+        if (
+          pm.type === 'crypto' &&
+          Array.isArray(pm.allowedRegions) &&
+          pm.allowedRegions.length === 3 &&
+          [...pm.allowedRegions].sort().join(',') === 'africa,europe,other'
+        ) {
+          migratedUsaPayments = true;
+          return { ...pm, allowedRegions: ['us', 'europe', 'africa', 'other'] };
+        }
+        return pm;
+      });
+      if (migratedUsaPayments) {
+        persistence.saveSetting('paymentMethods', this.paymentMethods);
+      }
     }
     if (Array.isArray(data.settingsMap.cryptoExchangeGuides)) {
       this.cryptoExchangeGuides = data.settingsMap.cryptoExchangeGuides as CryptoExchangeGuide[];

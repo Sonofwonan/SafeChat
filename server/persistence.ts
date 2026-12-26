@@ -375,7 +375,7 @@ export const persistence = {
         currentPlan: (r.current_plan === 'pro' || r.current_plan === 'business' ? r.current_plan : 'free') as PlanId,
         requestedPlan: (r.requested_plan === 'pro' || r.requested_plan === 'business' ? r.requested_plan : 'pro') as PlanId,
         durationMonths: (r.duration_months === 6 || r.duration_months === 12 ? r.duration_months : 3),
-        quotedTotalUsd: Number(r.quoted_total_usd) || 84,
+        quotedTotalUsd: Number(r.quoted_total_usd) || 50,
         paymentMethodId: String(r.payment_method_id ?? ''),
         paymentMethodLabel: String(r.payment_method_label ?? ''),
         paymentMethodType: String(r.payment_method_type ?? 'custom') as UpgradeRequest['paymentMethodType'],

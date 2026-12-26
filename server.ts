@@ -2810,7 +2810,7 @@ app.put('/api/admin/plans/:planId', requireAdmin, (req: Request, res: Response) 
     id: planId,
     name: typeof body.name === 'string' ? sanitizeText(body.name, 24) || current.name : current.name,
     tagline: typeof body.tagline === 'string' ? sanitizeText(body.tagline, 80) : current.tagline,
-    priceMonthly: isPaid ? Math.max(28, Math.round(term3 / 3)) : 0,
+    priceMonthly: isPaid ? Math.max(1, Math.round(term3 / 3)) : 0,
     listPriceMonthly: isPaid
       ? clampNumber(body.listPriceMonthly, Math.round(term3 / 3), 9999, current.listPriceMonthly)
       : 0,
