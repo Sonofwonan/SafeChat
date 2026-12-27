@@ -48,13 +48,7 @@ import {
   getPaymentMethodSubtitle,
 } from './billingUtils';
 
-type PaySubStep = 'method' | 'details' | 'review';
-
-const SUB_STEPS: Array<{ id: PaySubStep; label: string }> = [
-  { id: 'method', label: '1. Method' },
-  { id: 'details', label: '2. Pay' },
-  { id: 'review', label: '3. Confirm' },
-];
+type PaySubStep = 'method' | 'send' | 'proof' | 'confirm';
 
 interface PaymentPageProps {
   config: PublicAppConfig;
@@ -144,6 +138,13 @@ export function PaymentPage({
   const isCrypto = activeMethod?.type === 'crypto';
   const giftCardCopy = getPopularGiftCardCopy(geo);
 
+  const subSteps: Array<{ id: PaySubStep; label: string }> = [
+    { id: 'method', label: '1. Method' },
+    { id: 'send', label: isGiftCard ? '2. Cards' : '2. Send' },
+    { id: 'proof', label: isGiftCard ? '3. Photos' : '3. Proof' },
+    { id: 'confirm', label: '4. Confirm' },
+  ];
+
   const cryptoSymbol = useMemo(
     () => detectCryptoSymbol(activeMethod, recommendedCryptoSymbol),
     [activeMethod, recommendedCryptoSymbol]
@@ -225,7 +226,7 @@ export function PaymentPage({
     setTimeout(() => setCopiedAmount(false), 1600);
   }
 
-  function validateDetails(): boolean {
+  function validateSendStep(): boolean {
     if (!activeMethod) {
       onSetError('Choose a payment method first.');
       return false;
@@ -243,16 +244,30 @@ export function PaymentPage({
           onSetError(`${prefix}Enter a card value between $5 and $5,000.`);
           return false;
         }
-        if (!c.cardFrontImage || !c.cardBackImage || !c.receiptImage) {
-          onSetError(`${prefix}Add all 3 photos (Front, Back, Receipt).`);
-          return false;
-        }
       }
       if (!batchSummary.meetsTotal) {
         onSetError(
           `Cards total $${batchSummary.totalDeclaredUsd} — add $${batchSummary.remainingUsd} more.`
         );
         return false;
+      }
+    }
+    return true;
+  }
+
+  function validateProofStep(): boolean {
+    if (!activeMethod) {
+      onSetError('Choose a payment method first.');
+      return false;
+    }
+    if (isGiftCard) {
+      for (let i = 0; i < giftCardDrafts.length; i += 1) {
+        const c = giftCardDrafts[i];
+        const prefix = giftCardDrafts.length > 1 ? `Card #${i + 1}: ` : '';
+        if (!c.cardFrontImage || !c.cardBackImage || !c.receiptImage) {
+          onSetError(`${prefix}Add all 3 photos (Front, Back, Receipt).`);
+          return false;
+        }
       }
       if (!giftCardPolicyAccepted) {
         onSetError('Please confirm the card checkbox.');
@@ -273,8 +288,9 @@ export function PaymentPage({
 
   function handleBack() {
     onSetError(null);
-    if (subStep === 'review') setSubStep('details');
-    else if (subStep === 'details') setSubStep('method');
+    if (subStep === 'confirm') setSubStep('proof');
+    else if (subStep === 'proof') setSubStep('send');
+    else if (subStep === 'send') setSubStep('method');
     else onBackToPlans();
   }
 
@@ -285,16 +301,31 @@ export function PaymentPage({
         onSetError('Select a payment method.');
         return;
       }
-      setSubStep('details');
+      setSubStep('send');
       return;
     }
-    if (subStep === 'details') {
-      if (!validateDetails()) return;
-      setSubStep('review');
+    if (subStep === 'send') {
+      if (!validateSendStep()) return;
+      setSubStep('proof');
+      return;
+    }
+    if (subStep === 'proof') {
+      if (!validateProofStep()) return;
+      setSubStep('confirm');
     }
   }
 
-  const subStepIdx = SUB_STEPS.findIndex((s) => s.id === subStep);
+  const subStepIdx = subSteps.findIndex((s) => s.id === subStep);
+  const nextLabel =
+    subStep === 'method'
+      ? isGiftCard
+        ? 'Add card details'
+        : 'See payment details'
+      : subStep === 'send'
+      ? isGiftCard
+        ? 'Upload photos'
+        : 'I have sent it'
+      : 'Review order';
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -304,7 +335,7 @@ export function PaymentPage({
           <button
             type="button"
             onClick={handleBack}
-            className="inline-flex min-h-[38px] items-center gap-2 whitespace-nowrap rounded-xl px-2.5 text-sm font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white"
+            className="inline-flex min-h-[38px] items-center gap-2 whitespace-nowrap rounded-xl px-2.5 text-sm font-medium text-[#475569] transition-colors hover:bg-black/5 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-white/10 dark:hover:text-white"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>{subStep === 'method' ? 'Plans' : 'Back'}</span>
@@ -324,7 +355,7 @@ export function PaymentPage({
               <button
                 type="button"
                 onClick={onOpenSupport}
-                className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold text-[#0084FF] hover:bg-[#0084FF]/10 sm:text-sm"
+                className="sc-accent-text inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold hover:bg-[var(--sc-accent-soft)] sm:text-sm"
               >
                 <MessageCircle className="h-4 w-4" />
                 <span className="hidden sm:inline">Help</span>
@@ -335,9 +366,9 @@ export function PaymentPage({
           </div>
         </div>
 
-        {/* Calm step progress bar */}
+        {/* 4-step progress bar */}
         <div className="mx-auto flex w-full max-w-2xl items-center gap-2 px-4 pb-3 sm:px-6">
-          {SUB_STEPS.map((s, idx) => {
+          {subSteps.map((s, idx) => {
             const done = idx < subStepIdx;
             const active = idx === subStepIdx;
             const clickable = idx < subStepIdx;
@@ -356,13 +387,13 @@ export function PaymentPage({
               >
                 <span
                   className={`h-1 w-full rounded-full transition-colors ${
-                    done || active ? 'bg-[#0084FF]' : 'bg-[#E2E6EC] dark:bg-[#242C3A]'
+                    done || active ? 'bg-[var(--sc-accent)]' : 'bg-[#D8DEE8] dark:bg-[#242C3A]'
                   }`}
                 />
                 <span
-                  className={`text-[11px] font-semibold ${
+                  className={`truncate text-[11px] font-semibold ${
                     active
-                      ? 'text-[#0084FF]'
+                      ? 'sc-accent-text'
                       : done
                       ? 'text-[#0F172A] dark:text-[#E2E8F0]'
                       : 'text-[#94A3B8]'
@@ -377,18 +408,18 @@ export function PaymentPage({
       </header>
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
-        {/* SUB-STEP 1: CHOOSE METHOD */}
+        {/* STEP 1: CHOOSE METHOD */}
         {subStep === 'method' && (
           <div>
             <h1 className="text-balance font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
               How would you like to pay?
             </h1>
             <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94A3B8]">
-              Pick one option to see simple instructions.
+              Pick one option to continue.
             </p>
 
             {enabledMethods.length === 0 ? (
-              <div className="mt-8 rounded-2xl border border-dashed border-[#CBD5E1] px-6 py-10 text-center text-sm text-[#64748B] dark:border-[#334155]">
+              <div className="sc-border mt-8 rounded-2xl border border-dashed px-6 py-10 text-center text-sm text-[#64748B]">
                 No payment methods are available right now.
               </div>
             ) : (
@@ -403,17 +434,17 @@ export function PaymentPage({
                         onSelectMethod(method.id);
                         onSetError(null);
                       }}
-                      className={`flex w-full items-center gap-4 rounded-2xl border p-4 text-left transition-all sm:p-5 ${
+                      className={`sc-surface flex w-full items-center gap-4 rounded-2xl border p-4 text-left transition-all sm:p-5 ${
                         active
-                          ? 'border-[#0084FF] bg-white ring-2 ring-[#0084FF]/20 dark:bg-[#131924]'
-                          : 'border-[#E2E6EC] bg-white hover:border-[#0084FF]/60 dark:border-[#242C3A] dark:bg-[#11151E]'
+                          ? 'sc-accent-border ring-2 ring-[var(--sc-accent)]/20'
+                          : 'sc-border hover:border-[var(--sc-accent)]/60'
                       }`}
                     >
                       <span
                         className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
                           active
-                            ? 'bg-[#0084FF] text-white'
-                            : 'bg-[#F1F5F9] text-[#475569] dark:bg-[#1D2430] dark:text-[#CBD5E1]'
+                            ? 'sc-accent-bg'
+                            : 'sc-surface-muted text-[#475569] dark:text-[#CBD5E1]'
                         }`}
                       >
                         <PaymentIcon type={method.type} className="h-5 w-5" />
@@ -427,7 +458,7 @@ export function PaymentPage({
                         </p>
                       </div>
                       {active && (
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0084FF] text-white">
+                        <span className="sc-accent-bg flex h-6 w-6 shrink-0 items-center justify-center rounded-full">
                           <Check className="h-3.5 w-3.5" />
                         </span>
                       )}
@@ -439,23 +470,22 @@ export function PaymentPage({
           </div>
         )}
 
-        {/* SUB-STEP 2: PAYMENT DETAILS */}
-        {subStep === 'details' && activeMethod && (
-          <div className="space-y-6">
+        {/* STEP 2: SEND / ADD CARDS (no photo clutter or helper section on top) */}
+        {subStep === 'send' && activeMethod && (
+          <div className="space-y-5">
             <div>
               <h1 className="text-balance font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
-                {isGiftCard ? 'Add your gift card' : `Pay with ${activeMethod.label}`}
+                {isGiftCard ? 'Choose your gift card' : `Send via ${activeMethod.label}`}
               </h1>
               <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94A3B8]">
                 {isGiftCard
-                  ? `Upload cards totaling ${formatLocalPrice(totalUsd, geo)}${!isUsd ? ` ($${totalUsd} USD)` : ''}.`
-                  : `Send the exact amount below, then paste your payment proof.`}
+                  ? `Add card(s) totaling ${formatLocalPrice(totalUsd, geo)}${!isUsd ? ` ($${totalUsd} USD)` : ''}.`
+                  : 'Send the exact amount shown below, then tap "I have sent it".'}
               </p>
             </div>
 
             {isGiftCard ? (
               <div className="space-y-4">
-                {/* Clean running total */}
                 <div
                   className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-sm ${
                     batchSummary.meetsTotal
@@ -471,71 +501,16 @@ export function PaymentPage({
                   <span className="text-xs font-medium">
                     {batchSummary.meetsTotal
                       ? batchSummary.overpaymentUsd > 0
-                        ? `Ready (+$${batchSummary.overpaymentUsd} credit)`
-                        : 'Ready to review'
+                        ? `Covers plan (+$${batchSummary.overpaymentUsd} credit)`
+                        : 'Covers plan total'
                       : `Add $${batchSummary.remainingUsd} more`}
                   </span>
                 </div>
 
-                {/* Collapsible sample photos help */}
-                <div className="border-b border-[#E2E6EC] pb-3 dark:border-[#242C3A]">
-                  <button
-                    type="button"
-                    onClick={() => setShowSampleDrawer((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0084FF] hover:underline"
-                  >
-                    <span>Sample photos &amp; tips</span>
-                    {showSampleDrawer ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  {showSampleDrawer && (
-                    <div className="mt-3 space-y-2.5 text-xs text-[#475569] dark:text-[#94A3B8]">
-                      <p>
-                        {giftCardCopy.currencyNote} Combine up to {MAX_GIFT_CARDS_PER_REQUEST} cards.
-                        Receipt must be from the last 12 hours.
-                      </p>
-                      {selectedBrandOption && selectedBrandSamples && (
-                        <div className="grid grid-cols-2 gap-3">
-                          {[
-                            { src: selectedBrandSamples.front, label: 'Front sample' },
-                            { src: selectedBrandSamples.back, label: 'Back sample' },
-                          ].map((s) => (
-                            <button
-                              key={s.label}
-                              type="button"
-                              onClick={() =>
-                                setPreviewSample({
-                                  src: s.src,
-                                  label: `${selectedBrandOption.label} ${s.label}`,
-                                })
-                              }
-                              className="overflow-hidden rounded-xl border border-[#E2E6EC] bg-white text-left dark:border-[#242C3A] dark:bg-[#11151E]"
-                            >
-                              <img
-                                src={s.src}
-                                alt={s.label}
-                                className="aspect-[3/2] w-full object-cover"
-                              />
-                              <span className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-[#0F172A] dark:text-white">
-                                <span>{s.label}</span>
-                                <ZoomIn className="h-3.5 w-3.5 text-[#64748B]" />
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Spacious card editors */}
                 {giftCardDrafts.map((card, cardIndex) => (
                   <div
                     key={card.id}
-                    className="space-y-4 rounded-2xl border border-[#E2E6EC] bg-white p-4 sm:p-5 dark:border-[#242C3A] dark:bg-[#11151E]"
+                    className="sc-surface sc-border space-y-4 rounded-2xl border p-4 sm:p-5"
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
@@ -553,7 +528,6 @@ export function PaymentPage({
                       )}
                     </div>
 
-                    {/* Brand picker */}
                     <div>
                       <p className="mb-2 text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
                         Brand
@@ -567,10 +541,10 @@ export function PaymentPage({
                               key={brand.id}
                               type="button"
                               onClick={() => onUpdateCardDraft(cardIndex, { brand: brand.id })}
-                              className={`overflow-hidden rounded-xl border text-left transition-all ${
+                              className={`sc-surface overflow-hidden rounded-xl border text-left transition-all ${
                                 selected
-                                  ? 'border-[#0084FF] ring-2 ring-[#0084FF]/20'
-                                  : 'border-[#E2E6EC] bg-white dark:border-[#242C3A] dark:bg-[#161B26]'
+                                  ? 'sc-accent-border ring-2 ring-[var(--sc-accent)]/20'
+                                  : 'sc-border'
                               }`}
                             >
                               <div className="relative aspect-[3/2] w-full overflow-hidden bg-[#EEF1F5] dark:bg-[#0B0E14]">
@@ -580,7 +554,7 @@ export function PaymentPage({
                                   className="h-full w-full object-cover"
                                 />
                                 {selected && (
-                                  <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#0084FF] text-white">
+                                  <span className="sc-accent-bg absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full">
                                     <Check className="h-3 w-3" />
                                   </span>
                                 )}
@@ -594,7 +568,6 @@ export function PaymentPage({
                       </div>
                     </div>
 
-                    {/* Value presets + input */}
                     <div>
                       <div className="mb-2 flex items-center justify-between gap-3">
                         <p className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
@@ -614,7 +587,7 @@ export function PaymentPage({
                             }
                             placeholder="50"
                             aria-label={`Card ${cardIndex + 1} value in USD`}
-                            className="min-h-[38px] w-full rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] pl-6 pr-3 font-mono text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#191E29] dark:text-white"
+                            className="sc-border sc-surface-muted min-h-[38px] w-full rounded-xl border pl-6 pr-3 font-mono text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:text-white"
                           />
                         </div>
                       </div>
@@ -630,8 +603,8 @@ export function PaymentPage({
                               }
                               className={`min-h-[34px] rounded-lg border px-3 font-mono text-xs font-semibold transition-colors ${
                                 active
-                                  ? 'border-[#0084FF] bg-[#0084FF] text-white'
-                                  : 'border-[#E2E6EC] bg-[#F8FAFC] text-[#0F172A] hover:border-[#0084FF]/60 dark:border-[#242C3A] dark:bg-[#191E29] dark:text-slate-200'
+                                  ? 'sc-accent-bg sc-accent-border'
+                                  : 'sc-border sc-surface-muted text-[#0F172A] hover:border-[var(--sc-accent)]/60 dark:text-slate-200'
                               }`}
                             >
                               ${preset}
@@ -640,96 +613,6 @@ export function PaymentPage({
                         })}
                       </div>
                     </div>
-
-                    {/* 3 photo slots */}
-                    {card.brand && (
-                      <div>
-                        <p className="mb-2 text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
-                          Photos (front, back, receipt)
-                        </p>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                          {(
-                            [
-                              { slot: 'front' as const, label: 'Front', image: card.cardFrontImage },
-                              { slot: 'back' as const, label: 'Back', image: card.cardBackImage },
-                              { slot: 'receipt' as const, label: 'Receipt', image: card.receiptImage },
-                            ] as const
-                          ).map((item) => {
-                            const key = `${card.id}-${item.slot}`;
-                            const done = Boolean(item.image);
-                            const busy =
-                              uploadingTarget?.cardIndex === cardIndex &&
-                              uploadingTarget?.slot === item.slot;
-                            return (
-                              <div
-                                key={key}
-                                className={`flex flex-col rounded-xl border p-2.5 ${
-                                  done
-                                    ? 'border-[#16A34A]/45 bg-[#16A34A]/5'
-                                    : 'border-[#E2E6EC] bg-[#F8FAFC] dark:border-[#242C3A] dark:bg-[#161B26]'
-                                }`}
-                              >
-                                <input
-                                  ref={(el) => {
-                                    fileInputRefs.current[key] = el;
-                                  }}
-                                  type="file"
-                                  accept="image/jpeg,image/png,image/webp"
-                                  onChange={(e) => handleCardSlotFileSelect(cardIndex, item.slot, e)}
-                                  className="hidden"
-                                />
-                                <div className="mb-1.5 flex items-center justify-between">
-                                  <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
-                                    {item.label}
-                                  </span>
-                                  {done && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setCardSlotImage(cardIndex, item.slot, '')}
-                                      aria-label={`Remove card ${cardIndex + 1} ${item.label}`}
-                                      className="text-[#DC2626]"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                </div>
-                                {item.image ? (
-                                  <img
-                                    src={item.image}
-                                    alt={`Card ${cardIndex + 1} ${item.label}`}
-                                    className="aspect-[4/3] w-full rounded-lg object-cover"
-                                  />
-                                ) : (
-                                  <div className="flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed border-[#CBD5E1] bg-white dark:border-[#334155] dark:bg-[#0B0E14]">
-                                    <Camera className="h-4.5 w-4.5 text-[#94A3B8]" />
-                                  </div>
-                                )}
-                                <div className="mt-2 flex gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => setScannerTarget({ cardIndex, slot: item.slot })}
-                                    className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#0084FF] px-2 text-xs font-semibold text-white"
-                                  >
-                                    <Camera className="h-3.5 w-3.5" />
-                                    <span>Scan</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => fileInputRefs.current[key]?.click()}
-                                    className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#E2E6EC] bg-white px-2 text-xs font-semibold text-[#0F172A] dark:border-[#334155] dark:bg-[#111620] dark:text-white"
-                                  >
-                                    <Upload className="h-3.5 w-3.5" />
-                                    <span>File</span>
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 ))}
 
@@ -737,32 +620,23 @@ export function PaymentPage({
                   <button
                     type="button"
                     onClick={onAddGiftCardRow}
-                    className="flex min-h-[44px] w-full items-center justify-center rounded-2xl border border-dashed border-[#0084FF]/60 bg-white text-sm font-semibold text-[#0084FF] hover:bg-[#0084FF]/5 dark:bg-[#11151E]"
+                    className="sc-accent-text sc-surface flex min-h-[44px] w-full items-center justify-center rounded-2xl border border-dashed border-[var(--sc-accent)]/60 text-sm font-semibold hover:bg-[var(--sc-accent-soft)]"
                   >
                     + Add another card ({giftCardDrafts.length}/{MAX_GIFT_CARDS_PER_REQUEST})
                   </button>
                 )}
 
-                <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-[#E2E6EC] bg-white px-4 py-3.5 text-sm text-[#0F172A] dark:border-[#242C3A] dark:bg-[#11151E] dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={giftCardPolicyAccepted}
-                    onChange={(e) => onToggleGiftCardPolicy(e.target.checked)}
-                    className="h-4.5 w-4.5 shrink-0 accent-[#0084FF]"
-                  />
-                  <span>
-                    New unused card(s) totaling ${batchSummary.totalDeclaredUsd || totalUsd}+ with receipt from the last 12 hours.
-                  </span>
-                </label>
+                {/* Moved below the main card selection */}
+                <p className="pt-1 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  {giftCardCopy.currencyNote}
+                </p>
               </div>
             ) : (
-              /* CRYPTO / BANK / MOBILE / OTHER */
               <div className="space-y-4">
-                {/* Amount card */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E6EC] bg-white p-5 dark:border-[#242C3A] dark:bg-[#11151E]">
+                <div className="sc-surface sc-border flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-5">
                   <div>
                     <p className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
-                      Send exact amount
+                      Exact amount
                     </p>
                     <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-white">
                       {isCrypto && cryptoEstimate
@@ -770,7 +644,7 @@ export function PaymentPage({
                         : `$${totalUsd} USD`}
                     </p>
                     {activeMethod.networkOrRegion && (
-                      <p className="mt-1 text-xs font-medium text-[#0084FF]">
+                      <p className="sc-accent-text mt-1 text-xs font-medium">
                         Network: {activeMethod.networkOrRegion}
                       </p>
                     )}
@@ -779,7 +653,7 @@ export function PaymentPage({
                     <button
                       type="button"
                       onClick={copyAmount}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F1F5F9] px-4 text-xs font-semibold text-[#0F172A] hover:bg-[#E2E8F0] dark:bg-[#1E2430] dark:text-white"
+                      className="sc-surface-muted inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-[#0F172A] dark:text-white"
                     >
                       {copiedAmount ? (
                         <Check className="h-4 w-4 text-[#16A34A]" />
@@ -791,8 +665,7 @@ export function PaymentPage({
                   )}
                 </div>
 
-                {/* Address / QR card */}
-                <div className="space-y-4 rounded-2xl border border-[#E2E6EC] bg-white p-5 dark:border-[#242C3A] dark:bg-[#11151E]">
+                <div className="sc-surface sc-border space-y-4 rounded-2xl border p-5">
                   <p className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
                     {isCrypto ? 'Wallet address' : 'Payment details'}
                   </p>
@@ -820,7 +693,7 @@ export function PaymentPage({
                       </button>
                     </div>
                   )}
-                  <p className="select-all break-all rounded-xl bg-[#F8FAFC] px-3.5 py-3 font-mono text-xs leading-relaxed text-[#0F172A] dark:bg-[#191E29] dark:text-[#E2E8F0]">
+                  <p className="sc-surface-muted select-all break-all rounded-xl px-3.5 py-3 font-mono text-xs leading-relaxed text-[#0F172A] dark:text-[#E2E8F0]">
                     {isCrypto && cryptoAddress
                       ? cryptoAddress
                       : activeMethod.instructions || 'Not configured'}
@@ -841,55 +714,242 @@ export function PaymentPage({
                       </span>
                     </button>
                   )}
+                </div>
 
-                  {isCrypto && (
-                    <div className="border-t border-[#E2E6EC] pt-3 dark:border-[#242C3A]">
-                      <button
-                        type="button"
-                        onClick={() => setShowCryptoHelp((v) => !v)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0084FF] hover:underline"
-                      >
-                        <span>Need {cryptoSymbol || 'crypto'}? Buy in {geo.country}</span>
-                        {showCryptoHelp ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {showCryptoHelp && (
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {exchangeGuides.map((guide) => (
-                            <a
-                              key={guide.id}
-                              href={guide.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#191E29] dark:text-white"
-                            >
-                              <span>{guide.name}</span>
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          ))}
+                {/* Helper links placed cleanly BELOW the main payment card */}
+                {isCrypto && (
+                  <div className="sc-surface sc-border rounded-2xl border px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowCryptoHelp((v) => !v)}
+                      className="sc-accent-text flex w-full items-center justify-between text-xs font-semibold"
+                    >
+                      <span>Need {cryptoSymbol || 'crypto'}? Buy in {geo.country}</span>
+                      {showCryptoHelp ? (
+                        <ChevronUp className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </button>
+                    {showCryptoHelp && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {exchangeGuides.map((guide) => (
                           <a
-                            href={googleMapsAtmUrl}
+                            key={guide.id}
+                            href={guide.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0084FF] px-3 py-1.5 text-xs font-semibold text-white"
+                            className="sc-border sc-surface-muted inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[var(--sc-accent)] dark:text-white"
                           >
-                            <MapPin className="h-3.5 w-3.5" />
-                            <span>Nearby ATM</span>
+                            <span>{guide.name}</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
                           </a>
+                        ))}
+                        <a
+                          href={googleMapsAtmUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="sc-accent-bg inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                        >
+                          <MapPin className="h-3.5 w-3.5" />
+                          <span>Nearby ATM</span>
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 3: PROOF / PHOTOS (sample guide placed cleanly BELOW upload slots) */}
+        {subStep === 'proof' && activeMethod && (
+          <div className="space-y-5">
+            <div>
+              <h1 className="text-balance font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
+                {isGiftCard ? 'Upload card photos' : 'Add payment proof'}
+              </h1>
+              <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94A3B8]">
+                {isGiftCard
+                  ? 'Add a clear photo of the front, back, and receipt for each card.'
+                  : 'Paste your transaction ID so we can verify your payment quickly.'}
+              </p>
+            </div>
+
+            {isGiftCard ? (
+              <div className="space-y-4">
+                {giftCardDrafts.map((card, cardIndex) => {
+                  const brandLabel =
+                    GIFT_CARD_BRAND_OPTIONS.find((b) => b.id === card.brand)?.label || 'Gift card';
+                  return (
+                    <div
+                      key={card.id}
+                      className="sc-surface sc-border space-y-3 rounded-2xl border p-4 sm:p-5"
+                    >
+                      <div className="flex items-center justify-between text-sm">
+                        <span className="font-display font-bold text-[#0F172A] dark:text-white">
+                          Card #{cardIndex + 1} · {brandLabel.replace(' Gift Card', '')}
+                        </span>
+                        <span className="font-mono font-semibold tabular-nums text-[#64748B] dark:text-[#94A3B8]">
+                          ${card.valueUsd}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        {(
+                          [
+                            { slot: 'front' as const, label: 'Front', image: card.cardFrontImage },
+                            { slot: 'back' as const, label: 'Back', image: card.cardBackImage },
+                            { slot: 'receipt' as const, label: 'Receipt', image: card.receiptImage },
+                          ] as const
+                        ).map((item) => {
+                          const key = `${card.id}-${item.slot}`;
+                          const done = Boolean(item.image);
+                          const busy =
+                            uploadingTarget?.cardIndex === cardIndex &&
+                            uploadingTarget?.slot === item.slot;
+                          return (
+                            <div
+                              key={key}
+                              className={`flex flex-col rounded-xl border p-2.5 ${
+                                done
+                                  ? 'border-[#16A34A]/45 bg-[#16A34A]/5'
+                                  : 'sc-border sc-surface-muted'
+                              }`}
+                            >
+                              <input
+                                ref={(el) => {
+                                  fileInputRefs.current[key] = el;
+                                }}
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                onChange={(e) => handleCardSlotFileSelect(cardIndex, item.slot, e)}
+                                className="hidden"
+                              />
+                              <div className="mb-1.5 flex items-center justify-between">
+                                <span className="text-xs font-semibold text-[#0F172A] dark:text-white">
+                                  {item.label}
+                                </span>
+                                {done && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCardSlotImage(cardIndex, item.slot, '')}
+                                    aria-label={`Remove card ${cardIndex + 1} ${item.label}`}
+                                    className="text-[#DC2626]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                              {item.image ? (
+                                <img
+                                  src={item.image}
+                                  alt={`Card ${cardIndex + 1} ${item.label}`}
+                                  className="aspect-[4/3] w-full rounded-lg object-cover"
+                                />
+                              ) : (
+                                <div className="sc-border sc-surface flex aspect-[4/3] items-center justify-center rounded-lg border border-dashed">
+                                  <Camera className="h-4.5 w-4.5 text-[#94A3B8]" />
+                                </div>
+                              )}
+                              <div className="mt-2 flex gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setScannerTarget({ cardIndex, slot: item.slot })}
+                                  className="sc-accent-bg flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg px-2 text-xs font-semibold"
+                                >
+                                  <Camera className="h-3.5 w-3.5" />
+                                  <span>Scan</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => fileInputRefs.current[key]?.click()}
+                                  className="sc-border sc-surface flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold text-[#0F172A] dark:text-white"
+                                >
+                                  <Upload className="h-3.5 w-3.5" />
+                                  <span>File</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <label className="sc-surface sc-border flex cursor-pointer items-center gap-3 rounded-2xl border px-4 py-3.5 text-sm text-[#0F172A] dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={giftCardPolicyAccepted}
+                    onChange={(e) => onToggleGiftCardPolicy(e.target.checked)}
+                    className="h-4.5 w-4.5 shrink-0 accent-[var(--sc-accent)]"
+                  />
+                  <span>
+                    New unused card(s) totaling ${batchSummary.totalDeclaredUsd || totalUsd}+ with
+                    receipt from the last 12 hours.
+                  </span>
+                </label>
+
+                {/* Sample photos & tips placed cleanly BELOW the photo upload boxes */}
+                <div className="sc-surface sc-border rounded-2xl border px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowSampleDrawer((v) => !v)}
+                    className="sc-accent-text flex w-full items-center justify-between text-xs font-semibold"
+                  >
+                    <span>Need help? View sample card photos</span>
+                    {showSampleDrawer ? (
+                      <ChevronUp className="h-4 w-4" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                  </button>
+                  {showSampleDrawer && (
+                    <div className="mt-3 space-y-2.5 text-xs text-[#475569] dark:text-[#94A3B8]">
+                      <p>Keep the full card, code area, and receipt date clearly readable.</p>
+                      {selectedBrandOption && selectedBrandSamples && (
+                        <div className="grid grid-cols-2 gap-3">
+                          {[
+                            { src: selectedBrandSamples.front, label: 'Front sample' },
+                            { src: selectedBrandSamples.back, label: 'Back sample' },
+                          ].map((s) => (
+                            <button
+                              key={s.label}
+                              type="button"
+                              onClick={() =>
+                                setPreviewSample({
+                                  src: s.src,
+                                  label: `${selectedBrandOption.label} ${s.label}`,
+                                })
+                              }
+                              className="sc-border sc-surface overflow-hidden rounded-xl border text-left"
+                            >
+                              <img
+                                src={s.src}
+                                alt={s.label}
+                                className="aspect-[3/2] w-full object-cover"
+                              />
+                              <span className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-[#0F172A] dark:text-white">
+                                <span>{s.label}</span>
+                                <ZoomIn className="h-3.5 w-3.5 text-[#64748B]" />
+                              </span>
+                            </button>
+                          ))}
                         </div>
                       )}
                     </div>
                   )}
                 </div>
-
-                {/* Proof code input */}
-                <div className="space-y-3 rounded-2xl border border-[#E2E6EC] bg-white p-5 dark:border-[#242C3A] dark:bg-[#11151E]">
+              </div>
+            ) : (
+              <div className="sc-surface sc-border space-y-4 rounded-2xl border p-5">
+                <div>
                   <label
                     htmlFor="pay-proof-input"
-                    className="block text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]"
+                    className="mb-1.5 block text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]"
                   >
                     {activeMethod.proofLabel || 'Transaction ID / reference'}
                   </label>
@@ -900,36 +960,36 @@ export function PaymentPage({
                     onChange={(e) => onChangeProofCode(e.target.value)}
                     maxLength={200}
                     placeholder="Paste your payment reference"
-                    className="min-h-[44px] w-full rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] px-3.5 font-mono text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#191E29] dark:text-white"
+                    className="sc-border sc-surface-muted min-h-[46px] w-full rounded-xl border px-3.5 font-mono text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:text-white"
                   />
-                  <label className="flex cursor-pointer items-center gap-3 pt-1 text-sm text-[#0F172A] dark:text-slate-200">
-                    <input
-                      type="checkbox"
-                      checked={exactAmountConfirmed}
-                      onChange={(e) => onToggleExactConfirmed(e.target.checked)}
-                      className="h-4.5 w-4.5 shrink-0 accent-[#0084FF]"
-                    />
-                    <span>I sent the exact amount shown above.</span>
-                  </label>
                 </div>
+                <label className="flex cursor-pointer items-center gap-3 text-sm text-[#0F172A] dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={exactAmountConfirmed}
+                    onChange={(e) => onToggleExactConfirmed(e.target.checked)}
+                    className="h-4.5 w-4.5 shrink-0 accent-[var(--sc-accent)]"
+                  />
+                  <span>I sent the exact amount ({isCrypto && cryptoEstimate ? `${cryptoEstimate} ${cryptoSymbol}` : `$${totalUsd} USD`}).</span>
+                </label>
               </div>
             )}
           </div>
         )}
 
-        {/* SUB-STEP 3: REVIEW & CONFIRM */}
-        {subStep === 'review' && activeMethod && (
+        {/* STEP 4: CONFIRM & SUBMIT */}
+        {subStep === 'confirm' && activeMethod && (
           <div className="space-y-5">
             <div>
               <h1 className="text-balance font-display text-2xl font-bold tracking-tight text-[#0F172A] dark:text-white">
                 Confirm and submit
               </h1>
               <p className="mt-1.5 text-sm text-[#475569] dark:text-[#94A3B8]">
-                Check your order below. We'll unlock your plan once verified.
+                Check your details below. We'll unlock your plan once verified.
               </p>
             </div>
 
-            <div className="divide-y divide-[#E2E6EC] rounded-2xl border border-[#E2E6EC] bg-white px-5 dark:divide-[#242C3A] dark:border-[#242C3A] dark:bg-[#11151E]">
+            <div className="sc-surface sc-border divide-y divide-[#E2E6EC] rounded-2xl border px-5 dark:divide-[#242C3A]">
               <div className="flex items-center justify-between gap-4 py-4 text-sm">
                 <span className="text-[#64748B] dark:text-[#94A3B8]">Plan</span>
                 <span className="font-semibold text-[#0F172A] dark:text-white">
@@ -938,7 +998,7 @@ export function PaymentPage({
               </div>
               <div className="flex items-center justify-between gap-4 py-4 text-sm">
                 <span className="text-[#64748B] dark:text-[#94A3B8]">Total</span>
-                <span className="font-mono font-bold tabular-nums text-[#0084FF]">
+                <span className="sc-accent-text font-mono font-bold tabular-nums">
                   {formatLocalPrice(totalUsd, geo)}
                   {!isUsd ? ` ($${totalUsd} USD)` : ''}
                 </span>
@@ -951,7 +1011,7 @@ export function PaymentPage({
               </div>
               {isGiftCard ? (
                 <div className="flex items-center justify-between gap-4 py-4 text-sm">
-                  <span className="text-[#64748B] dark:text-[#94A3B8]">Cards uploaded</span>
+                  <span className="text-[#64748B] dark:text-[#94A3B8]">Cards ready</span>
                   <span className="font-mono font-semibold tabular-nums text-[#0F172A] dark:text-white">
                     {giftCardDrafts.length} card{giftCardDrafts.length === 1 ? '' : 's'} · $
                     {batchSummary.totalDeclaredUsd}
@@ -971,7 +1031,7 @@ export function PaymentPage({
               <button
                 type="button"
                 onClick={() => setShowNoteField(true)}
-                className="text-xs font-semibold text-[#64748B] hover:text-[#0084FF] dark:text-[#94A3B8]"
+                className="text-xs font-semibold text-[#64748B] hover:text-[var(--sc-accent)] dark:text-[#94A3B8]"
               >
                 + Add note (optional)
               </button>
@@ -990,7 +1050,7 @@ export function PaymentPage({
                   onChange={(e) => onChangeNote(e.target.value)}
                   maxLength={240}
                   placeholder="Store name or extra detail"
-                  className="min-h-[42px] w-full rounded-xl border border-[#E2E6EC] bg-white px-3.5 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#11151E] dark:text-white"
+                  className="sc-surface sc-border min-h-[42px] w-full rounded-xl border px-3.5 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:text-white"
                 />
               </div>
             )}
@@ -1004,18 +1064,18 @@ export function PaymentPage({
         )}
       </main>
 
-      {/* Calm sticky footer navigation */}
+      {/* Calm sticky footer */}
       <footer className="sc-surface-header sc-border sticky bottom-0 z-20 border-t backdrop-blur-sm">
         <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <button
             type="button"
             onClick={handleBack}
-            className="min-h-[46px] rounded-xl px-4 text-sm font-semibold text-[#475569] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]"
+            className="min-h-[46px] rounded-xl px-4 text-sm font-semibold text-[#475569] hover:bg-black/5 dark:text-[#94A3B8] dark:hover:bg-white/10"
           >
-            {subStep === 'review' ? 'Edit' : 'Back'}
+            {subStep === 'confirm' ? 'Edit' : 'Back'}
           </button>
 
-          {subStep === 'review' ? (
+          {subStep === 'confirm' ? (
             <button
               type="button"
               disabled={submitting}
@@ -1032,7 +1092,7 @@ export function PaymentPage({
               onClick={handleNext}
               className="sc-accent-bg inline-flex min-h-[46px] items-center gap-2 whitespace-nowrap rounded-xl px-6 text-sm font-semibold disabled:opacity-45"
             >
-              <span>{subStep === 'details' ? 'Review order' : 'Continue'}</span>
+              <span>{nextLabel}</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           )}

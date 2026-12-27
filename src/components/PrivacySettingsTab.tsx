@@ -65,7 +65,7 @@ function PrivacyToggleRow({
   return (
     <div className="flex items-start justify-between gap-3 py-2.5">
       <div className="flex min-w-0 items-start gap-2.5">
-        <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#0084FF]" />
+        <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sc-accent)]" />
         <div className="min-w-0">
           <p className="text-xs font-semibold text-[#0F172A] dark:text-white">{label}</p>
           <p className="mt-0.5 text-[11px] leading-snug text-[#64748B] dark:text-[#94A3B8]">
@@ -81,7 +81,7 @@ function PrivacyToggleRow({
         disabled={disabled}
         onClick={onToggle}
         className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-          checked ? 'bg-[#0084FF]' : 'bg-[#CBD5E1] dark:bg-[#2A3342]'
+          checked ? 'bg-[var(--sc-accent)]' : 'bg-[#CBD5E1] dark:bg-[#2A3342]'
         }`}
       >
         <span
@@ -114,7 +114,7 @@ function PrivacySelectRow<T extends string>({
   return (
     <div className="flex items-center justify-between gap-3 py-2.5">
       <div className="flex min-w-0 items-start gap-2.5">
-        <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#0084FF]" />
+        <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sc-accent)]" />
         <div className="min-w-0">
           <p className="text-xs font-semibold text-[#0F172A] dark:text-white">{label}</p>
           {description && (
@@ -129,7 +129,7 @@ function PrivacySelectRow<T extends string>({
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as T)}
-        className="min-h-[34px] shrink-0 rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] disabled:opacity-50 dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+        className="min-h-[34px] shrink-0 rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs font-medium text-[#0F172A] outline-none focus:border-[var(--sc-accent)] disabled:opacity-50 dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>

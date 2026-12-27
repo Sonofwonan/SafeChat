@@ -431,7 +431,7 @@ export function WhatsAppShell({
           roomId,
           peerName: match?.peerName || msg.fromName || 'Contact',
           peerNumber: match?.peerNumber || '',
-          peerColor: match?.peerColor || msg.fromColor || '#0084FF',
+          peerColor: match?.peerColor || msg.fromColor || 'var(--sc-accent)',
           peerAvatarUrl: match?.peerAvatarUrl || msg.fromAvatarUrl || '',
           kind: 'direct',
         });
@@ -586,7 +586,7 @@ export function WhatsAppShell({
                 callKind: data.callKind === 'video' ? 'video' : 'voice',
                 fromUserId: data.fromUserId,
                 fromName: typeof data.fromName === 'string' ? data.fromName : 'Contact',
-                fromColor: typeof data.fromColor === 'string' ? data.fromColor : '#0084FF',
+                fromColor: typeof data.fromColor === 'string' ? data.fromColor : 'var(--sc-accent)',
                 fromAvatarUrl: typeof data.fromAvatarUrl === 'string' ? data.fromAvatarUrl : '',
               });
             }
@@ -1001,7 +1001,7 @@ export function WhatsAppShell({
               onClick={onOpenAccount}
               aria-label="Open account settings"
               title={`${profile.username} · Account settings`}
-              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full transition-colors hover:bg-[#E2E8F0]/70 focus:outline-none focus:ring-2 focus:ring-[#0084FF] sm:min-h-[44px] sm:min-w-[44px] dark:hover:bg-[#1E2430]"
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-full transition-colors hover:bg-[#E2E8F0]/70 focus:outline-none focus:ring-2 focus:ring-[var(--sc-accent)] sm:min-h-[44px] sm:min-w-[44px] dark:hover:bg-[#1E2430]"
             >
               <Avatar
                 name={profile.username}
@@ -1031,10 +1031,10 @@ export function WhatsAppShell({
                   }
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold leading-none transition-colors ${
                     currentPlanId === 'free'
-                      ? 'bg-[#E2E8F0] text-[#475569] hover:bg-[#0084FF] hover:text-white dark:bg-[#1E2430] dark:text-[#CBD5E1]'
+                      ? 'bg-[#E2E8F0] text-[#475569] hover:bg-[var(--sc-accent)] hover:text-white dark:bg-[#1E2430] dark:text-[#CBD5E1]'
                       : currentPlanId === 'business'
                       ? 'bg-[#16A34A]/15 text-[#15803D] hover:bg-[#16A34A]/25 dark:text-[#4ADE80]'
-                      : 'bg-[#0084FF]/15 text-[#0084FF] hover:bg-[#0084FF]/25'
+                      : 'bg-[var(--sc-accent)]/15 text-[var(--sc-accent)] hover:bg-[var(--sc-accent)]/25'
                   }`}
                 >
                   {currentPlanId === 'free'
@@ -1059,7 +1059,7 @@ export function WhatsAppShell({
               title="New chat"
               className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
                 drawerMode === 'direct'
-                  ? 'bg-[#0084FF]/15 text-[#0084FF]'
+                  ? 'bg-[var(--sc-accent)]/15 text-[var(--sc-accent)]'
                   : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
               }`}
             >
@@ -1076,7 +1076,7 @@ export function WhatsAppShell({
                 title="More options"
                 className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors sm:h-10 sm:w-10 ${
                   headerMenuOpen
-                    ? 'bg-[#0084FF]/15 text-[#0084FF]'
+                    ? 'bg-[var(--sc-accent)]/15 text-[var(--sc-accent)]'
                     : 'text-[#475569] hover:bg-[#E2E8F0]/70 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1E2430] dark:hover:text-white'
                 }`}
               >
@@ -1099,7 +1099,7 @@ export function WhatsAppShell({
                     }}
                     className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
                   >
-                    <Users className="h-4 w-4 text-[#0084FF]" />
+                    <Users className="h-4 w-4 text-[var(--sc-accent)]" />
                     <span>Create group</span>
                   </button>
                   <button
@@ -1147,7 +1147,7 @@ export function WhatsAppShell({
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
                     >
-                      <Download className="h-4 w-4 text-[#0084FF]" />
+                      <Download className="h-4 w-4 text-[var(--sc-accent)]" />
                       <span>Add to Home Screen</span>
                     </button>
                   )}
@@ -1174,7 +1174,7 @@ export function WhatsAppShell({
         </header>
 
         {/* Quick touch screen bar for Upgrade and live Support */}
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-[#E2E6EC] bg-white px-3 py-1.5 dark:border-[#1E2430] dark:bg-[#0F131A]">
+        <div className="sc-surface sc-border flex shrink-0 items-center gap-1.5 border-b px-3 py-1.5">
           <button
             type="button"
             onClick={() => {
@@ -1186,8 +1186,8 @@ export function WhatsAppShell({
             }}
             className={`relative inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
               currentPlanId === 'free'
-                ? 'bg-[#0084FF] text-white hover:bg-[#0073E0]'
-                : 'border border-[#0084FF]/30 bg-[#0084FF]/10 text-[#0084FF] hover:bg-[#0084FF]/15'
+                ? 'bg-[var(--sc-accent)] text-white hover:bg-[var(--sc-accent-hover)]'
+                : 'border border-[var(--sc-accent)]/30 bg-[var(--sc-accent)]/10 text-[var(--sc-accent)] hover:bg-[var(--sc-accent)]/15'
             }`}
           >
             <Crown className="h-3 w-3 shrink-0" />
@@ -1211,7 +1211,7 @@ export function WhatsAppShell({
               onClick={onOpenSupport}
               className="relative inline-flex items-center justify-center gap-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F7] dark:border-[#242C3A] dark:bg-[#161C27] dark:text-[#E2E8F0] dark:hover:bg-[#1E2634]"
             >
-              <Headphones className="h-3 w-3 shrink-0 text-[#0084FF]" />
+              <Headphones className="h-3 w-3 shrink-0 text-[var(--sc-accent)]" />
               <span>Support</span>
               {unreadSupportCount > 0 && (
                 <span className="ml-0.5 inline-flex min-w-[14px] items-center justify-center rounded-full bg-[#DC2626] px-1 text-[9px] font-bold leading-tight text-white">
@@ -1226,7 +1226,7 @@ export function WhatsAppShell({
               onClick={onOpenInvite}
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] transition-colors hover:bg-[#EEF2F7] dark:border-[#242C3A] dark:bg-[#161C27] dark:text-[#E2E8F0] dark:hover:bg-[#1E2634]"
             >
-              <Share2 className="h-3 w-3 shrink-0 text-[#0084FF]" />
+              <Share2 className="h-3 w-3 shrink-0 text-[var(--sc-accent)]" />
               <span>Invite</span>
             </button>
           )}
@@ -1242,9 +1242,9 @@ export function WhatsAppShell({
 
         {/* Opt-in banner for call alerts across other website tabs and when closed */}
         {notifPermission === 'default' && !notifBannerDismissed && (
-          <div className="flex items-center justify-between gap-2 border-b border-[#0084FF]/20 bg-[#EFF6FF] px-3 py-2 text-xs text-[#0F172A] dark:border-[#0084FF]/30 dark:bg-[#132033] dark:text-[#E2E8F0]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--sc-accent)]/20 bg-[#EFF6FF] px-3 py-2 text-xs text-[#0F172A] dark:border-[var(--sc-accent)]/30 dark:bg-[#132033] dark:text-[#E2E8F0]">
             <div className="flex min-w-0 items-center gap-2">
-              <Bell className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+              <Bell className="h-3.5 w-3.5 shrink-0 text-[var(--sc-accent)]" />
               <span className="truncate font-medium">Get calls & messages even when closed</span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -1260,7 +1260,7 @@ export function WhatsAppShell({
                     setNotifPermission(result);
                   }
                 }}
-                className="rounded-lg bg-[#0084FF] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-60"
+                className="rounded-lg bg-[var(--sc-accent)] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-60"
               >
                 {enablingAlerts ? '...' : 'Turn on'}
               </button>
@@ -1324,7 +1324,7 @@ export function WhatsAppShell({
                 onClick={() => setListFilter(tab.id)}
                 className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
                   listFilter === tab.id
-                    ? 'bg-[#0084FF]/12 text-[#0084FF]'
+                    ? 'bg-[var(--sc-accent)]/12 text-[var(--sc-accent)]'
                     : 'text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-[#1A2230] dark:hover:text-white'
                 }`}
               >
@@ -1348,12 +1348,12 @@ export function WhatsAppShell({
                   placeholder="Enter 9 digit SafeChat number"
                   autoFocus
                   autoComplete="off"
-                  className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#D8DEE8] bg-white px-3 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors placeholder:font-sans placeholder:text-sm placeholder:tracking-normal placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                  className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[#D8DEE8] bg-white px-3 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors placeholder:font-sans placeholder:text-sm placeholder:tracking-normal placeholder:text-[#94A3B8] focus:border-[var(--sc-accent)] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                 />
                 <button
                   type="submit"
                   disabled={busy || config.settings.maintenanceMode}
-                  className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                  className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--sc-accent)] px-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
                 >
                   <UserPlus className="h-4 w-4" />
                   <span>{busy ? '...' : 'Chat'}</span>
@@ -1400,7 +1400,7 @@ export function WhatsAppShell({
                   <button
                     type="button"
                     onClick={() => setDrawerMode('direct')}
-                    className="mt-3 rounded-xl bg-[#0084FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                    className="mt-3 rounded-xl bg-[var(--sc-accent)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
                   >
                     Add contact
                   </button>
@@ -1451,7 +1451,7 @@ export function WhatsAppShell({
                                 kind: 'direct',
                               });
                             }}
-                            className="flex h-8 w-8 items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0084FF] dark:text-[#94A3B8] dark:hover:bg-[#1E2636]"
+                            className="flex h-8 w-8 items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] hover:text-[var(--sc-accent)] dark:text-[#94A3B8] dark:hover:bg-[#1E2636]"
                           >
                             <Phone className="h-3.5 w-3.5" />
                           </button>
@@ -1470,7 +1470,7 @@ export function WhatsAppShell({
                                 kind: 'direct',
                               });
                             }}
-                            className="flex h-8 w-8 items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0084FF] dark:text-[#94A3B8] dark:hover:bg-[#1E2636]"
+                            className="flex h-8 w-8 items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] hover:text-[var(--sc-accent)] dark:text-[#94A3B8] dark:hover:bg-[#1E2636]"
                           >
                             <Video className="h-3.5 w-3.5" />
                           </button>
@@ -1537,7 +1537,7 @@ export function WhatsAppShell({
                               ) : log.direction === 'incoming' ? (
                                 <PhoneIncoming className="h-3.5 w-3.5 shrink-0 text-[#16A34A]" />
                               ) : (
-                                <PhoneOutgoing className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                                <PhoneOutgoing className="h-3.5 w-3.5 shrink-0 text-[var(--sc-accent)]" />
                               )}
                               <span>
                                 {log.status === 'missed'
@@ -1557,9 +1557,9 @@ export function WhatsAppShell({
                               {formatTime(log.createdAt)}
                             </span>
                             {log.callKind === 'video' ? (
-                              <Video className="h-4 w-4 text-[#0084FF]" />
+                              <Video className="h-4 w-4 text-[var(--sc-accent)]" />
                             ) : (
-                              <Phone className="h-4 w-4 text-[#0084FF]" />
+                              <Phone className="h-4 w-4 text-[var(--sc-accent)]" />
                             )}
                           </div>
                         </button>
@@ -1649,7 +1649,7 @@ export function WhatsAppShell({
                         setDrawerMode('direct');
                         setError(null);
                       }}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--sc-accent)] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)]"
                     >
                       <MessageSquarePlus className="h-4 w-4" />
                       <span>New chat</span>
@@ -1734,7 +1734,7 @@ export function WhatsAppShell({
                           />
                           {isGroup && (
                             <span
-                              className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-white bg-[#0084FF] text-white dark:border-[#0E131B]"
+                              className="absolute -bottom-0.5 -right-0.5 flex h-4.5 w-4.5 items-center justify-center rounded-full border-2 border-white bg-[var(--sc-accent)] text-white dark:border-[#0E131B]"
                               title="Group conversation"
                             >
                               <Users className="h-2.5 w-2.5" />
@@ -1746,7 +1746,7 @@ export function WhatsAppShell({
                             <p className="flex min-w-0 items-center gap-1 truncate font-display text-[15px] font-semibold text-[#0F172A] dark:text-white">
                               <span className="truncate">{displayName}</span>
                               {isPinned && (
-                                <Pin className="h-3 w-3 shrink-0 text-[#0084FF]" aria-label="Pinned" />
+                                <Pin className="h-3 w-3 shrink-0 text-[var(--sc-accent)]" aria-label="Pinned" />
                               )}
                               {isMuted && (
                                 <BellOff className="h-3 w-3 shrink-0 text-[#94A3B8]" aria-label="Muted" />
@@ -1756,7 +1756,7 @@ export function WhatsAppShell({
                               <span
                                 className={`shrink-0 text-[11px] tabular-nums ${
                                   isUnread || isSelected
-                                    ? 'font-semibold text-[#0084FF]'
+                                    ? 'font-semibold text-[var(--sc-accent)]'
                                     : 'text-[#64748B] dark:text-[#94A3B8]'
                                 }`}
                               >
@@ -1766,14 +1766,14 @@ export function WhatsAppShell({
                           </div>
                           <div className="mt-0.5 flex items-center justify-between gap-2">
                             {typingByRoom[item.roomId] ? (
-                              <p className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium text-[#0084FF]">
+                              <p className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium text-[var(--sc-accent)]">
                                 <span className="truncate">
                                   {isGroup ? `${typingByRoom[item.roomId].userName} is typing` : 'typing'}
                                 </span>
                                 <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
-                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
-                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
-                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[#0084FF]" />
+                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[var(--sc-accent)]" />
+                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[var(--sc-accent)]" />
+                                  <span className="safechat-dot h-1 w-1 rounded-full bg-[var(--sc-accent)]" />
                                 </span>
                               </p>
                             ) : chatPrefs.draftsByRoom[item.roomId] && !isSelected ? (
@@ -1797,7 +1797,7 @@ export function WhatsAppShell({
                             )}
                             {isUnread && (
                               <span
-                                className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#0084FF]"
+                                className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--sc-accent)]"
                                 aria-label="Unread message"
                               />
                             )}
@@ -1829,7 +1829,7 @@ export function WhatsAppShell({
                           }}
                           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F1F5F9] dark:text-white dark:hover:bg-[#1E2430]"
                         >
-                          <Pin className="h-3.5 w-3.5 text-[#0084FF]" />
+                          <Pin className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                           <span>{isPinned ? 'Unpin chat' : 'Pin chat'}</span>
                         </button>
                         <button
@@ -2149,7 +2149,7 @@ export function WhatsAppShell({
                     type="button"
                     disabled={joiningInvite}
                     onClick={handleAcceptInvite}
-                    className="mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                    className="mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-4 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
                   >
                     <Users className="h-4 w-4" />
                     <span>
@@ -2220,7 +2220,7 @@ export function WhatsAppShell({
                 setNicknameTarget((prev) => (prev ? { ...prev, value: e.target.value } : prev))
               }
               placeholder={nicknameTarget.fallback}
-              className="mt-3 min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              className="mt-3 min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base text-[#0F172A] outline-none focus:border-[var(--sc-accent)] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
             />
             <div className="mt-3 flex items-center justify-end gap-2">
               <button
@@ -2235,7 +2235,7 @@ export function WhatsAppShell({
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[#0084FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                className="rounded-xl bg-[var(--sc-accent)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
               >
                 Save
               </button>
@@ -2327,7 +2327,7 @@ export function WhatsAppShell({
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0084FF]/12 text-[#0084FF]">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--sc-accent)]/12 text-[var(--sc-accent)]">
                   <Users className="h-4 w-4" />
                 </div>
                 <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
@@ -2358,7 +2358,7 @@ export function WhatsAppShell({
                 onChange={(e) => setGroupName(e.target.value)}
                 placeholder="Group name"
                 autoFocus
-                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[var(--sc-accent)] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
               />
               <input
                 type="text"
@@ -2366,7 +2366,7 @@ export function WhatsAppShell({
                 value={groupDescription}
                 onChange={(e) => setGroupDescription(e.target.value)}
                 placeholder="Short description (optional)"
-                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                className="min-h-[40px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-base text-[#0F172A] outline-none transition-colors placeholder:text-sm placeholder:text-[#94A3B8] focus:border-[var(--sc-accent)] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
               />
             </div>
             {error && (
@@ -2389,7 +2389,7 @@ export function WhatsAppShell({
               <button
                 type="submit"
                 disabled={busy || config.settings.maintenanceMode || config.settings.pauseNewGroups}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-[var(--sc-accent)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
               >
                 <Users className="h-3.5 w-3.5" />
                 <span>{busy ? 'Creating...' : 'Create group'}</span>

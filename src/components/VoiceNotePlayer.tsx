@@ -72,7 +72,7 @@ export function VoiceNotePlayer({ src, durationSec = 0, isOwn }: VoiceNotePlayer
         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
           isOwn
             ? 'bg-white/25 text-white hover:bg-white/35'
-            : 'bg-[#0084FF] text-white hover:bg-[#0073E0]'
+            : 'bg-[var(--sc-accent)] text-white hover:bg-[var(--sc-accent-hover)]'
         }`}
         aria-label={playing ? 'Pause voice note' : 'Play voice note'}
       >
@@ -94,7 +94,7 @@ export function VoiceNotePlayer({ src, durationSec = 0, isOwn }: VoiceNotePlayer
           }`}
         >
           <div
-            className={`h-full rounded-full transition-all ${isOwn ? 'bg-white' : 'bg-[#0084FF]'}`}
+            className={`h-full rounded-full transition-all ${isOwn ? 'bg-white' : 'bg-[var(--sc-accent)]'}`}
             style={{ width: `${progress}%` }}
           />
         </div>

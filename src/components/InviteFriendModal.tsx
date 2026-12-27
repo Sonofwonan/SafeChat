@@ -173,7 +173,7 @@ export function InviteFriendModal({
               maxLength={240}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              className="w-full resize-none rounded-xl border border-[#E4E6EB] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#0B0E14] dark:text-white"
+              className="w-full resize-none rounded-xl border border-[#E4E6EB] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#2A2E35] dark:bg-[#0B0E14] dark:text-white"
             />
           </div>
 
@@ -189,13 +189,13 @@ export function InviteFriendModal({
               <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
                 Include my SafeNumber
               </p>
-              <p className="truncate font-mono text-[11px] text-[#0084FF]">
+              <p className="truncate font-mono text-[11px] text-[var(--sc-accent)]">
                 {formatSafeNumber(safeNumber)}
               </p>
             </div>
             <span
               className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                includeNumber ? 'bg-[#0084FF]' : 'bg-[#CBD5E1] dark:bg-[#3A404D]'
+                includeNumber ? 'bg-[var(--sc-accent)]' : 'bg-[#CBD5E1] dark:bg-[#3A404D]'
               }`}
             >
               <span
@@ -237,7 +237,7 @@ export function InviteFriendModal({
             <button
               type="button"
               onClick={() => void handleNativeShare()}
-              className="col-span-2 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white hover:bg-[#0073E0]"
+              className="col-span-2 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
             >
               <Share2 className="h-4 w-4" />
               Share invite
@@ -282,9 +282,9 @@ export function InviteFriendModal({
             </a>
             <a
               href={smsUrl}
-              className="flex flex-col items-center gap-1 rounded-xl border border-[#E4E6EB] bg-[#F8FAFC] py-2 text-[11px] font-semibold text-[#0F172A] hover:border-[#0084FF] hover:text-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+              className="flex flex-col items-center gap-1 rounded-xl border border-[#E4E6EB] bg-[#F8FAFC] py-2 text-[11px] font-semibold text-[#0F172A] hover:border-[var(--sc-accent)] hover:text-[var(--sc-accent)] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
             >
-              <Smartphone className="h-4 w-4 text-[#0084FF]" />
+              <Smartphone className="h-4 w-4 text-[var(--sc-accent)]" />
               SMS
             </a>
             <button
@@ -292,8 +292,8 @@ export function InviteFriendModal({
               onClick={() => setShowQr((v) => !v)}
               className={`flex flex-col items-center gap-1 rounded-xl border py-2 text-[11px] font-semibold transition-colors ${
                 showQr
-                  ? 'border-[#0084FF] bg-[#0084FF]/10 text-[#0084FF]'
-                  : 'border-[#E4E6EB] bg-[#F8FAFC] text-[#0F172A] hover:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white'
+                  ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/10 text-[var(--sc-accent)]'
+                  : 'border-[#E4E6EB] bg-[#F8FAFC] text-[#0F172A] hover:border-[var(--sc-accent)] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white'
               }`}
             >
               <QrCode className="h-4 w-4" />

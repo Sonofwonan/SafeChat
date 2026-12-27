@@ -404,7 +404,7 @@ export function RoomEntry({
         <button
           type="button"
           onClick={onFinishReveal}
-          className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0]"
+          className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-5 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)]"
         >
           <span>I saved my number, open chats</span>
           <ArrowRight className="h-4 w-4" />
@@ -425,7 +425,7 @@ export function RoomEntry({
             onClick={onGoHome}
             aria-label="Back to SafeChat home"
             title="Back to home"
-            className="rounded-2xl transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF] focus-visible:ring-offset-4 dark:focus-visible:ring-offset-[#0B0E14]"
+            className="rounded-2xl transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)] focus-visible:ring-offset-4 dark:focus-visible:ring-offset-[#0B0E14]"
           >
             <img
               src="/safechat-logo.jpg"
@@ -497,7 +497,7 @@ export function RoomEntry({
                   key={step}
                   className={`h-1.5 rounded-full transition-colors ${
                     step <= signupStep
-                      ? 'bg-[#0084FF]'
+                      ? 'bg-[var(--sc-accent)]'
                       : 'bg-[#E2E8F0] dark:bg-[#1E2636]'
                   }`}
                 />
@@ -524,7 +524,7 @@ export function RoomEntry({
                   placeholder="Alex Mensah"
                   autoComplete="name"
                   autoFocus
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
               <div>
@@ -542,7 +542,7 @@ export function RoomEntry({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="Shown to people you chat with"
                   autoComplete="nickname"
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
             </div>
@@ -566,7 +566,7 @@ export function RoomEntry({
                       setCountry(e.target.value);
                     }}
                     required
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   >
                     {countryOptions.map((c) => (
                       <option key={c} value={c}>
@@ -594,7 +594,7 @@ export function RoomEntry({
                     }}
                     autoComplete="address-level2"
                     autoFocus
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
               </div>
@@ -617,7 +617,7 @@ export function RoomEntry({
                     }}
                     placeholder={geo?.postal || 'e.g. 90210'}
                     autoComplete="postal-code"
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
                 <div className="flex items-end pb-1">
@@ -649,7 +649,7 @@ export function RoomEntry({
                   value={dateOfBirth}
                   onChange={(e) => setDateOfBirth(e.target.value)}
                   autoComplete="bday"
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
 
@@ -667,7 +667,7 @@ export function RoomEntry({
                   value={about}
                   onChange={(e) => setAbout(e.target.value)}
                   placeholder="Hey there! I am using SafeChat."
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
             </div>
@@ -688,7 +688,7 @@ export function RoomEntry({
                 onClick={() => fileInputRef.current?.click()}
                 disabled={photoBusy}
                 aria-label={avatarUrl ? 'Change profile photo' : 'Upload profile photo'}
-                className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-[#0084FF] focus:ring-offset-4 dark:focus:ring-offset-[#0B0E14]"
+                className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-[var(--sc-accent)] focus:ring-offset-4 dark:focus:ring-offset-[#0B0E14]"
               >
                 <Avatar
                   name={displayPreviewName}
@@ -696,7 +696,7 @@ export function RoomEntry({
                   imageUrl={avatarUrl}
                   size="xl"
                 />
-                <span className="absolute bottom-0 right-0 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#0084FF] text-white shadow-sm transition-transform group-hover:scale-105 dark:border-[#0B0E14]">
+                <span className="absolute bottom-0 right-0 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[var(--sc-accent)] text-white shadow-sm transition-transform group-hover:scale-105 dark:border-[#0B0E14]">
                   <Camera className="h-4 w-4" />
                 </span>
               </button>
@@ -762,7 +762,7 @@ export function RoomEntry({
                     placeholder="At least 8 characters"
                     autoComplete="new-password"
                     autoFocus
-                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                   <button
                     type="button"
@@ -791,7 +791,7 @@ export function RoomEntry({
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Repeat password"
                   autoComplete="new-password"
-                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2.5 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
@@ -824,7 +824,7 @@ export function RoomEntry({
             <button
               type="submit"
               disabled={busy || photoBusy}
-              className="flex min-h-[48px] w-full flex-1 items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+              className="flex min-h-[48px] w-full flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
             >
               <span>
                 {signupStep === 3
@@ -859,7 +859,7 @@ export function RoomEntry({
               value={resetNumber}
               onChange={(e) => setResetNumber(formatSafeNumber(e.target.value))}
               placeholder="742 819 304"
-              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
             />
           </div>
           <div>
@@ -876,7 +876,7 @@ export function RoomEntry({
               value={resetKey}
               onChange={(e) => setResetKey(e.target.value.toUpperCase())}
               placeholder="SC-XXXX-XXXX-XXXX-XXXX"
-              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base sm:text-sm tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base sm:text-sm tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
             />
           </div>
           <div>
@@ -896,7 +896,7 @@ export function RoomEntry({
               onChange={(e) => setResetNewPw(e.target.value)}
               placeholder="At least 8 characters"
               autoComplete="new-password"
-              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              className="min-h-[44px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
             />
           </div>
           {error && (
@@ -918,7 +918,7 @@ export function RoomEntry({
             <button
               type="submit"
               disabled={busy}
-              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
             >
               <span>{busy ? 'Resetting...' : 'Reset password'}</span>
             </button>
@@ -943,7 +943,7 @@ export function RoomEntry({
               onChange={(e) => setLoginNumber(formatSafeNumber(e.target.value))}
               placeholder="742 819 304"
               autoComplete="username"
-              className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+              className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 py-2 font-mono text-base tracking-wider text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
             />
           </div>
 
@@ -963,7 +963,7 @@ export function RoomEntry({
                   setError(null);
                   setShowForgot(true);
                 }}
-                className="text-xs font-semibold text-[#0084FF] hover:underline"
+                className="text-xs font-semibold text-[var(--sc-accent)] hover:underline"
               >
                 Forgot password?
               </button>
@@ -977,7 +977,7 @@ export function RoomEntry({
                 onChange={(e) => setLoginPassword(e.target.value)}
                 placeholder="Enter your password"
                 autoComplete="current-password"
-                className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                className="min-h-[46px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3.5 pr-11 py-2 text-base sm:text-sm text-[#0F172A] outline-none transition-colors focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
               />
               <button
                 type="button"
@@ -1004,7 +1004,7 @@ export function RoomEntry({
           <button
             type="submit"
             disabled={busy}
-            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
           >
             <span>{busy ? 'Signing in...' : 'Sign in'}</span>
             <ArrowRight className="h-4 w-4" />

@@ -101,7 +101,7 @@ export function QrCodeModal({
             </div>
           )}
           {displayLabel && (
-            <p className="mt-3 font-mono text-sm font-bold tracking-wide text-[#0084FF]">
+            <p className="mt-3 font-mono text-sm font-bold tracking-wide text-[var(--sc-accent)]">
               {displayLabel}
             </p>
           )}
@@ -111,7 +111,7 @@ export function QrCodeModal({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+            className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[var(--sc-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
           >
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             {copied ? 'Copied' : 'Copy link'}

@@ -188,7 +188,7 @@ export function SupportChannelModal({
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E4E6EB] bg-[#F8FAFC] px-4 py-3.5 dark:border-[#2A2E35] dark:bg-[#141821]">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0084FF] text-white shadow-xs">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--sc-accent)] text-white shadow-xs">
               <Headphones className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -196,7 +196,7 @@ export function SupportChannelModal({
                 <h2 className="truncate font-display text-sm font-bold text-[#1C1E21] dark:text-white">
                   SafeChat Support
                 </h2>
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--sc-accent)]" />
               </div>
               <p className="truncate text-[11px] text-[#16A34A] dark:text-[#4ADE80]">
                 Direct support channel · Replies saved here
@@ -221,7 +221,7 @@ export function SupportChannelModal({
               type="button"
               disabled={sending}
               onClick={() => void sendMessage(t.prompt, t.id)}
-              className="shrink-0 whitespace-nowrap rounded-full border border-[#0084FF]/30 bg-[#0084FF]/8 px-3 py-1.5 text-[11px] font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF] hover:text-white disabled:opacity-50"
+              className="shrink-0 whitespace-nowrap rounded-full border border-[var(--sc-accent)]/30 bg-[var(--sc-accent)]/8 px-3 py-1.5 text-[11px] font-semibold text-[var(--sc-accent)] transition-colors hover:bg-[var(--sc-accent)] hover:text-white disabled:opacity-50"
             >
               {t.label}
             </button>
@@ -249,7 +249,7 @@ export function SupportChannelModal({
                   <div
                     className={`max-w-[85%] overflow-hidden rounded-2xl text-[13.5px] leading-relaxed ${
                       isUser
-                        ? 'rounded-br-md bg-[#0084FF] text-white'
+                        ? 'rounded-br-md bg-[var(--sc-accent)] text-white'
                         : 'rounded-bl-md bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F242E] dark:text-[#F0F2F5]'
                     }`}
                   >
@@ -278,7 +278,7 @@ export function SupportChannelModal({
                         onClose();
                         onOpenUpgradeStatus();
                       }}
-                      className="mt-1 inline-flex items-center gap-1 rounded-lg border border-[#0084FF]/30 bg-[#0084FF]/10 px-2.5 py-1 text-[11px] font-semibold text-[#0084FF] hover:bg-[#0084FF]/15"
+                      className="mt-1 inline-flex items-center gap-1 rounded-lg border border-[var(--sc-accent)]/30 bg-[var(--sc-accent)]/10 px-2.5 py-1 text-[11px] font-semibold text-[var(--sc-accent)] hover:bg-[var(--sc-accent)]/15"
                     >
                       <Receipt className="h-3 w-3" />
                       <span>Check payment status</span>
@@ -342,7 +342,7 @@ export function SupportChannelModal({
             onClick={() => fileInputRef.current?.click()}
             aria-label="Attach screenshot"
             title="Attach screenshot"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E4E6EB] bg-[#F5F6F8] text-[#475569] transition-colors hover:border-[#0084FF] hover:text-[#0084FF] disabled:opacity-40 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#CBD5E1]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E4E6EB] bg-[#F5F6F8] text-[#475569] transition-colors hover:border-[var(--sc-accent)] hover:text-[var(--sc-accent)] disabled:opacity-40 dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#CBD5E1]"
           >
             <ImagePlus className="h-4.5 w-4.5" />
           </button>
@@ -352,13 +352,13 @@ export function SupportChannelModal({
             onChange={(e) => setDraft(e.target.value)}
             maxLength={1000}
             placeholder="Write a message or attach a screenshot..."
-            className="min-h-[42px] flex-1 rounded-full border border-[#E4E6EB] bg-[#F5F6F8] px-4 text-sm text-[#1C1E21] outline-none transition-colors placeholder:text-[#8E95A0] focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
+            className="min-h-[42px] flex-1 rounded-full border border-[#E4E6EB] bg-[#F5F6F8] px-4 text-sm text-[#1C1E21] outline-none transition-colors placeholder:text-[#8E95A0] focus:border-[var(--sc-accent)] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
           />
           <button
             type="submit"
             disabled={sending || (!draft.trim() && !attachment)}
             aria-label="Send message to Support"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0084FF] text-white transition-colors hover:bg-[#0073E0] disabled:opacity-40"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--sc-accent)] text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-40"
           >
             <Send className="h-4 w-4" />
           </button>

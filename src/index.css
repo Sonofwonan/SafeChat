@@ -406,6 +406,14 @@
   color: var(--sc-accent);
 }
 
+.sc-user-root .sc-accent-border {
+  border-color: var(--sc-accent);
+}
+
+.sc-user-root .sc-accent-soft-bg {
+  background-color: var(--sc-accent-soft);
+}
+
 .sc-user-root .sc-bubble-in {
   background-color: var(--sc-bubble-in);
   border: 1px solid var(--sc-bubble-in-border);

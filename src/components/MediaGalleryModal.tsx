@@ -82,7 +82,7 @@ export default function MediaGalleryModal({
                 onClick={() => setTab(t.id)}
                 className={`flex items-center justify-center gap-1 border-b-2 px-1 py-2 text-[11px] font-semibold transition ${
                   active
-                    ? 'border-[#0084FF] text-[#0084FF]'
+                    ? 'border-[var(--sc-accent)] text-[var(--sc-accent)]'
                     : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -158,7 +158,7 @@ export default function MediaGalleryModal({
                     key={m.id}
                     className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"
                   >
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-[#0084FF]">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-[var(--sc-accent)]">
                       <FileText className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1">

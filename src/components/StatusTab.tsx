@@ -9,7 +9,7 @@ interface StatusTabProps {
   sessionToken: string;
 }
 
-const STATUS_COLORS = ['#0084FF', '#0F172A', '#059669', '#7C3AED', '#DB2777', '#D97706', '#DC2626'];
+const STATUS_COLORS = ['var(--sc-accent)', '#0F172A', '#059669', '#7C3AED', '#DB2777', '#D97706', '#DC2626'];
 
 function formatRelative(ts: number): string {
   const diff = Math.max(0, Date.now() - ts);
@@ -165,7 +165,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
       <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#141A24]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className={myUpdates.length > 0 ? 'rounded-full p-0.5 ring-2 ring-[#0084FF]' : ''}>
+            <div className={myUpdates.length > 0 ? 'rounded-full p-0.5 ring-2 ring-[var(--sc-accent)]' : ''}>
               <Avatar
                 name={profile.username}
                 color={profile.avatarColor}
@@ -188,7 +188,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[#D8DEE8] bg-white text-[#475569] hover:text-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-[#CBD5E1]"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[#D8DEE8] bg-white text-[#475569] hover:text-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-[#CBD5E1]"
               aria-label="Add photo status"
               title="Photo status"
             >
@@ -200,7 +200,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
                 setMode('text');
                 setComposerOpen(true);
               }}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E0]"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--sc-accent)] text-white hover:bg-[var(--sc-accent-hover)]"
               aria-label="Add text status"
               title="Text status"
             >
@@ -230,7 +230,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
                   ) : (
                     <span
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-bold text-white"
-                      style={{ backgroundColor: item.bgColor || '#0084FF' }}
+                      style={{ backgroundColor: item.bgColor || 'var(--sc-accent)' }}
                     >
                       <Type className="h-3.5 w-3.5" />
                     </span>
@@ -283,7 +283,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
               >
                 <div
                   className={`rounded-full p-0.5 ring-2 ${
-                    item.viewedByMe ? 'ring-[#CBD5E1] dark:ring-[#475569]' : 'ring-[#0084FF]'
+                    item.viewedByMe ? 'ring-[#CBD5E1] dark:ring-[#475569]' : 'ring-[var(--sc-accent)]'
                   }`}
                 >
                   <Avatar
@@ -358,7 +358,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
                     type="button"
                     onClick={() => setBgColor(c)}
                     className={`h-6 w-6 rounded-full transition ${
-                      bgColor === c ? 'ring-2 ring-[#0084FF] ring-offset-2 dark:ring-offset-[#161C28]' : ''
+                      bgColor === c ? 'ring-2 ring-[var(--sc-accent)] ring-offset-2 dark:ring-offset-[#161C28]' : ''
                     }`}
                     style={{ backgroundColor: c }}
                     aria-label="Pick background color"
@@ -373,7 +373,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
                 value={textDraft}
                 onChange={(e) => setTextDraft(e.target.value.slice(0, 140))}
                 placeholder="Optional caption..."
-                className="mt-2.5 w-full rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] px-3 py-2 text-base sm:text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                className="mt-2.5 w-full rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] px-3 py-2 text-base sm:text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
               />
             )}
 
@@ -391,7 +391,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
               <button
                 type="submit"
                 disabled={posting}
-                className="min-h-[38px] flex-1 rounded-xl bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+                className="min-h-[38px] flex-1 rounded-xl bg-[var(--sc-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
               >
                 {posting ? 'Posting...' : 'Post status'}
               </button>
@@ -447,7 +447,7 @@ export function StatusTab({ profile, sessionToken }: StatusTabProps) {
             ) : (
               <div
                 className="flex min-h-[260px] w-full items-center justify-center rounded-2xl p-6 text-center text-xl font-bold shadow-lg"
-                style={{ backgroundColor: activeStatus.bgColor || '#0084FF' }}
+                style={{ backgroundColor: activeStatus.bgColor || 'var(--sc-accent)' }}
               >
                 {activeStatus.text}
               </div>

@@ -371,7 +371,7 @@ export function MessengerClient({
       roomId,
       peerName: peerName || callPeerRef.current?.name || 'Contact',
       peerNumber: peerNumber || '',
-      peerColor: peerColor || callPeerRef.current?.color || '#0084FF',
+      peerColor: peerColor || callPeerRef.current?.color || 'var(--sc-accent)',
       peerAvatarUrl,
       callKind: callKindRef.current,
       direction: callDirectionRef.current,
@@ -1242,7 +1242,7 @@ export function MessengerClient({
           const caller = {
             id: String(data.fromUserId ?? ''),
             name: String(data.fromName ?? 'Partner'),
-            color: String(data.fromColor ?? '#0084FF'),
+            color: String(data.fromColor ?? 'var(--sc-accent)'),
           };
           incomingOfferRef.current = {
             sdp: data.sdp as RTCSessionDescriptionInit,
@@ -1496,12 +1496,17 @@ export function MessengerClient({
       ),
     [effectivePlanId, dark, config.settings.display?.tierWallpapersEnabled]
   );
-  const ownBubbleBg =
-    activeTheme.id === 'messenger'
-      ? { backgroundColor: 'var(--sc-accent)' }
-      : {
-          backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
-        };
+  const activeDesignStyle = config.settings.display?.designStyle ?? 'classic';
+  const useGlobalDesignAccent =
+    activeDesignStyle !== 'classic' || activeTheme.id === 'messenger';
+  const uiAccentColor = useGlobalDesignAccent
+    ? 'var(--sc-accent)'
+    : activeTheme.primary;
+  const ownBubbleBg = useGlobalDesignAccent
+    ? { backgroundColor: 'var(--sc-accent)' }
+    : {
+        backgroundImage: `linear-gradient(135deg, ${activeTheme.gradientFrom}, ${activeTheme.gradientTo})`,
+      };
   const isMuted = Boolean(selfMember?.mutedUntil && selfMember.mutedUntil > Date.now());
   const isRestricted = Boolean(selfMember?.restrictedFromMessaging);
   const isSubscribed = selfMember ? selfMember.isSubscribed : effectivePlanId !== 'free';
@@ -1831,7 +1836,7 @@ export function MessengerClient({
       setCallPeer({
         id: primaryPeer?.id || peerNumber || roomId,
         name: primaryPeer?.name || peerName || 'Partner',
-        color: primaryPeer?.avatarColor || peerColor || '#0084FF',
+        color: primaryPeer?.avatarColor || peerColor || 'var(--sc-accent)',
       });
       setCallKind(kind);
       setCallPhase('outgoing');
@@ -2586,9 +2591,9 @@ export function MessengerClient({
     const el = document.getElementById(`msg-${messageId}`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.add('ring-2', 'ring-[#0084FF]/60', 'rounded-2xl');
+      el.classList.add('ring-2', 'ring-[var(--sc-accent)]/60', 'rounded-2xl');
       setTimeout(() => {
-        el.classList.remove('ring-2', 'ring-[#0084FF]/60', 'rounded-2xl');
+        el.classList.remove('ring-2', 'ring-[var(--sc-accent)]/60', 'rounded-2xl');
       }, 1600);
     }
   }
@@ -3002,7 +3007,7 @@ export function MessengerClient({
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
             className={`break-all underline ${
-              isOwn ? 'text-white decoration-white/75' : 'text-[#0084FF] dark:text-[#60A5FA]'
+              isOwn ? 'text-white decoration-white/75' : 'text-[var(--sc-accent)] dark:text-[#60A5FA]'
             }`}
           >
             {part}
@@ -3014,7 +3019,7 @@ export function MessengerClient({
           <span
             key={i}
             className={`rounded px-0.5 font-semibold ${
-              isOwn ? 'bg-white/20 text-white' : 'bg-[#0084FF]/12 text-[#0084FF] dark:text-[#60A5FA]'
+              isOwn ? 'bg-white/20 text-white' : 'bg-[var(--sc-accent)]/12 text-[var(--sc-accent)] dark:text-[#60A5FA]'
             }`}
           >
             {part}
@@ -3109,7 +3114,7 @@ export function MessengerClient({
                     roomState?.locked
                       ? 'text-[#DC2626]'
                       : typingPeers.length > 0
-                      ? 'font-medium text-[#0084FF]'
+                      ? 'font-medium text-[var(--sc-accent)]'
                       : !isGroup && anyPeerOnline
                       ? 'text-[#16A34A]'
                       : 'text-[#65676B] dark:text-[#A0A6AE]'
@@ -3127,7 +3132,7 @@ export function MessengerClient({
                 <button
                   type="button"
                   onClick={handleCopyInvite}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#0084FF]/10 px-3 text-xs font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/20"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--sc-accent)]/10 px-3 text-xs font-semibold text-[var(--sc-accent)] transition-colors hover:bg-[var(--sc-accent)]/20"
                   title="Copy group invite link"
                   aria-label="Copy group invite link"
                 >
@@ -3148,7 +3153,7 @@ export function MessengerClient({
               <>
                 {roomState?.defaultMessageTimer && roomState.defaultMessageTimer !== 'off' && (
                   <span
-                    className="mr-1 hidden items-center gap-1 rounded-lg bg-[#0084FF]/10 px-2 py-1 text-[11px] font-semibold text-[#0084FF] sm:inline-flex"
+                    className="mr-1 hidden items-center gap-1 rounded-lg bg-[var(--sc-accent)]/10 px-2 py-1 text-[11px] font-semibold text-[var(--sc-accent)] sm:inline-flex"
                     title={`Disappearing messages set to ${roomState.defaultMessageTimer}`}
                   >
                     <Clock className="h-3 w-3" />
@@ -3162,7 +3167,7 @@ export function MessengerClient({
                   style={{
                     color:
                       config.settings.voiceCallsEnabled && activePlan.allowVoiceCalls
-                        ? activeTheme.primary
+                        ? uiAccentColor
                         : '#94A3B8',
                   }}
                   title={activePlan.allowVoiceCalls ? 'Voice call' : 'Voice calls (Standard or Plus)'}
@@ -3177,7 +3182,7 @@ export function MessengerClient({
                   style={{
                     color:
                       config.settings.videoCallsEnabled && activePlan.allowVideoCalls
-                        ? activeTheme.primary
+                        ? uiAccentColor
                         : '#94A3B8',
                   }}
                   title={activePlan.allowVideoCalls ? 'Video call' : 'Video calls (Plus)'}
@@ -3195,7 +3200,7 @@ export function MessengerClient({
                 setSearchMatchIdx(0);
               }}
               className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] sm:h-10 sm:w-10 dark:hover:bg-[#23272F] ${
-                searchOpen ? 'text-[#0084FF]' : 'text-[#65676B] dark:text-[#A0A6AE]'
+                searchOpen ? 'text-[var(--sc-accent)]' : 'text-[#65676B] dark:text-[#A0A6AE]'
               }`}
               title="Search messages"
               aria-label="Search messages"
@@ -3334,7 +3339,7 @@ export function MessengerClient({
                     }}
                     className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
                       searchFilter === chip.id
-                        ? 'bg-[#0084FF] text-white'
+                        ? 'bg-[var(--sc-accent)] text-white'
                         : 'bg-white text-[#64748B] ring-1 ring-[#E2E6EC] hover:text-[#0F172A] dark:bg-[#191D26] dark:text-[#94A3B8] dark:ring-[#2A2E35]'
                     }`}
                   >
@@ -3361,8 +3366,8 @@ export function MessengerClient({
               ? pinnedMsg.fileName || 'Document'
               : pinnedMsg.text;
           return (
-            <div className="flex shrink-0 items-center gap-2 border-b border-[#0084FF]/20 bg-[#0084FF]/5 px-3 py-1.5 text-xs">
-              <Pin className="h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--sc-accent)]/20 bg-[var(--sc-accent)]/5 px-3 py-1.5 text-xs">
+              <Pin className="h-3.5 w-3.5 shrink-0 text-[var(--sc-accent)]" />
               <button
                 type="button"
                 onClick={() => jumpToMessage(pinnedMsg.id)}
@@ -3422,7 +3427,7 @@ export function MessengerClient({
               activeBroadcast.tone === 'warning'
                 ? 'border-[#D97706]/30 bg-[#D97706]/10 text-[#92400E] dark:text-[#FBBF24]'
                 : activeBroadcast.tone === 'promo'
-                ? 'border-[#0084FF]/30 bg-[#0084FF]/10 text-[#005CC5] dark:text-[#60A5FA]'
+                ? 'border-[var(--sc-accent)]/30 bg-[var(--sc-accent)]/10 text-[#005CC5] dark:text-[#60A5FA]'
                 : 'border-[#E4E6EB] bg-[#F0F2F5] text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#E5E7EB]'
             }`}
           >
@@ -3535,9 +3540,9 @@ export function MessengerClient({
                         {isMissed ? (
                           <PhoneMissed className="h-3.5 w-3.5 text-[#DC2626]" />
                         ) : msg.callKind === 'video' ? (
-                          <Video className="h-3.5 w-3.5 text-[#0084FF]" />
+                          <Video className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                         ) : msg.senderId === userId ? (
-                          <PhoneOutgoing className="h-3.5 w-3.5 text-[#0084FF]" />
+                          <PhoneOutgoing className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                         ) : (
                           <PhoneIncoming className="h-3.5 w-3.5 text-[#16A34A]" />
                         )}
@@ -3605,7 +3610,7 @@ export function MessengerClient({
                       : 'text-white/80';
                   const readClass =
                     tone === 'onLight'
-                      ? 'text-[#0084FF] dark:text-[#53BDEB]'
+                      ? 'text-[var(--sc-accent)] dark:text-[#53BDEB]'
                       : 'text-[#BAE6FD] drop-shadow-[0_0_1px_rgba(0,0,0,0.28)]';
                   return (
                     <span
@@ -3787,7 +3792,7 @@ export function MessengerClient({
                             }`}
                             style={isOwn ? ownBubbleBg : undefined}
                           >
-                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${isOwn ? 'bg-white/20 text-white' : 'bg-[#0084FF]/15 text-[#0084FF]'}`}>
+                            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${isOwn ? 'bg-white/20 text-white' : 'bg-[var(--sc-accent)]/15 text-[var(--sc-accent)]'}`}>
                               <FileText className="h-4.5 w-4.5" />
                             </div>
                             <div className="min-w-0 flex-1">
@@ -3837,10 +3842,10 @@ export function MessengerClient({
                                   }}
                                   className={`flex min-w-[180px] items-center justify-between gap-3 border px-3.5 py-2.5 text-left text-xs font-semibold transition ${bubbleRadius} ${
                                     isOwn
-                                      ? 'border-[#0084FF]/30 bg-[#0084FF] text-white'
+                                      ? 'border-[var(--sc-accent)]/30 bg-[var(--sc-accent)] text-white'
                                       : alreadyOpened
                                       ? 'border-[#E2E6EC] bg-[#F1F5F9] text-[#64748B] dark:border-[#242C3A] dark:bg-[#191D26] dark:text-[#94A3B8]'
-                                      : 'border-[#0084FF]/35 bg-[#EFF6FF] text-[#005CC5] hover:bg-[#DBEAFE] dark:border-[#0084FF]/40 dark:bg-[#132238] dark:text-[#93C5FD]'
+                                      : 'border-[var(--sc-accent)]/35 bg-[#EFF6FF] text-[#005CC5] hover:bg-[#DBEAFE] dark:border-[var(--sc-accent)]/40 dark:bg-[#132238] dark:text-[#93C5FD]'
                                   }`}
                                 >
                                   <span className="inline-flex items-center gap-2">
@@ -3920,7 +3925,7 @@ export function MessengerClient({
                                 {shouldBlurContent && (
                                   <span className="absolute inset-0 flex items-center justify-center bg-black/25 p-3">
                                     <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-[11px] font-semibold text-[#0F172A] shadow-sm">
-                                      <Lock className="h-3 w-3 text-[#0084FF]" />
+                                      <Lock className="h-3 w-3 text-[var(--sc-accent)]" />
                                       <span>Upgrade to view</span>
                                     </span>
                                   </span>
@@ -3935,7 +3940,7 @@ export function MessengerClient({
                               <p
                                 className={`max-w-[260px] whitespace-pre-wrap break-words px-2.5 py-1.5 text-xs ${
                                   isOwn
-                                    ? 'rounded-xl bg-[#0084FF] text-white'
+                                    ? 'rounded-xl bg-[var(--sc-accent)] text-white'
                                     : 'rounded-xl bg-[#F0F2F5] text-[#1C1E21] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
                                 }`}
                               >
@@ -3946,7 +3951,7 @@ export function MessengerClient({
                               <button
                                 type="button"
                                 onClick={() => onRequestUpgrade('pro', 'Upgrade to send and view clear photos.')}
-                                className={`inline-flex items-center gap-1 px-1 text-[11px] font-semibold text-[#0084FF] hover:underline ${
+                                className={`inline-flex items-center gap-1 px-1 text-[11px] font-semibold text-[var(--sc-accent)] hover:underline ${
                                   isOwn ? 'self-end' : 'self-start'
                                 }`}
                               >
@@ -3959,7 +3964,7 @@ export function MessengerClient({
                           <div
                             className={`w-[248px] max-w-full border px-3.5 py-2.5 text-left ${bubbleRadius} ${
                               isOwn
-                                ? 'border-[#0084FF]/30 bg-white text-[#0F172A] shadow-sm dark:bg-[#191D26] dark:text-white'
+                                ? 'border-[var(--sc-accent)]/30 bg-white text-[#0F172A] shadow-sm dark:bg-[#191D26] dark:text-white'
                                 : 'border-[#E2E6EC] bg-white text-[#0F172A] shadow-sm dark:border-[#2A2E35] dark:bg-[#1F232B] dark:text-[#F0F2F5]'
                             }`}
                           >
@@ -3970,7 +3975,7 @@ export function MessengerClient({
                               </p>
                             )}
                             <p className="flex items-start gap-1.5 text-xs font-bold leading-snug">
-                              <BarChart3 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0084FF]" />
+                              <BarChart3 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--sc-accent)]" />
                               <span>{msg.poll.question}</span>
                             </p>
                             <div className="mt-2.5 space-y-1.5">
@@ -3986,12 +3991,12 @@ export function MessengerClient({
                                       onClick={() => handleVotePoll(msg.id, opt.id)}
                                       className={`relative w-full overflow-hidden rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
                                         votedByMe
-                                          ? 'border-[#0084FF] bg-[#0084FF]/5 font-semibold'
-                                          : 'border-[#E2E6EC] bg-[#F8FAFC] hover:border-[#0084FF]/50 dark:border-[#2A2E35] dark:bg-[#14171D]'
+                                          ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/5 font-semibold'
+                                          : 'border-[#E2E6EC] bg-[#F8FAFC] hover:border-[var(--sc-accent)]/50 dark:border-[#2A2E35] dark:bg-[#14171D]'
                                       }`}
                                     >
                                       <span
-                                        className="pointer-events-none absolute inset-y-0 left-0 bg-[#0084FF]/15 transition-all"
+                                        className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--sc-accent)]/15 transition-all"
                                         style={{ width: `${pct}%` }}
                                       />
                                       <span className="relative flex items-center justify-between gap-2">
@@ -4056,7 +4061,7 @@ export function MessengerClient({
                             <button
                               type="button"
                               onClick={() => handleRetryMessage(msg.id)}
-                              className="rounded-lg bg-[#0084FF]/15 px-2 py-0.5 font-semibold text-[#0084FF] hover:bg-[#0084FF]/25"
+                              className="rounded-lg bg-[var(--sc-accent)]/15 px-2 py-0.5 font-semibold text-[var(--sc-accent)] hover:bg-[var(--sc-accent)]/25"
                             >
                               Retry
                             </button>
@@ -4205,7 +4210,7 @@ export function MessengerClient({
                             <button
                               type="button"
                               onClick={() => handlePinMessage(msg.id)}
-                              className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-[#F0F2F5] dark:hover:bg-[#2A2E35] ${msg.pinnedAt ? 'text-[#0084FF]' : 'text-[#65676B] dark:text-[#A0A6AE]'}`}
+                              className={`flex h-7 w-7 items-center justify-center rounded-full hover:bg-[#F0F2F5] dark:hover:bg-[#2A2E35] ${msg.pinnedAt ? 'text-[var(--sc-accent)]' : 'text-[#65676B] dark:text-[#A0A6AE]'}`}
                               aria-label={msg.pinnedAt ? 'Unpin message' : 'Pin message'}
                               title={msg.pinnedAt ? 'Unpin' : 'Pin'}
                             >
@@ -4251,7 +4256,7 @@ export function MessengerClient({
                                   onClick={() => handleReact(msg.id, emoji)}
                                   className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] shadow-xs transition-colors ${
                                     reacted
-                                      ? 'border-[#0084FF]/40 bg-[#0084FF]/10 text-[#0084FF]'
+                                      ? 'border-[var(--sc-accent)]/40 bg-[var(--sc-accent)]/10 text-[var(--sc-accent)]'
                                       : 'border-[#E4E6EB] bg-white text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-[#F0F2F5]'
                                   }`}
                                 >
@@ -4308,13 +4313,13 @@ export function MessengerClient({
                     size="sm"
                   />
                   <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm bg-[#F0F2F5] px-3.5 py-2.5 dark:bg-[#1F232B]">
-                    <span className="text-xs font-medium text-[#0084FF]">
+                    <span className="text-xs font-medium text-[var(--sc-accent)]">
                       {isGroup ? `${typingPeers[0].name} is typing` : 'typing'}
                     </span>
                     <span className="inline-flex items-center gap-1" aria-hidden="true">
-                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[#0084FF]" />
-                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[#0084FF]" />
-                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[#0084FF]" />
+                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[var(--sc-accent)]" />
+                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[var(--sc-accent)]" />
+                      <span className="safechat-dot h-1.5 w-1.5 rounded-full bg-[var(--sc-accent)]" />
                     </span>
                   </div>
                 </div>
@@ -4332,7 +4337,7 @@ export function MessengerClient({
             >
               <ArrowDown className="h-4 w-4" />
               {unreadBelowCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#0084FF] px-1 text-[10px] font-bold text-white shadow">
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--sc-accent)] px-1 text-[10px] font-bold text-white shadow">
                   {unreadBelowCount > 99 ? '99+' : unreadBelowCount}
                 </span>
               )}
@@ -4399,7 +4404,7 @@ export function MessengerClient({
                   handleDraftChange(next);
                   inputRef.current?.focus();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-xs font-medium text-[#0F172A] ring-1 ring-[#E2E6EC] hover:bg-[#EFF6FF] hover:text-[#0084FF] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-xs font-medium text-[#0F172A] ring-1 ring-[#E2E6EC] hover:bg-[#EFF6FF] hover:text-[var(--sc-accent)] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
               >
                 <Avatar name={m.name} color={m.avatarColor} imageUrl={m.avatarUrl} size="sm" />
                 <span>@{m.name}</span>
@@ -4412,7 +4417,7 @@ export function MessengerClient({
         {editingMessage && (
           <div className="flex shrink-0 items-center justify-between border-t border-[#E4E6EB] bg-[#EFF6FF] px-2.5 py-1.5 text-xs sm:px-4 sm:py-2 dark:border-[#2A2E35] dark:bg-[#152033]">
             <div className="min-w-0">
-              <p className="font-semibold text-[#0084FF]">Editing message</p>
+              <p className="font-semibold text-[var(--sc-accent)]">Editing message</p>
               <p className="truncate text-[#475569] dark:text-[#CBD5E1]">{editingMessage.text}</p>
             </div>
             <button
@@ -4477,7 +4482,7 @@ export function MessengerClient({
               }}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-semibold text-[#1C1E21] ring-1 ring-[#E4E6EB] hover:bg-[#F0F2F5] dark:bg-[#1F232B] dark:text-white dark:ring-[#2A2E35]"
             >
-              <ImageIcon className="h-3.5 w-3.5 text-[#0084FF]" />
+              <ImageIcon className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
               <span>Photo</span>
             </button>
             <button
@@ -4563,7 +4568,7 @@ export function MessengerClient({
               <button
                 type="button"
                 onClick={() => stopVoiceRecording(false)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E0]"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--sc-accent)] text-white hover:bg-[var(--sc-accent-hover)]"
                 aria-label="Send voice note"
               >
                 <SendHorizontal className="h-4.5 w-4.5" />
@@ -4575,8 +4580,8 @@ export function MessengerClient({
                 type="button"
                 disabled={uploadingImage || composerDisabled}
                 onClick={() => setShowAttachMenu((v) => !v)}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F] ${showAttachMenu ? 'bg-[#0084FF]/10' : ''}`}
-                style={{ color: activeTheme.primary }}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F] ${showAttachMenu ? 'bg-[var(--sc-accent)]/10' : ''}`}
+                style={{ color: uiAccentColor }}
                 title="Attach photo, document, or video"
                 aria-label="Attach file"
               >
@@ -4588,7 +4593,7 @@ export function MessengerClient({
                 disabled={composerDisabled}
                 onClick={() => setShowEmojiPicker((s) => !s)}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
-                style={{ color: activeTheme.primary }}
+                style={{ color: uiAccentColor }}
                 aria-label="Toggle emoji picker"
               >
                 <Smile className="h-5 w-5" />
@@ -4629,7 +4634,7 @@ export function MessengerClient({
                     ? `Wait ${cooldownSecs}s...`
                     : 'Message'
                 }
-                className="min-h-[38px] w-0 min-w-0 flex-1 rounded-full bg-[#F0F2F5] px-3 text-base text-[#1C1E21] outline-none transition-colors placeholder:text-sm placeholder:text-[#65676B] focus:ring-2 focus:ring-[#0084FF]/30 disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm dark:bg-[#1F232B] dark:text-white dark:placeholder:text-[#8E95A0]"
+                className="min-h-[38px] w-0 min-w-0 flex-1 rounded-full bg-[#F0F2F5] px-3 text-base text-[#1C1E21] outline-none transition-colors placeholder:text-sm placeholder:text-[#65676B] focus:ring-2 focus:ring-[var(--sc-accent)]/30 disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm dark:bg-[#1F232B] dark:text-white dark:placeholder:text-[#8E95A0]"
               />
 
               {!draft.trim() && (
@@ -4638,7 +4643,7 @@ export function MessengerClient({
                   disabled={composerDisabled}
                   onClick={() => void startVoiceRecording()}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#F0F2F5] disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
-                  style={{ color: activeTheme.primary }}
+                  style={{ color: uiAccentColor }}
                   title="Record voice note"
                   aria-label="Record voice note"
                 >
@@ -4650,7 +4655,7 @@ export function MessengerClient({
                 type="submit"
                 disabled={composerDisabled || (cooldownSecs > 0 && draft.trim().length > 0)}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-transform hover:bg-[#F0F2F5] active:scale-95 disabled:opacity-40 sm:h-10 sm:w-10 dark:hover:bg-[#23272F]"
-                style={{ color: activeTheme.primary }}
+                style={{ color: uiAccentColor }}
                 aria-label={draft.trim() ? 'Send message' : 'Send thumbs up'}
               >
                 {draft.trim() ? (
@@ -4783,7 +4788,7 @@ export function MessengerClient({
                   {(callPhase === 'outgoing' || callPhase === 'incoming') && (
                     <span
                       className={`absolute -inset-3 animate-ping rounded-full ${
-                        callPhase === 'incoming' ? 'bg-[#16A34A]/30' : 'bg-[#0084FF]/30'
+                        callPhase === 'incoming' ? 'bg-[#16A34A]/30' : 'bg-[var(--sc-accent)]/30'
                       }`}
                       aria-hidden="true"
                     />
@@ -4939,7 +4944,7 @@ export function MessengerClient({
                                   onClick={() => void handleSwitchCallOrientation(id)}
                                   className={`flex min-h-[30px] items-center justify-center gap-1.5 rounded-md text-[11px] font-semibold transition-colors disabled:opacity-50 ${
                                     selected
-                                      ? 'bg-[#0084FF] text-white'
+                                      ? 'bg-[var(--sc-accent)] text-white'
                                       : 'text-white/75 hover:bg-white/10 hover:text-white'
                                   }`}
                                 >
@@ -4958,7 +4963,7 @@ export function MessengerClient({
                             type="button"
                             onClick={handleToggleCallMirror}
                             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                              mirrorLocalPreview ? 'bg-[#0084FF]/30 text-[#93C5FD]' : 'bg-white/10 text-white/70'
+                              mirrorLocalPreview ? 'bg-[var(--sc-accent)]/30 text-[#93C5FD]' : 'bg-white/10 text-white/70'
                             }`}
                           >
                             <FlipHorizontal2 className="h-3 w-3" />
@@ -4984,7 +4989,7 @@ export function MessengerClient({
                                 onClick={() => void handleSwitchCallCamera(cam.deviceId)}
                                 className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors disabled:opacity-50 ${
                                   active
-                                    ? 'border-[#0084FF] bg-[#0084FF]/20 text-white'
+                                    ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/20 text-white'
                                     : 'border-white/10 bg-white/5 text-white/85 hover:bg-white/10'
                                 }`}
                               >
@@ -4999,7 +5004,7 @@ export function MessengerClient({
                                 {active ? (
                                   <Check className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
                                 ) : det.isVirtual ? (
-                                  <span className="shrink-0 rounded bg-[#0084FF]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#93C5FD]">
+                                  <span className="shrink-0 rounded bg-[var(--sc-accent)]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#93C5FD]">
                                     Virtual
                                   </span>
                                 ) : null}
@@ -5018,7 +5023,7 @@ export function MessengerClient({
                       disabled={deviceSwitchBusy}
                       value={activeAudioDeviceId}
                       onChange={(e) => void handleSwitchCallMic(e.target.value)}
-                      className="min-h-[36px] w-full rounded-lg border border-white/15 bg-[#0B0E14] px-2.5 text-xs text-white outline-none focus:border-[#0084FF] disabled:opacity-50"
+                      className="min-h-[36px] w-full rounded-lg border border-white/15 bg-[#0B0E14] px-2.5 text-xs text-white outline-none focus:border-[var(--sc-accent)] disabled:opacity-50"
                     >
                       {callMics.map((mic, idx) => (
                         <option key={mic.deviceId} value={mic.deviceId}>
@@ -5082,7 +5087,7 @@ export function MessengerClient({
                     type="button"
                     onClick={() => void handleToggleScreenShare()}
                     className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
-                      screenSharing ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                      screenSharing ? 'bg-[var(--sc-accent)] text-white' : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                     aria-label={screenSharing ? 'Stop sharing screen' : 'Share screen'}
                     title={screenSharing ? 'Stop sharing' : 'Share screen'}
@@ -5096,7 +5101,7 @@ export function MessengerClient({
                     onClick={handleToggleUploadedVideoPlay}
                     className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
                       !uploadedVideoPlaying
-                        ? 'bg-[#0084FF] text-white'
+                        ? 'bg-[var(--sc-accent)] text-white'
                         : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                     aria-label={uploadedVideoPlaying ? 'Pause video playback' : 'Play video playback'}
@@ -5134,7 +5139,7 @@ export function MessengerClient({
                     type="button"
                     onClick={handleToggleDeviceMenu}
                     className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
-                      deviceMenuOpen ? 'bg-[#0084FF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                      deviceMenuOpen ? 'bg-[var(--sc-accent)] text-white' : 'bg-white/15 text-white hover:bg-white/25'
                     }`}
                     aria-label="Live call settings"
                     title="Call settings & sources"
@@ -5168,7 +5173,7 @@ export function MessengerClient({
           >
             <div className="flex items-center justify-between border-b border-[#E2E6EC] pb-3 dark:border-[#1E2430]">
               <div className="flex items-center gap-2">
-                <Users className="h-4.5 w-4.5 text-[#0084FF]" />
+                <Users className="h-4.5 w-4.5 text-[var(--sc-accent)]" />
                 <h2 className="font-display text-base font-bold text-[#0F172A] dark:text-white">
                   Group info
                 </h2>
@@ -5207,7 +5212,7 @@ export function MessengerClient({
                         onClick={() => groupAvatarInputRef.current?.click()}
                         className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#D8DEE8] bg-white px-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                       >
-                        <ImageIcon className="h-3.5 w-3.5 text-[#0084FF]" />
+                        <ImageIcon className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                         <span>Change photo</span>
                       </button>
                       {roomState?.avatarUrl && (
@@ -5231,7 +5236,7 @@ export function MessengerClient({
                       maxLength={60}
                       value={editGroupTitle}
                       onChange={(e) => setEditGroupTitle(e.target.value)}
-                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-base text-[#0F172A] outline-none focus:border-[var(--sc-accent)] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                     />
                   </label>
                   <label className="block">
@@ -5244,13 +5249,13 @@ export function MessengerClient({
                       value={editGroupDesc}
                       onChange={(e) => setEditGroupDesc(e.target.value)}
                       placeholder="Optional group description"
-                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-xs dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                      className="min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-white px-3 text-base text-[#0F172A] outline-none focus:border-[var(--sc-accent)] sm:text-xs dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                     />
                   </label>
                   <button
                     type="submit"
                     disabled={groupBusy}
-                    className="inline-flex min-h-[36px] items-center justify-center rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+                    className="inline-flex min-h-[36px] items-center justify-center rounded-xl bg-[var(--sc-accent)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
                   >
                     Save details
                   </button>
@@ -5289,7 +5294,7 @@ export function MessengerClient({
                       onClick={handleToggleAnnouncementOnly}
                       className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                         roomState?.announcementOnly
-                          ? 'bg-[#0084FF] text-white'
+                          ? 'bg-[var(--sc-accent)] text-white'
                           : 'bg-[#E2E8F0] text-[#475569] dark:bg-[#1E2430] dark:text-[#CBD5E1]'
                       }`}
                     >
@@ -5311,7 +5316,7 @@ export function MessengerClient({
                       disabled={timerBusy}
                       value={roomState?.defaultMessageTimer || 'off'}
                       onChange={(e) => void handleSetRoomTimer(e.target.value as DisappearingTimer)}
-                      className="rounded-lg border border-[#D8DEE8] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                      className="rounded-lg border border-[#D8DEE8] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                     >
                       <option value="off">Off</option>
                       <option value="1h">1 hour</option>
@@ -5352,7 +5357,7 @@ export function MessengerClient({
                   <button
                     type="button"
                     onClick={handleCopyInvite}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[var(--sc-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
                   >
                     {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
@@ -5446,7 +5451,7 @@ export function MessengerClient({
                             onClick={() => void handleSetMemberAdmin(m.id, !m.isGroupAdmin)}
                             className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
                               m.isGroupAdmin
-                                ? 'bg-[#0084FF]/15 text-[#0084FF] hover:bg-[#0084FF]/25'
+                                ? 'bg-[var(--sc-accent)]/15 text-[var(--sc-accent)] hover:bg-[var(--sc-accent)]/25'
                                 : 'text-[#64748B] hover:bg-[#F1F5F9] dark:text-[#94A3B8] dark:hover:bg-[#1E2430]'
                             }`}
                             title={m.isGroupAdmin ? `Remove admin from ${m.name}` : `Make ${m.name} admin`}
@@ -5521,7 +5526,7 @@ export function MessengerClient({
                     imageUrl: contactProfile.avatarUrl,
                   })
                 }
-                className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-[#0084FF]/50"
+                className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-[var(--sc-accent)]/50"
                 aria-label={`View ${contactProfile.name} profile photo full size`}
               >
                 <Avatar
@@ -5561,7 +5566,7 @@ export function MessengerClient({
                 }
                 className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#F1F5F9] px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] transition-colors hover:bg-[#E2E8F0] dark:bg-[#1A2230] dark:text-slate-100 dark:hover:bg-[#242C3A]"
               >
-                <ZoomIn className="h-3.5 w-3.5 text-[#0084FF]" />
+                <ZoomIn className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                 <span>View photo</span>
               </button>
             </div>
@@ -5620,11 +5625,11 @@ export function MessengerClient({
                     value={nicknameDraft}
                     onChange={(e) => setNicknameDraft(e.target.value)}
                     placeholder={contactProfile.name}
-                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-xs dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                    className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2.5 text-base text-[#0F172A] outline-none focus:border-[var(--sc-accent)] sm:text-xs dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                   />
                   <button
                     type="submit"
-                    className="min-h-[36px] shrink-0 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                    className="min-h-[36px] shrink-0 rounded-lg bg-[var(--sc-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
                   >
                     Save
                   </button>
@@ -5646,7 +5651,7 @@ export function MessengerClient({
                     disabled={timerBusy}
                     value={roomState?.defaultMessageTimer || 'off'}
                     onChange={(e) => void handleSetRoomTimer(e.target.value as DisappearingTimer)}
-                    className="rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                    className="rounded-lg border border-[#D8DEE8] bg-[#F8FAFC] px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                   >
                     <option value="off">Off</option>
                     <option value="1h">1 hour</option>
@@ -5851,7 +5856,7 @@ export function MessengerClient({
                 }
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
                   pendingPhoto.viewOnce
-                    ? 'bg-[#0084FF] text-white'
+                    ? 'bg-[var(--sc-accent)] text-white'
                     : 'bg-[#F1F5F9] text-[#475569] dark:bg-[#1E2430] dark:text-[#CBD5E1]'
                 }`}
               >
@@ -5872,11 +5877,11 @@ export function MessengerClient({
                   setPendingPhoto((prev) => (prev ? { ...prev, caption: e.target.value } : prev))
                 }
                 placeholder="Add a caption (optional)"
-                className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base text-[#0F172A] outline-none focus:border-[#0084FF] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base text-[#0F172A] outline-none focus:border-[var(--sc-accent)] sm:text-sm dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
               />
               <button
                 type="submit"
-                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0084FF] px-3.5 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--sc-accent)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
               >
                 <SendHorizontal className="h-4 w-4" />
                 <span>Send</span>
@@ -6034,14 +6039,14 @@ export function MessengerClient({
                           )
                         }
                         className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
-                          selected ? 'bg-[#0084FF]/12 text-[#0084FF]' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]'
+                          selected ? 'bg-[var(--sc-accent)]/12 text-[var(--sc-accent)]' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1E2430]'
                         }`}
                       >
                         <span className="flex min-w-0 items-center gap-2">
                           <Avatar name={display} color={c.peerColor} imageUrl={c.peerAvatarUrl} size="xs" />
                           <span className="truncate font-semibold text-[#0F172A] dark:text-white">{display}</span>
                         </span>
-                        {selected && <Check className="h-4 w-4 shrink-0 text-[#0084FF]" />}
+                        {selected && <Check className="h-4 w-4 shrink-0 text-[var(--sc-accent)]" />}
                       </button>
                     );
                   })
@@ -6051,7 +6056,7 @@ export function MessengerClient({
               type="button"
               disabled={forwardTargets.length === 0 || forwardBusy}
               onClick={() => void handleConfirmForward()}
-              className="mt-3 min-h-[38px] w-full rounded-xl bg-[#0084FF] text-xs font-semibold text-white hover:bg-[#0073E0] disabled:opacity-50"
+              className="mt-3 min-h-[38px] w-full rounded-xl bg-[var(--sc-accent)] text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
             >
               {forwardBusy
                 ? 'Forwarding...'
@@ -6091,7 +6096,7 @@ export function MessengerClient({
               onChange={(e) => setPollQuestion(e.target.value)}
               placeholder="Ask a question..."
               autoFocus
-              className="mb-2.5 min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base sm:text-sm text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+              className="mb-2.5 min-h-[38px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base sm:text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
             />
             <div className="space-y-2">
               {pollOptions.map((opt, idx) => (
@@ -6104,7 +6109,7 @@ export function MessengerClient({
                       setPollOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
                     }
                     placeholder={`Option ${idx + 1}`}
-                    className="min-h-[36px] flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base sm:text-xs text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                    className="min-h-[36px] flex-1 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 text-base sm:text-xs text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                   />
                   {pollOptions.length > 2 && (
                     <button
@@ -6124,7 +6129,7 @@ export function MessengerClient({
                 <button
                   type="button"
                   onClick={() => setPollOptions((prev) => [...prev, ''])}
-                  className="font-semibold text-[#0084FF] hover:underline"
+                  className="font-semibold text-[var(--sc-accent)] hover:underline"
                 >
                   + Add option
                 </button>
@@ -6136,14 +6141,14 @@ export function MessengerClient({
                   type="checkbox"
                   checked={pollMulti}
                   onChange={(e) => setPollMulti(e.target.checked)}
-                  className="accent-[#0084FF]"
+                  className="accent-[var(--sc-accent)]"
                 />
                 <span>Allow multiple</span>
               </label>
             </div>
             <button
               type="submit"
-              className="mt-3 min-h-[38px] w-full rounded-xl bg-[#0084FF] text-xs font-semibold text-white hover:bg-[#0073E0]"
+              className="mt-3 min-h-[38px] w-full rounded-xl bg-[var(--sc-accent)] text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
             >
               Send poll
             </button>

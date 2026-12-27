@@ -89,7 +89,7 @@ export function SubscriptionPage({
               <span className="hidden sm:inline">History</span>
               {hasStatusNotice && (
                 <span
-                  className={`h-2 w-2 rounded-full ${pendingCount > 0 ? 'bg-[#0084FF]' : 'bg-[#D97706]'}`}
+                  className={`h-2 w-2 rounded-full ${pendingCount > 0 ? 'bg-[var(--sc-accent)]' : 'bg-[#D97706]'}`}
                   aria-label="Active status update"
                 />
               )}
@@ -98,7 +98,7 @@ export function SubscriptionPage({
               <button
                 type="button"
                 onClick={onOpenSupport}
-                className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold text-[#0084FF] transition-colors hover:bg-[#0084FF]/10 sm:text-sm"
+                className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold text-[var(--sc-accent)] transition-colors hover:bg-[var(--sc-accent)]/10 sm:text-sm"
               >
                 <MessageCircle className="h-4 w-4" />
                 <span className="hidden sm:inline">Help</span>
@@ -208,13 +208,13 @@ export function SubscriptionPage({
                 type="button"
                 disabled={!selectable}
                 onClick={() => onSelectPlan(plan.id)}
-                className={`flex flex-col rounded-2xl border p-5 text-left transition-all ${
+                className={`sc-surface flex flex-col rounded-2xl border p-5 text-left transition-all ${
                   isSelected
-                    ? 'border-[#0084FF] bg-white ring-2 ring-[#0084FF]/20 dark:bg-[#131924]'
-                    : 'border-[#E2E6EC] bg-white dark:border-[#242C3A] dark:bg-[#11151E]'
+                    ? 'sc-accent-border ring-2 ring-[var(--sc-accent)]/20'
+                    : 'sc-border'
                 } ${
                   selectable
-                    ? 'cursor-pointer hover:border-[#0084FF]/70'
+                    ? 'cursor-pointer hover:border-[var(--sc-accent)]/70'
                     : 'cursor-default opacity-75'
                 }`}
               >
@@ -225,7 +225,7 @@ export function SubscriptionPage({
                   {isCurrent ? (
                     <span className="text-xs font-semibold text-[#16A34A]">Current</span>
                   ) : isSelected ? (
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0084FF] text-white">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--sc-accent)] text-white">
                       <Check className="h-3.5 w-3.5" />
                     </span>
                   ) : null}
@@ -251,7 +251,7 @@ export function SubscriptionPage({
                 <ul className="mt-5 flex-1 space-y-2.5 border-t border-[#E2E6EC] pt-4 text-sm text-[#475569] dark:border-[#242C3A] dark:text-[#94A3B8]">
                   {highlights.map((line) => (
                     <li key={line} className="flex items-center gap-2">
-                      <Check className="h-4 w-4 shrink-0 text-[#0084FF]" />
+                      <Check className="h-4 w-4 shrink-0 text-[var(--sc-accent)]" />
                       <span>{line}</span>
                     </li>
                   ))}

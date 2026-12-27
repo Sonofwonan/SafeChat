@@ -54,7 +54,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <button
                 type="button"
                 onClick={this.handleReload}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white hover:bg-[#0073E0]"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--sc-accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
               >
                 <RefreshCw className="h-4 w-4" />
                 Reload

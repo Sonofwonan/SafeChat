@@ -244,7 +244,7 @@ export function CardScanner({
                 onClick={() => setShowSample((v) => !v)}
                 className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
                   showSample
-                    ? 'border-[#0084FF] bg-[#0084FF]/25 text-white'
+                    ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/25 text-white'
                     : 'border-white/20 text-slate-200 hover:bg-white/10'
                 }`}
               >
@@ -258,7 +258,7 @@ export function CardScanner({
                   onClick={() => setShowGrid((g) => !g)}
                   className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
                     showGrid
-                      ? 'border-[#0084FF] bg-[#0084FF]/25 text-white'
+                      ? 'border-[var(--sc-accent)] bg-[var(--sc-accent)]/25 text-white'
                       : 'border-white/20 text-slate-300 hover:bg-white/10'
                   }`}
                   title={showGrid ? 'Hide alignment grid' : 'Show alignment grid'}
@@ -309,7 +309,7 @@ export function CardScanner({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--sc-accent)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
               >
                 <Upload className="h-4 w-4" />
                 <span>Upload photo from device</span>
@@ -438,7 +438,7 @@ export function CardScanner({
                 type="button"
                 onClick={handleSnap}
                 disabled={!cameraReady || processing || Boolean(cameraError)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0084FF] px-6 py-2 text-sm font-semibold text-white shadow-lg shadow-[#0084FF]/25 hover:bg-[#0073E0] disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--sc-accent)] px-6 py-2 text-sm font-semibold text-white shadow-lg shadow-[var(--sc-accent)]/25 hover:bg-[var(--sc-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Camera className="h-4 w-4" />
                 <span>{processing ? 'Capturing...' : 'Capture'}</span>

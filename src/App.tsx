@@ -214,7 +214,7 @@ function AdminPortal({
             referrerPolicy="no-referrer"
             className="h-8 w-8 rounded-[9px] object-cover shadow-xs"
           />
-          <span className="font-display text-lg font-extrabold tracking-tight text-[#0084FF]">
+          <span className="font-display text-lg font-extrabold tracking-tight text-[var(--sc-accent)]">
             SafeChat
           </span>
         </div>
@@ -624,7 +624,7 @@ export default function App() {
       manifestLink.href = isAdminRoute ? '/admin-manifest.json' : '/manifest.json';
     }
     if (themeMeta) {
-      themeMeta.content = isAdminRoute ? '#0F172A' : '#0084FF';
+      themeMeta.content = isAdminRoute ? '#0F172A' : 'var(--sc-accent)';
     }
     if (appleTitleMeta) {
       appleTitleMeta.content = isAdminRoute ? 'SC Admin' : 'SafeChat';
@@ -656,7 +656,7 @@ export default function App() {
       roomId: targetRoomId,
       peerName: match?.peerName || caller,
       peerNumber: match?.peerNumber || '',
-      peerColor: match?.peerColor || '#0084FF',
+      peerColor: match?.peerColor || 'var(--sc-accent)',
       peerAvatarUrl: match?.peerAvatarUrl || '',
       kind: 'direct',
     });
@@ -912,7 +912,7 @@ export default function App() {
     >
       {authChecking ? (
         <div className="flex min-h-dvh w-full items-center justify-center bg-white dark:bg-[#0B0E14]">
-          <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#E2E6EC] border-t-[#0084FF] dark:border-[#242C3A] dark:border-t-[#0084FF]" aria-label="Loading" />
+          <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#E2E6EC] border-t-[var(--sc-accent)] dark:border-[#242C3A] dark:border-t-[var(--sc-accent)]" aria-label="Loading" />
         </div>
       ) : profile && !showReveal ? (
         <WhatsAppShell
@@ -999,7 +999,7 @@ export default function App() {
               }}
               aria-label="Back to SafeChat home"
               title="Back to home"
-              className="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF]"
+              className="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)]"
             >
               <img
                 src="/safechat-logo.jpg"

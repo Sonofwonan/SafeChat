@@ -151,7 +151,7 @@ export function PaymentStatusPage({
               <button
                 type="button"
                 onClick={onOpenSupport}
-                className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold text-[#0084FF] hover:bg-[#0084FF]/10 sm:text-sm"
+                className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-semibold text-[var(--sc-accent)] hover:bg-[var(--sc-accent)]/10 sm:text-sm"
               >
                 <MessageCircle className="h-4 w-4" />
                 <span className="hidden sm:inline">Help</span>
@@ -230,14 +230,14 @@ export function PaymentStatusPage({
                   ? 'text-[#15803D] dark:text-[#4ADE80]'
                   : item.status === 'declined'
                   ? 'text-[#DC2626] dark:text-[#F87171]'
-                  : 'text-[#0084FF]';
+                  : 'text-[var(--sc-accent)]';
               const rejectedCards = (item.giftCards ?? []).filter((c) => c.status === 'rejected');
               const isEditingResubmit = resubmitTarget?.requestId === item.id;
 
               return (
                 <div
                   key={item.id}
-                  className="rounded-2xl border border-[#E2E6EC] bg-white p-4 sm:p-5 dark:border-[#242C3A] dark:bg-[#11151E]"
+                  className="sc-surface sc-border rounded-2xl border p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -274,7 +274,7 @@ export function PaymentStatusPage({
                             ? 'text-[#15803D] dark:text-[#4ADE80]'
                             : gc.status === 'rejected'
                             ? 'text-[#DC2626] dark:text-[#F87171]'
-                            : 'text-[#0084FF]';
+                            : 'text-[var(--sc-accent)]';
                         return (
                           <div
                             key={gc.id}
@@ -299,7 +299,7 @@ export function PaymentStatusPage({
                   )}
 
                   {isEditingResubmit && resubmitTarget && (
-                    <div className="mt-4 space-y-3 rounded-xl border border-[#0084FF]/30 bg-[#0084FF]/5 p-3.5">
+                    <div className="mt-4 space-y-3 rounded-xl border border-[var(--sc-accent)]/30 bg-[var(--sc-accent)]/5 p-3.5">
                       <p className="text-xs font-bold text-[#0F172A] dark:text-white">
                         Upload replacement card{resubmitTarget.cards.length === 1 ? '' : 's'}
                       </p>
@@ -369,7 +369,7 @@ export function PaymentStatusPage({
                                   className={`flex min-h-[40px] cursor-pointer items-center justify-center rounded-xl border px-2 text-xs font-semibold transition-colors ${
                                     hasImg
                                       ? 'border-[#16A34A] bg-[#16A34A]/10 text-[#15803D] dark:text-[#4ADE80]'
-                                      : 'border-dashed border-[#CBD5E1] text-[#64748B] hover:border-[#0084FF] dark:border-[#334155] dark:text-[#94A3B8]'
+                                      : 'border-dashed border-[#CBD5E1] text-[#64748B] hover:border-[var(--sc-accent)] dark:border-[#334155] dark:text-[#94A3B8]'
                                   }`}
                                 >
                                   <input
@@ -442,7 +442,7 @@ export function PaymentStatusPage({
                                 })),
                               });
                             }}
-                            className="font-semibold text-[#0084FF] hover:underline"
+                            className="font-semibold text-[var(--sc-accent)] hover:underline"
                           >
                             Replace rejected card{rejectedCards.length === 1 ? '' : 's'}
                           </button>
@@ -451,7 +451,7 @@ export function PaymentStatusPage({
                           <button
                             type="button"
                             onClick={onRetryPay}
-                            className="font-semibold text-[#0084FF] hover:underline"
+                            className="font-semibold text-[var(--sc-accent)] hover:underline"
                           >
                             Try again
                           </button>

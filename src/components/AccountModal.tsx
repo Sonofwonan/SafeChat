@@ -380,7 +380,7 @@ export function AccountModal({
                             ? 'bg-[#E2E8F0] text-[#475569] dark:bg-[#1E2430] dark:text-[#CBD5E1]'
                             : currentPlanId === 'business'
                             ? 'bg-[#16A34A]/15 text-[#15803D] dark:text-[#4ADE80]'
-                            : 'bg-[#0084FF]/15 text-[#0084FF]'
+                            : 'bg-[var(--sc-accent)]/15 text-[var(--sc-accent)]'
                         }`}
                       >
                         {currentPlanId === 'free'
@@ -390,7 +390,7 @@ export function AccountModal({
                           : 'Standard'}
                       </span>
                     </div>
-                    <p className="font-mono text-xs font-semibold tabular-nums text-[#0084FF]">
+                    <p className="font-mono text-xs font-semibold tabular-nums text-[var(--sc-accent)]">
                       {formatSafeNumber(profile.safeNumber)}
                     </p>
                     {onOpenPlan && (
@@ -400,7 +400,7 @@ export function AccountModal({
                           onClose();
                           onOpenPlan('plan');
                         }}
-                        className="mt-1 text-[11px] font-semibold text-[#0084FF] hover:underline"
+                        className="mt-1 text-[11px] font-semibold text-[var(--sc-accent)] hover:underline"
                       >
                         {currentPlanId === 'free' ? 'Upgrade plan' : 'View plan and upgrade'}
                       </button>
@@ -412,7 +412,7 @@ export function AccountModal({
                     <button
                       type="button"
                       onClick={onOpenInvite}
-                      className="inline-flex min-h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg bg-[#0084FF] text-white transition-colors hover:bg-[#0073E0]"
+                      className="inline-flex min-h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg bg-[var(--sc-accent)] text-white transition-colors hover:bg-[var(--sc-accent-hover)]"
                       aria-label="Invite friends to SafeChat"
                       title="Invite friends"
                     >
@@ -450,7 +450,7 @@ export function AccountModal({
                   }}
                   className="flex w-full items-center gap-3 px-3.5 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] dark:hover:bg-[#1B2230]"
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0084FF]/10 text-[#0084FF]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--sc-accent)]/10 text-[var(--sc-accent)]">
                     <UserCircle2 className="h-5 w-5" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -587,7 +587,7 @@ export function AccountModal({
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
                 <div>
@@ -600,7 +600,7 @@ export function AccountModal({
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
               </div>
@@ -614,7 +614,7 @@ export function AccountModal({
                     value={country}
                     onChange={(e) => setCountry(e.target.value)}
                     required
-                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   >
                     {COUNTRY_OPTIONS.map((c) => (
                       <option key={c} value={c}>
@@ -633,7 +633,7 @@ export function AccountModal({
                     required
                     value={town}
                     onChange={(e) => setTown(e.target.value)}
-                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                 </div>
               </div>
@@ -647,7 +647,7 @@ export function AccountModal({
                   required
                   value={dateOfBirth}
                   onChange={(e) => setDateOfBirth(e.target.value)}
-                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
                 <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                   Only visible to you. Other users only see your display name, number, and about line.
@@ -664,13 +664,13 @@ export function AccountModal({
                   value={about}
                   onChange={(e) => setAbout(e.target.value)}
                   placeholder="Hey there! I am using SafeChat."
-                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
 
               <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#0B0E14]">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <Bell className="h-4 w-4 shrink-0 text-[#0084FF]" />
+                  <Bell className="h-4 w-4 shrink-0 text-[var(--sc-accent)]" />
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#0F172A] dark:text-white">
                       Background call alerts
@@ -707,7 +707,7 @@ export function AccountModal({
                     className={`min-h-[34px] shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors disabled:opacity-50 ${
                       alertPerm === 'granted' && pushSubscribed
                         ? 'border border-[#D8DEE8] bg-white text-[#475569] hover:bg-[#F1F5F9] dark:border-[#242C3A] dark:bg-[#141A24] dark:text-[#CBD5E1]'
-                        : 'bg-[#0084FF] text-white hover:bg-[#0073E0]'
+                        : 'bg-[var(--sc-accent)] text-white hover:bg-[var(--sc-accent-hover)]'
                     }`}
                   >
                     {alertBusy ? '...' : alertPerm === 'granted' && pushSubscribed ? 'Turn off' : 'Turn on'}
@@ -729,7 +729,7 @@ export function AccountModal({
               <button
                 type="submit"
                 disabled={busy}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-4 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
               >
                 <Save className="h-4 w-4" />
                 <span>{busy ? 'Saving...' : 'Save changes'}</span>
@@ -749,7 +749,7 @@ export function AccountModal({
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
                     autoComplete="current-password"
-                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 pr-10 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                    className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 pr-10 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                   />
                   <button
                     type="button"
@@ -775,7 +775,7 @@ export function AccountModal({
                   onChange={(e) => setNewPassword(e.target.value)}
                   autoComplete="new-password"
                   placeholder="At least 8 characters"
-                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
 
@@ -791,7 +791,7 @@ export function AccountModal({
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   autoComplete="new-password"
-                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[#0084FF] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
+                  className="min-h-[42px] w-full rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] outline-none focus:border-[var(--sc-accent)] focus:bg-white dark:border-[#242C3A] dark:bg-[#141A24] dark:text-white"
                 />
               </div>
 
@@ -809,7 +809,7 @@ export function AccountModal({
               <button
                 type="submit"
                 disabled={busy}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0073E0] disabled:opacity-50"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--sc-accent)] px-4 text-sm font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)] disabled:opacity-50"
               >
                 <KeyRound className="h-4 w-4" />
                 <span>{busy ? 'Updating...' : 'Update password'}</span>
@@ -856,7 +856,7 @@ export function AccountModal({
                           setRecoveryBusy(false);
                         }
                       }}
-                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#1E293B] disabled:opacity-50 dark:bg-[#0084FF]"
+                      className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 text-[11px] font-semibold text-white transition hover:bg-[#1E293B] disabled:opacity-50 dark:bg-[var(--sc-accent)]"
                     >
                       <RefreshCw className={`h-3 w-3 ${recoveryBusy ? 'animate-spin' : ''}`} />
                       <span>{profile.hasRecoveryKey ? 'Regenerate' : 'Generate'}</span>
@@ -891,7 +891,7 @@ export function AccountModal({
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-white">
-                        <Lock className="h-3.5 w-3.5 text-[#0084FF]" />
+                        <Lock className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                         App passcode lock
                       </p>
                       <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
@@ -913,7 +913,7 @@ export function AccountModal({
                             setAppPasscodeTimeoutMs(val);
                             setPasscodeMsg('Auto lock timer updated.');
                           }}
-                          className="rounded-lg border border-[#D8DEE8] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                          className="rounded-lg border border-[#D8DEE8] bg-white px-2 py-1 text-xs font-medium text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                         >
                           {PASSCODE_TIMEOUT_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -930,7 +930,7 @@ export function AccountModal({
                               onClose();
                               onLockAppNow();
                             }}
-                            className="min-h-[34px] rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                            className="min-h-[34px] rounded-lg bg-[var(--sc-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
                           >
                             Lock now
                           </button>
@@ -957,7 +957,7 @@ export function AccountModal({
                         value={passcodeDraft}
                         onChange={(e) => setPasscodeDraft(e.target.value.replace(/\D/g, '').slice(0, 6))}
                         placeholder="4 to 6 digit PIN"
-                        className="min-h-[38px] w-0 min-w-0 flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 text-base sm:text-sm tracking-widest text-[#0F172A] outline-none focus:border-[#0084FF] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
+                        className="min-h-[38px] w-0 min-w-0 flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 text-base sm:text-sm tracking-widest text-[#0F172A] outline-none focus:border-[var(--sc-accent)] dark:border-[#242C3A] dark:bg-[#0B0E14] dark:text-white"
                       />
                       <button
                         type="button"
@@ -976,7 +976,7 @@ export function AccountModal({
                             setPasscodeMsg('Could not save passcode.');
                           }
                         }}
-                        className="min-h-[38px] shrink-0 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                        className="min-h-[38px] shrink-0 rounded-lg bg-[var(--sc-accent)] px-3 text-xs font-semibold text-white hover:bg-[var(--sc-accent-hover)]"
                       >
                         Set PIN
                       </button>
@@ -991,7 +991,7 @@ export function AccountModal({
                 <div className="rounded-xl border border-[#E2E6EC] bg-[#F8FAFC] p-3 dark:border-[#242C3A] dark:bg-[#141A24]">
                   <div className="flex items-center justify-between gap-2">
                     <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-white">
-                      <MonitorSmartphone className="h-3.5 w-3.5 text-[#0084FF]" />
+                      <MonitorSmartphone className="h-3.5 w-3.5 text-[var(--sc-accent)]" />
                       Active sessions
                     </p>
                     {sessions.length > 1 && (

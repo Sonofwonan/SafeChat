@@ -70,7 +70,7 @@ export function HomePage({
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0084FF]"
+            className="flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sc-accent)]"
             aria-label="SafeChat home"
           >
             <img
@@ -130,14 +130,14 @@ export function HomePage({
       <main className="flex-1">
         {/* Contextual invite banner */}
         {initialTargetNumber && (
-          <div className="w-full border-b border-[#0084FF]/20 bg-[#EFF6FF] dark:border-[#0084FF]/30 dark:bg-[#111D2E]">
+          <div className="w-full border-b border-[var(--sc-accent)]/20 bg-[#EFF6FF] dark:border-[var(--sc-accent)]/30 dark:bg-[#111D2E]">
             <div className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm sm:px-8 lg:px-12 xl:px-16">
               <p className="text-[#1E293B] dark:text-[#E2E8F0]">
                 {inviterName ? (
                   <>
                     <strong className="font-semibold text-[#0F172A] dark:text-white">{inviterName}</strong>{' '}
                     invited you (
-                    <span className="font-mono font-semibold tabular-nums text-[#0084FF]">
+                    <span className="font-mono font-semibold tabular-nums text-[var(--sc-accent)]">
                       {formatSafeNumber(initialTargetNumber)}
                     </span>
                     ).
@@ -155,7 +155,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={lastSafeNumber ? onSignIn : onCreateAccount}
-                className="whitespace-nowrap shrink-0 rounded-lg bg-[#0084FF] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
+                className="whitespace-nowrap shrink-0 rounded-lg bg-[var(--sc-accent)] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--sc-accent-hover)]"
               >
                 {lastSafeNumber ? 'Sign in to reply' : 'Get free number'}
               </button>
@@ -199,7 +199,7 @@ export function HomePage({
             <div className="lg:col-span-7">
               {failedImages.hero ? (
                 <div className="flex aspect-[4/3] w-full flex-col items-center justify-center rounded-2xl border border-[#E2E6EC] bg-[#F8FAFC] p-8 text-center lg:h-full dark:border-[#1E2430] dark:bg-[#111620]">
-                  <MessageSquare className="h-10 w-10 text-[#0084FF]" />
+                  <MessageSquare className="h-10 w-10 text-[var(--sc-accent)]" />
                   <p className="mt-3 font-mono text-lg font-semibold tabular-nums text-[#0F172A] dark:text-white">
                     482 910 357
                   </p>
@@ -240,7 +240,7 @@ export function HomePage({
                 <figure key={item.key} className="group flex flex-col">
                   {failedImages[item.key] ? (
                     <div className="flex aspect-[4/3] w-full items-center justify-center rounded-2xl border border-[#E2E6EC] bg-[#F8FAFC] dark:border-[#1E2430] dark:bg-[#111620]">
-                      <MessageSquare className="h-8 w-8 text-[#0084FF]" />
+                      <MessageSquare className="h-8 w-8 text-[var(--sc-accent)]" />
                     </div>
                   ) : (
                     <div className="overflow-hidden rounded-2xl bg-[#F1F5F9] dark:bg-[#111620]">
@@ -284,7 +284,7 @@ export function HomePage({
                   key={step.number}
                   className="grid grid-cols-1 gap-1.5 py-5 sm:grid-cols-12 sm:items-baseline sm:gap-6"
                 >
-                  <span className="font-mono text-sm font-semibold tabular-nums text-[#0084FF] sm:col-span-2">
+                  <span className="font-mono text-sm font-semibold tabular-nums text-[var(--sc-accent)] sm:col-span-2">
                     {step.number}.
                   </span>
                   <h3 className="font-display text-base font-semibold text-[#0F172A] sm:col-span-4 dark:text-white">
@@ -308,7 +308,7 @@ export function HomePage({
             <div className="lg:col-span-6">
               {failedImages.desk ? (
                 <div className="flex aspect-[4/3] w-full items-center justify-center rounded-2xl border border-[#E2E6EC] bg-[#F8FAFC] dark:border-[#1E2430] dark:bg-[#111620]">
-                  <MessageSquare className="h-9 w-9 text-[#0084FF]" />
+                  <MessageSquare className="h-9 w-9 text-[var(--sc-accent)]" />
                 </div>
               ) : (
                 <div className="overflow-hidden rounded-2xl bg-[#F1F5F9] dark:bg-[#111620]">
