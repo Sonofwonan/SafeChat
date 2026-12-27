@@ -32,12 +32,15 @@ import {
   THEME_PRESETS,
   buildGeoLocationInfo,
   canViewByAudience,
+  classifyCookieName,
   filterPaymentMethodsForRegion,
+  formatCookieAuditCsv,
   formatForensicsCsv,
   getDirectNumbersFromId,
   getDisappearingTimerMs,
   isDirectConversationId,
   isGroupConversationId,
+  isSensitiveCookieName,
   makeDirectRoomId,
   normalizeDisplaySettings,
   normalizeSafeNumber,
@@ -132,11 +135,147 @@ function getSessionCookieMaxAgeSeconds(userId: string): number {
   return Math.max(minutes * 60, 60);
 }
 
-function setSessionCookie(res: Response, token: string, maxAgeSeconds = SESSION_MAX_AGE_SECONDS): void {
+function sanitizeCookieMetadata(name: string, rawValue: string): {
+  redacted: boolean;
+  valuePreview: string;
+  valueLength: number;
+  valueFingerprint?: string;
+} {
+  const safeVal = typeof rawValue === 'string' ? rawValue : '';
+  const sensitive = isSensitiveCookieName(name);
+  const valueFingerprint = safeVal
+    ? crypto.createHash('sha256').update(`${name}:${safeVal}`).digest('hex').slice(0, 8)
+    : undefined;
+  if (sensitive) {
+    return {
+      redacted: true,
+      valuePreview: '[REDACTED]',
+      valueLength: safeVal.length,
+      valueFingerprint,
+    };
+  }
+  const cleanPreview = safeVal.replace(/[\x00-\x1f\x7f]+/g, '').slice(0, 32);
+  return {
+    redacted: false,
+    valuePreview: cleanPreview,
+    valueLength: safeVal.length,
+    valueFingerprint,
+  };
+}
+
+function logCookieSetEvent(
+  name: string,
+  rawValue: string,
+  opts: {
+    action: 'set' | 'cleared';
+    maxAgeSeconds?: number;
+    path?: string;
+    httpOnly?: boolean;
+    secure?: boolean;
+    sameSite?: string;
+    partitioned?: boolean;
+    userId?: string;
+    username?: string;
+    ip?: string;
+    method?: string;
+    reqPath?: string;
+    note?: string;
+  }
+): void {
+  const meta = sanitizeCookieMetadata(name, rawValue);
+  store.recordCookieAudit({
+    action: opts.action,
+    cookieName: name,
+    category: classifyCookieName(name),
+    redacted: meta.redacted,
+    valuePreview: opts.action === 'cleared' && !rawValue ? '' : meta.valuePreview,
+    valueLength: meta.valueLength,
+    valueFingerprint: meta.valueFingerprint,
+    httpOnly: opts.httpOnly,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    partitioned: opts.partitioned,
+    maxAgeSeconds: opts.maxAgeSeconds,
+    userId: opts.userId,
+    username: opts.username,
+    ip: opts.ip || 'server',
+    method: opts.method || 'SET',
+    path: opts.reqPath || opts.path || '/',
+    note: opts.note,
+    skipDedupe: true,
+  });
+}
+
+function logIncomingCookies(req: Request, action: 'received' | 'rejected_origin' = 'received', note?: string): void {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader || typeof cookieHeader !== 'string') return;
+  const reqPath = (req.originalUrl || req.path || '/').split('?')[0];
+  // Skip noisy static assets and self-polling endpoints
+  if (
+    action === 'received' &&
+    (/\.(js|css|map|png|jpe?g|webp|svg|ico|woff2?|ttf|webmanifest)$/i.test(reqPath) ||
+      reqPath === '/api/admin/cookies')
+  ) {
+    return;
+  }
+  const ip = extractClientIp(req);
+  const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+  const sessionTok = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
+  const user = sessionTok ? store.getSessionUser(sessionTok, false) : null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (!key) continue;
+    const raw = part.slice(idx + 1).trim();
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      decoded = raw;
+    }
+    const meta = sanitizeCookieMetadata(key, decoded);
+    store.recordCookieAudit({
+      action,
+      cookieName: key,
+      category: classifyCookieName(key),
+      redacted: meta.redacted,
+      valuePreview: meta.valuePreview,
+      valueLength: meta.valueLength,
+      valueFingerprint: meta.valueFingerprint,
+      userId: user?.userId,
+      username: user?.username,
+      ip,
+      method: req.method,
+      path: reqPath,
+      userAgent: ua,
+      note,
+      skipDedupe: action === 'rejected_origin',
+    });
+  }
+}
+
+function setSessionCookie(res: Response, token: string, maxAgeSeconds = SESSION_MAX_AGE_SECONDS, skipAudit = false): void {
   res.append(
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`
   );
+  if (!skipAudit) {
+    const user = store.getSessionUser(token, false);
+    logCookieSetEvent(SESSION_COOKIE_NAME, token, {
+      action: 'set',
+      maxAgeSeconds,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'None',
+      partitioned: true,
+      userId: user?.userId,
+      username: user?.username,
+      reqPath: '/api/account/session',
+      note: 'User session issued',
+    });
+  }
 }
 
 function clearSessionCookie(res: Response): void {
@@ -144,13 +283,36 @@ function clearSessionCookie(res: Response): void {
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
   );
+  logCookieSetEvent(SESSION_COOKIE_NAME, '', {
+    action: 'cleared',
+    maxAgeSeconds: 0,
+    httpOnly: true,
+    secure: true,
+    sameSite: 'None',
+    partitioned: true,
+    reqPath: '/api/account/logout',
+    note: 'User session cleared',
+  });
 }
 
-function setAdminSessionCookie(res: Response, token: string): void {
+function setAdminSessionCookie(res: Response, token: string, skipAudit = false): void {
   res.append(
     'Set-Cookie',
     `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${ADMIN_SESSION_MAX_AGE_SECONDS}`
   );
+  if (!skipAudit) {
+    logCookieSetEvent(ADMIN_COOKIE_NAME, token, {
+      action: 'set',
+      maxAgeSeconds: ADMIN_SESSION_MAX_AGE_SECONDS,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'None',
+      partitioned: true,
+      username: 'Admin',
+      reqPath: '/api/admin/login',
+      note: 'Admin session issued',
+    });
+  }
 }
 
 function clearAdminSessionCookie(res: Response): void {
@@ -158,6 +320,17 @@ function clearAdminSessionCookie(res: Response): void {
     'Set-Cookie',
     `${ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
   );
+  logCookieSetEvent(ADMIN_COOKIE_NAME, '', {
+    action: 'cleared',
+    maxAgeSeconds: 0,
+    httpOnly: true,
+    secure: true,
+    sameSite: 'None',
+    partitioned: true,
+    username: 'Admin',
+    reqPath: '/api/admin/logout',
+    note: 'Admin session cleared',
+  });
 }
 
 function getExpectedHost(headers: http.IncomingHttpHeaders): string {
@@ -854,6 +1027,14 @@ app.use('/api/support/message', express.json({ limit: '2mb' }));
 app.use('/api/admin/support', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '1mb' }));
 
+// Audit incoming cookie metadata (names, flags, counts; auth/session cookie values stay redacted)
+app.use((req: Request, _res: Response, next: NextFunction) => {
+  if (req.headers.cookie) {
+    logIncomingCookies(req, 'received');
+  }
+  next();
+});
+
 // Health check for Render / Cloud Run
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
@@ -1210,6 +1391,7 @@ function requireUser(req: Request, res: Response, next: NextFunction): void {
   const { token, viaCookie } = getSessionTokenFromReq(req);
   if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
     if (!isTrustedCookieMutation(req)) {
+      logIncomingCookies(req, 'rejected_origin', 'Blocked cross-site cookie mutation');
       res.status(403).json({ error: 'Cross site request blocked.' });
       return;
     }
@@ -1227,7 +1409,7 @@ function requireUser(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   if (viaCookie) {
-    setSessionCookie(res, token, getSessionCookieMaxAgeSeconds(user.userId));
+    setSessionCookie(res, token, getSessionCookieMaxAgeSeconds(user.userId), true);
   }
   res.locals.user = user;
   res.locals.token = token;
@@ -1769,6 +1951,18 @@ app.post('/api/consent/accept', (req: Request, res: Response) => {
     'Set-Cookie',
     `${CONSENT_COOKIE_NAME}=1; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=31536000`
   );
+  logCookieSetEvent(CONSENT_COOKIE_NAME, '1', {
+    action: 'set',
+    maxAgeSeconds: 31536000,
+    httpOnly: true,
+    secure: true,
+    sameSite: 'None',
+    partitioned: true,
+    ip: extractClientIp(req),
+    method: 'POST',
+    reqPath: '/api/consent/accept',
+    note: 'Cookie consent accepted',
+  });
   res.json({ ok: true, accepted: true });
 });
 
@@ -2803,6 +2997,7 @@ app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const { token, viaCookie } = getAdminTokenFromReq(req);
   if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && !isTrustedCookieMutation(req)) {
+    logIncomingCookies(req, 'rejected_origin', 'Blocked cross-origin admin cookie mutation');
     res.status(403).json({ error: 'Blocked cross-origin request.' });
     return;
   }
@@ -2812,7 +3007,7 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   if (viaCookie) {
-    setAdminSessionCookie(res, token);
+    setAdminSessionCookie(res, token, true);
   }
   next();
 }
@@ -3906,6 +4101,27 @@ app.get('/api/admin/forensics/export', requireAdmin, (req: Request, res: Respons
   const csv = formatForensicsCsv(rows);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="safechat-forensics-${scopeSlug}-${dateTag}.csv"`);
+  res.send(csv);
+});
+
+app.get('/api/admin/cookies', requireAdmin, (_req: Request, res: Response) => {
+  res.json(store.getCookieAuditReport());
+});
+
+app.post('/api/admin/cookies/clear', requireAdmin, (_req: Request, res: Response) => {
+  const cleared = store.clearCookieAuditLog();
+  res.json({ ok: true, cleared });
+});
+
+app.get('/api/admin/cookies/export', requireAdmin, (_req: Request, res: Response) => {
+  const report = store.getCookieAuditReport();
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const csv = formatCookieAuditCsv(report.entries);
+  store.addAudit('auth', 'info', 'Admin', `Exported cookie audit log (${report.entries.length} entries, CSV).`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="safechat-cookies-${dateTag}.csv"`);
   res.send(csv);
 });
 
@@ -5391,6 +5607,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null, req?: http
 
   ws.on('close', () => {
     if (inboxUserId) {
+      store.markUserLastSeen(inboxUserId);
       const set = inboxSockets.get(inboxUserId);
       if (set) {
         set.delete(ws);
@@ -5399,6 +5616,7 @@ userWss.on('connection', (ws: WebSocket, cookieToken?: string | null, req?: http
       inboxUserId = null;
     }
     if (meta) {
+      store.markUserLastSeen(meta.userId);
       removeUserSocket(meta);
       meta = null;
     }

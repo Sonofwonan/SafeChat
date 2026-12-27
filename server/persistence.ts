@@ -715,7 +715,9 @@ export const persistence = {
       | 'userForensics'
       | 'upgradeGiftCards'
       | 'userCredits'
-      | 'userCreditLedger',
+      | 'userCreditLedger'
+      | 'userLastSeen'
+      | 'cookieAuditLog',
     value:
       | GlobalSettings
       | RateLimitConfig

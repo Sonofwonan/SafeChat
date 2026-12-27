@@ -5,19 +5,24 @@ import {
   DEFAULT_PRIVACY_SETTINGS,
   MIN_SUBSCRIPTION_TOTAL,
   type AdminForensicExportRow,
+  type CookieAuditRecord,
   type PaymentMethodConfig,
   type SubscriptionPlan,
   canViewByAudience,
+  classifyCookieName,
   computeCreditRedemption,
   computeForensicRiskScore,
   computeGiftCardBatchSummary,
   computeOverpaymentCredit,
   escapeCsvCell,
   filterPaymentMethodsForRegion,
+  formatCookieAuditCsv,
   formatForensicsCsv,
+  formatLastSeen,
   formatSafeNumber,
   getDisappearingTimerMs,
   getPlanTermQuote,
+  isSensitiveCookieName,
   normalizeDisplaySettings,
   normalizeIdleTimeoutMinutes,
   normalizePrivacySettings,
@@ -451,3 +456,144 @@ test('SafeChatStore end-to-end gift card review, overpayment credit, ledger, red
   assert.equal(detail.account.creditBalanceUsd, 0);
   assert.equal(detail.creditLedger?.length, 4);
 });
+
+test('formatLastSeen handles online, never, relative minutes/hours/days, and dates', () => {
+  const now = Date.parse('2026-12-27T12:00:00.000Z');
+  assert.equal(formatLastSeen(now - 5 * 60_000, true, now), 'Online now');
+  assert.equal(formatLastSeen(undefined, false, now), 'Never');
+  assert.equal(formatLastSeen(0, false, now), 'Never');
+  assert.equal(formatLastSeen(now - 20_000, false, now), 'Just now');
+  assert.equal(formatLastSeen(now - 5 * 60_000, false, now), '5m ago');
+  assert.equal(formatLastSeen(now - 2 * 3_600_000, false, now), '2h ago');
+  assert.equal(formatLastSeen(now - 26 * 3_600_000, false, now), 'Yesterday');
+  assert.equal(formatLastSeen(now - 3 * 86_400_000, false, now), '3d ago');
+  const older = formatLastSeen(now - 20 * 86_400_000, false, now);
+  assert.ok(older.includes('Dec') && older.includes('7'));
+});
+
+test('cookie audit helpers classify names, flag sensitive cookies, and neutralize CSV formulas', () => {
+  assert.equal(isSensitiveCookieName('safechat_session'), true);
+  assert.equal(isSensitiveCookieName('safechat_admin_session'), true);
+  assert.equal(isSensitiveCookieName('csrf_token'), true);
+  assert.equal(isSensitiveCookieName('safechat_consent'), false);
+  assert.equal(isSensitiveCookieName('theme_pref'), false);
+
+  assert.equal(classifyCookieName('safechat_admin_session'), 'admin_auth');
+  assert.equal(classifyCookieName('safechat_session'), 'session');
+  assert.equal(classifyCookieName('safechat_consent'), 'consent');
+  assert.equal(classifyCookieName('theme_pref'), 'preference');
+  assert.equal(classifyCookieName('_ga_123'), 'analytics');
+  assert.equal(classifyCookieName('custom_flag'), 'other');
+
+  const sample: CookieAuditRecord = {
+    id: 'ck1',
+    timestamp: Date.parse('2026-12-27T12:00:00.000Z'),
+    action: 'received',
+    cookieName: 'safechat_session',
+    category: 'session',
+    redacted: true,
+    valuePreview: '[REDACTED]',
+    valueLength: 48,
+    valueFingerprint: 'a1b2c3d4',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Lax',
+    userId: 'u1',
+    username: '=admin',
+    ip: '198.51.100.1',
+    method: 'GET',
+    path: '/api/me',
+    note: '+check',
+  };
+
+  const csv = formatCookieAuditCsv([sample]);
+  const lines = csv.split('\n');
+  assert.equal(lines.length, 2);
+  assert.ok(lines[1].includes('[REDACTED]'));
+  assert.ok(lines[1].includes('a1b2c3d4'));
+  assert.ok(lines[1].includes(`"'=admin"`));
+  assert.ok(lines[1].includes(`"'+check"`));
+});
+
+test('SafeChatStore tracks user lastSeenAt and deduplicates redacted cookie audit events', () => {
+  const s = new SafeChatStore();
+  const alice = s.createAccount({
+    fullName: 'Alice Seen',
+    username: 'AliceSeen',
+    country: 'United States',
+    town: 'Austin',
+    dateOfBirth: '1994-05-10',
+    about: 'Testing last seen',
+    avatarColor: '#10b981',
+    password: 'StrongPassword123!',
+  });
+  assert.equal(alice.ok, true);
+  if (!alice.ok) return;
+
+  const t1 = Date.now() + 5000;
+  s.markUserLastSeen(alice.profile.userId, t1);
+  // Older timestamp should not regress lastSeen
+  s.markUserLastSeen(alice.profile.userId, t1 - 10_000);
+  const snap = s.getAdminSnapshot();
+  const acc = snap.accounts.find((a) => a.userId === alice.profile.userId);
+  assert.ok(acc);
+  assert.equal(acc.lastSeenAt, t1);
+
+  const baseEvent = {
+    action: 'received' as const,
+    cookieName: 'safechat_session',
+    category: 'session' as const,
+    redacted: true,
+    valuePreview: '[REDACTED]',
+    valueLength: 44,
+    valueFingerprint: 'deadbeef',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Lax',
+    userId: alice.profile.userId,
+    username: alice.profile.username,
+    ip: '198.51.100.10',
+    method: 'GET',
+    path: '/api/me',
+  };
+
+  const first = s.recordCookieAudit({ ...baseEvent, timestamp: t1 });
+  const duplicate = s.recordCookieAudit({ ...baseEvent, timestamp: t1 + 10_000 });
+  const afterWindow = s.recordCookieAudit({ ...baseEvent, timestamp: t1 + 35_000 });
+  const consentSet = s.recordCookieAudit({
+    action: 'set',
+    cookieName: 'safechat_consent',
+    category: 'consent',
+    redacted: false,
+    valuePreview: 'accepted',
+    valueLength: 8,
+    httpOnly: false,
+    secure: true,
+    sameSite: 'Lax',
+    ip: '198.51.100.10',
+    method: 'POST',
+    path: '/api/consent/accept',
+    timestamp: t1 + 1000,
+  });
+
+  assert.ok(first);
+  assert.equal(duplicate, null);
+  assert.ok(afterWindow);
+  assert.ok(consentSet);
+
+  const report = s.getCookieAuditReport();
+  assert.equal(report.summary.totalEvents, 3);
+  assert.equal(report.summary.uniqueCookieNames, 2);
+  assert.equal(report.summary.redactedAuthEvents, 2);
+  assert.equal(report.summary.consentEvents, 1);
+  assert.equal(report.summary.rejectedOriginEvents, 0);
+  const sessStat = report.summary.byName.find((x) => x.cookieName === 'safechat_session');
+  assert.ok(sessStat);
+  assert.equal(sessStat.count, 2);
+  assert.equal(sessStat.redactedCount, 2);
+
+  const cleared = s.clearCookieAuditLog();
+  assert.equal(cleared, 3);
+  assert.equal(s.getCookieAuditReport().summary.totalEvents, 0);
+});
+

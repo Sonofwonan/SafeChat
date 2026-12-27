@@ -35,6 +35,7 @@ import {
   ArrowUp,
   Camera,
   Clock,
+  Cookie,
   Film,
   Fingerprint,
   Headphones,
@@ -44,6 +45,9 @@ import type {
   AdminAccountSummary,
   AdminSnapshot,
   ChatMessage,
+  CookieAuditCategory,
+  CookieAuditRecord,
+  CookieAuditSummary,
   CryptoExchangeGuide,
   DisplaySettings,
   GeoRegionGroup,
@@ -68,6 +72,7 @@ import {
   THEME_PRESETS,
   formatIdleTimeoutLabel,
   formatIdleTimeoutShort,
+  formatLastSeen,
   formatSafeNumber,
   getPlanTermQuote,
   normalizeDisplaySettings,
@@ -129,6 +134,10 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     sharedFingerprints: Array<{ fingerprint: string; userIds: string[]; usernames: string[] }>;
   } | null>(null);
   const [forensicDrillOpen, setForensicDrillOpen] = useState<null | 'ips' | 'fingerprints'>(null);
+  const [cookieReport, setCookieReport] = useState<{ summary: CookieAuditSummary; entries: CookieAuditRecord[] } | null>(null);
+  const [cookieSearch, setCookieSearch] = useState('');
+  const [cookieCategoryFilter, setCookieCategoryFilter] = useState<'all' | CookieAuditCategory>('all');
+  const [cookieLoading, setCookieLoading] = useState(false);
   const [cardRejectDraft, setCardRejectDraft] = useState<{ requestId: string; cardId: string; note: string } | null>(null);
   const [cardReviewBusyKey, setCardReviewBusyKey] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<AdminSnapshot | null>(null);
@@ -575,6 +584,19 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       .catch(() => {
         // non-blocking summary badge
       });
+    setCookieLoading(true);
+    void adminFetch('/api/admin/cookies')
+      .then((data) => {
+        if (!cancelled && data?.summary && Array.isArray(data?.entries)) {
+          setCookieReport({ summary: data.summary, entries: data.entries });
+        }
+      })
+      .catch(() => {
+        // non-blocking cookie report load
+      })
+      .finally(() => {
+        if (!cancelled) setCookieLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -726,6 +748,61 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
       showToast(`Exported all user forensic logs (${format.toUpperCase()}).`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not export forensics.', 'error');
+    }
+  }
+
+  async function refreshCookieAudit() {
+    setCookieLoading(true);
+    try {
+      const data = await adminFetch('/api/admin/cookies');
+      if (data && data.summary && Array.isArray(data.entries)) {
+        setCookieReport({ summary: data.summary, entries: data.entries });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not load cookie audit log.', 'error');
+    } finally {
+      setCookieLoading(false);
+    }
+  }
+
+  async function exportCookiesCsv() {
+    try {
+      const res = await fetch('/api/admin/cookies/export', {
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'SafeChat' },
+      });
+      if (res.status === 401) {
+        onSessionExpired();
+        throw new Error('Admin session expired.');
+      }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Could not export cookie audit log.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `safechat-cookies-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported cookie audit log (CSV).');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not export cookie audit log.', 'error');
+    }
+  }
+
+  async function clearCookieAudit() {
+    setCookieLoading(true);
+    try {
+      const res = await adminFetch('/api/admin/cookies/clear', {
+        method: 'POST',
+      });
+      await refreshCookieAudit();
+      showToast(`Cleared ${res?.cleared ?? 0} cookie audit event(s).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not clear cookie audit log.', 'error');
+      setCookieLoading(false);
     }
   }
 
@@ -1519,7 +1596,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     const accounts = snapshot?.accounts ?? [];
     downloadCsvFile(
       `safechat-users-${new Date().toISOString().slice(0, 10)}.csv`,
-      ['User ID', 'Username', 'Full Name', 'SafeNumber', 'Country', 'Plan', 'Messages Today', 'Online', 'Banned', 'Restricted'],
+      ['User ID', 'Username', 'Full Name', 'SafeNumber', 'Country', 'Plan', 'Messages Today', 'Online', 'Last Seen', 'Banned', 'Restricted'],
       accounts.map((a) => [
         a.userId,
         a.username,
@@ -1529,6 +1606,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
         a.planId,
         a.messagesSentToday,
         a.online,
+        a.online ? 'Online now' : a.lastSeenAt ? new Date(a.lastSeenAt).toISOString() : 'Never',
         a.banned,
         a.restricted,
       ])
@@ -2037,6 +2115,105 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     <span>Notice to all chats</span>
                   </button>
                 </form>
+              </div>
+
+              {/* User Overview & Last Seen */}
+              <div className="rounded-xl border border-[#E4E6EB] bg-white dark:border-[#2A2E35] dark:bg-[#14171D]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E6EB] px-5 py-3.5 dark:border-[#2A2E35]">
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                      User overview &amp; last seen
+                    </h2>
+                    <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">
+                      Every registered user sorted by live presence and most recent activity.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('users')}
+                    className="text-xs font-semibold text-[#0084FF] hover:underline"
+                  >
+                    Manage all users
+                  </button>
+                </div>
+                {snapshot.accounts.length === 0 ? (
+                  <p className="px-5 py-8 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                    No registered accounts yet.
+                  </p>
+                ) : (
+                  <div className="max-h-80 overflow-auto">
+                    <table className="w-full min-w-[580px] text-left text-xs">
+                      <thead className="sticky top-0 border-b border-[#E4E6EB] bg-[#F8F9FB] text-[#65676B] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#A0A6AE]">
+                        <tr>
+                          <th className="px-5 py-2 font-medium">User</th>
+                          <th className="px-4 py-2 font-medium">SafeChat #</th>
+                          <th className="px-4 py-2 font-medium">Plan</th>
+                          <th className="px-4 py-2 font-medium">Status</th>
+                          <th className="px-5 py-2 text-right font-medium">Last seen</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                        {[...snapshot.accounts]
+                          .sort(
+                            (a, b) =>
+                              Number(b.online) - Number(a.online) ||
+                              (b.lastSeenAt ?? b.createdAt ?? 0) - (a.lastSeenAt ?? a.createdAt ?? 0)
+                          )
+                          .map((acc) => (
+                            <tr
+                              key={acc.userId}
+                              onClick={() => openAccountEditor(acc)}
+                              className="cursor-pointer transition-colors hover:bg-[#F8F9FB] dark:hover:bg-[#191C23]"
+                            >
+                              <td className="px-5 py-2.5">
+                                <div className="flex items-center gap-2">
+                                  <Avatar
+                                    name={acc.username}
+                                    color={acc.avatarColor}
+                                    imageUrl={acc.avatarUrl}
+                                    size="sm"
+                                    online={acc.online}
+                                    showPresence
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="truncate font-semibold text-[#1C1E21] dark:text-white">{acc.username}</p>
+                                    <p className="truncate text-[11px] text-[#65676B] dark:text-[#8E95A0]">{acc.fullName}</p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-[11px] tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
+                                {formatSafeNumber(acc.safeNumber)}
+                              </td>
+                              <td className="px-4 py-2.5 capitalize text-[#1C1E21] dark:text-[#E4E6EB]">
+                                {acc.planId === 'pro' ? 'Standard' : acc.planId === 'business' ? 'Plus' : 'Free'}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <span
+                                  className={`font-medium ${
+                                    acc.banned
+                                      ? 'text-[#DC2626]'
+                                      : acc.online
+                                        ? 'text-[#16A34A]'
+                                        : 'text-[#65676B] dark:text-[#A0A6AE]'
+                                  }`}
+                                >
+                                  {acc.banned ? 'Banned' : acc.online ? 'Online' : 'Offline'}
+                                </span>
+                              </td>
+                              <td
+                                className="px-5 py-2.5 text-right tabular-nums text-[#1C1E21] dark:text-[#E4E6EB]"
+                                title={acc.lastSeenAt ? new Date(acc.lastSeenAt).toLocaleString() : 'Never seen'}
+                              >
+                                <span className={acc.online ? 'font-semibold text-[#16A34A]' : ''}>
+                                  {formatLastSeen(acc.lastSeenAt, acc.online)}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {/* Recent Audit Feed */}
@@ -4199,6 +4376,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                         <th className="px-4 py-2.5 font-medium">Plan</th>
                         <th className="px-4 py-2.5 text-right font-medium">Msgs Today</th>
                         <th className="px-4 py-2.5 text-right font-medium">Chats</th>
+                        <th className="px-4 py-2.5 font-medium">Last seen</th>
                         <th className="px-4 py-2.5 font-medium">State</th>
                         <th className="px-4 py-2.5 text-right font-medium">Controls</th>
                       </tr>
@@ -4206,7 +4384,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
                       {filteredAccounts.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="px-4 py-8 text-center text-[#65676B] dark:text-[#A0A6AE]">
+                          <td colSpan={9} className="px-4 py-8 text-center text-[#65676B] dark:text-[#A0A6AE]">
                             No registered accounts match your search.
                           </td>
                         </tr>
@@ -4306,6 +4484,25 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                               </td>
                               <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
                                 {acc.conversationCount}
+                              </td>
+                              <td
+                                className="px-4 py-2.5 whitespace-nowrap text-xs tabular-nums"
+                                title={acc.lastSeenAt ? new Date(acc.lastSeenAt).toLocaleString() : 'Never seen'}
+                              >
+                                <span
+                                  className={
+                                    acc.online
+                                      ? 'font-semibold text-[#16A34A]'
+                                      : 'text-[#65676B] dark:text-[#A0A6AE]'
+                                  }
+                                >
+                                  {formatLastSeen(acc.lastSeenAt, acc.online)}
+                                </span>
+                                {!acc.online && acc.lastSeenAt ? (
+                                  <p className="font-mono text-[10px] text-[#8E95A0]">
+                                    {formatTime(acc.lastSeenAt)}
+                                  </p>
+                                ) : null}
                               </td>
                               <td className="px-4 py-2.5">
                                 <span
@@ -4913,6 +5110,213 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                               </div>
                             ))}
                       </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Cookie Audit & Analysis */}
+                <div className="rounded-xl border border-[#E4E6EB] bg-white p-5 dark:border-[#2A2E35] dark:bg-[#14171D]">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Cookie className="mt-0.5 h-5 w-5 shrink-0 text-[#0084FF]" />
+                      <div>
+                        <h2 className="font-display text-sm font-bold text-[#1C1E21] dark:text-white">
+                          Cookie Audit &amp; Analysis
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                          Logs cookie names, actions, categories, security flags, origins, and timestamps. Auth/session cookie values stay redacted with one-way 8-character fingerprints.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void refreshCookieAudit()}
+                        disabled={cookieLoading}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs font-semibold text-[#1C1E21] hover:bg-[#E4E6EB] disabled:opacity-50 dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${cookieLoading ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void exportCookiesCsv()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white hover:bg-[#0073E0]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Export CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void clearCookieAudit()}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  {cookieReport && (
+                    <div className="mt-4 space-y-4">
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                        {[
+                          { label: 'Total events', value: cookieReport.summary.totalEvents },
+                          { label: 'Unique names', value: cookieReport.summary.uniqueCookieNames },
+                          { label: 'Redacted auth', value: cookieReport.summary.redactedAuthEvents },
+                          { label: 'Consent events', value: cookieReport.summary.consentEvents },
+                          { label: 'Origin blocked', value: cookieReport.summary.rejectedOriginEvents },
+                        ].map((k) => (
+                          <div
+                            key={k.label}
+                            className="rounded-lg border border-[#E4E6EB] bg-[#F8F9FB] px-3 py-2 dark:border-[#2A2E35] dark:bg-[#191C23]"
+                          >
+                            <p className="text-[11px] text-[#65676B] dark:text-[#A0A6AE]">{k.label}</p>
+                            <p className="font-mono text-base font-bold tabular-nums text-[#1C1E21] dark:text-white">
+                              {k.value}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+
+                      {cookieReport.summary.byName.length > 0 && (
+                        <div className="overflow-x-auto rounded-lg border border-[#E4E6EB] dark:border-[#2A2E35]">
+                          <table className="w-full min-w-[540px] text-left text-xs">
+                            <thead className="border-b border-[#E4E6EB] bg-[#F8F9FB] text-[#65676B] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#A0A6AE]">
+                              <tr>
+                                <th className="px-3 py-2 font-medium">Cookie name</th>
+                                <th className="px-3 py-2 font-medium">Category</th>
+                                <th className="px-3 py-2 text-right font-medium">Events</th>
+                                <th className="px-3 py-2 font-medium">Security flags</th>
+                                <th className="px-3 py-2 text-right font-medium">Last seen</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                              {cookieReport.summary.byName.map((stat) => (
+                                <tr key={stat.cookieName}>
+                                  <td className="px-3 py-2 font-mono font-semibold text-[#1C1E21] dark:text-white">
+                                    {stat.cookieName}
+                                  </td>
+                                  <td className="px-3 py-2 capitalize text-[#65676B] dark:text-[#A0A6AE]">
+                                    {stat.category.replace('_', ' ')}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums text-[#1C1E21] dark:text-white">
+                                    {stat.count}
+                                    {stat.redactedCount > 0 ? ` (${stat.redactedCount} redacted)` : ''}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono text-[10.5px] text-[#65676B] dark:text-[#A0A6AE]">
+                                    {stat.flags.length > 0 ? stat.flags.join(' · ') : 'Request header'}
+                                  </td>
+                                  <td className="px-3 py-2 text-right tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
+                                    {formatLastSeen(stat.lastSeenAt, false)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={cookieSearch}
+                          onChange={(e) => setCookieSearch(e.target.value)}
+                          placeholder="Filter by cookie name, user, IP, or path..."
+                          className="min-h-[34px] min-w-[220px] flex-1 rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs text-[#1C1E21] outline-none focus:border-[#0084FF] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                        />
+                        <select
+                          aria-label="Filter cookie category"
+                          value={cookieCategoryFilter}
+                          onChange={(e) => setCookieCategoryFilter(e.target.value as 'all' | CookieAuditCategory)}
+                          className="min-h-[34px] rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-2.5 text-xs text-[#1C1E21] dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
+                        >
+                          <option value="all">All categories</option>
+                          <option value="session">Session</option>
+                          <option value="admin_auth">Admin auth</option>
+                          <option value="consent">Consent</option>
+                          <option value="preference">Preference</option>
+                          <option value="analytics">Analytics</option>
+                          <option value="other">Other</option>
+                        </select>
+                      </div>
+
+                      {(() => {
+                        const q = cookieSearch.trim().toLowerCase();
+                        const rows = cookieReport.entries.filter((r) => {
+                          if (cookieCategoryFilter !== 'all' && r.category !== cookieCategoryFilter) return false;
+                          if (!q) return true;
+                          return (
+                            r.cookieName.toLowerCase().includes(q) ||
+                            (r.username ?? '').toLowerCase().includes(q) ||
+                            r.ip.toLowerCase().includes(q) ||
+                            r.path.toLowerCase().includes(q) ||
+                            r.action.toLowerCase().includes(q)
+                          );
+                        });
+                        if (rows.length === 0) {
+                          return (
+                            <p className="py-6 text-center text-xs text-[#65676B] dark:text-[#A0A6AE]">
+                              No cookie events match the current filter.
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="max-h-72 overflow-auto rounded-lg border border-[#E4E6EB] dark:border-[#2A2E35]">
+                            <table className="w-full min-w-[680px] text-left text-xs">
+                              <thead className="sticky top-0 border-b border-[#E4E6EB] bg-[#F8F9FB] text-[#65676B] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-[#A0A6AE]">
+                                <tr>
+                                  <th className="px-3 py-2 font-medium">Time</th>
+                                  <th className="px-3 py-2 font-medium">Action</th>
+                                  <th className="px-3 py-2 font-medium">Cookie</th>
+                                  <th className="px-3 py-2 font-medium">Value / Hash</th>
+                                  <th className="px-3 py-2 font-medium">User / IP</th>
+                                  <th className="px-3 py-2 font-medium">Path</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
+                                {rows.slice(0, 120).map((r) => (
+                                  <tr key={r.id}>
+                                    <td className="px-3 py-1.5 font-mono text-[10.5px] tabular-nums text-[#65676B] dark:text-[#A0A6AE]">
+                                      {formatTime(r.timestamp)}
+                                    </td>
+                                    <td className="px-3 py-1.5">
+                                      <span
+                                        className={`font-semibold ${
+                                          r.action === 'rejected_origin'
+                                            ? 'text-[#DC2626]'
+                                            : r.action === 'set'
+                                              ? 'text-[#16A34A]'
+                                              : r.action === 'cleared'
+                                                ? 'text-[#D97706]'
+                                                : 'text-[#65676B] dark:text-[#A0A6AE]'
+                                        }`}
+                                      >
+                                        {r.action.replace('_', ' ')}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-1.5 font-mono text-[#1C1E21] dark:text-white">
+                                      {r.cookieName}
+                                    </td>
+                                    <td className="px-3 py-1.5 font-mono text-[10.5px] text-[#65676B] dark:text-[#A0A6AE]">
+                                      {r.redacted ? '[REDACTED]' : r.valuePreview || '—'}
+                                      {r.valueFingerprint ? ` · #${r.valueFingerprint}` : ''}
+                                      {r.valueLength > 0 ? ` (${r.valueLength}B)` : ''}
+                                    </td>
+                                    <td className="px-3 py-1.5 text-[#65676B] dark:text-[#A0A6AE]">
+                                      {r.username ? `${r.username} · ` : ''}
+                                      <span className="font-mono text-[10.5px]">{r.ip}</span>
+                                    </td>
+                                    <td className="max-w-[180px] truncate px-3 py-1.5 font-mono text-[10.5px] text-[#65676B] dark:text-[#A0A6AE]">
+                                      {r.method} {r.path}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>

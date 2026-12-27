@@ -1643,6 +1643,7 @@ export interface AdminAccountSummary {
   banned: boolean;
   banReason?: string;
   online: boolean;
+  lastSeenAt?: number;
   messagesSentToday: number;
   conversationCount: number;
   createdAt: number;
@@ -2023,4 +2024,153 @@ export interface SupportThreadSummary {
   lastMessagePreview: string;
   messageCount: number;
 }
+
+export function formatLastSeen(lastSeenAt?: number, online?: boolean, now = Date.now()): string {
+  if (online) return 'Online now';
+  if (!lastSeenAt || !Number.isFinite(lastSeenAt) || lastSeenAt <= 0) return 'Never';
+  const diffMs = Math.max(0, now - lastSeenAt);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return `${days}d ago`;
+  return new Date(lastSeenAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export type CookieAuditCategory =
+  | 'session'
+  | 'admin_auth'
+  | 'consent'
+  | 'preference'
+  | 'analytics'
+  | 'other';
+
+export type CookieAuditAction = 'received' | 'set' | 'cleared' | 'rejected_origin';
+
+export interface CookieAuditRecord {
+  id: string;
+  timestamp: number;
+  action: CookieAuditAction;
+  cookieName: string;
+  category: CookieAuditCategory;
+  redacted: boolean;
+  valuePreview: string;
+  valueLength: number;
+  valueFingerprint?: string;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: string;
+  partitioned?: boolean;
+  maxAgeSeconds?: number;
+  userId?: string;
+  username?: string;
+  ip: string;
+  method: string;
+  path: string;
+  userAgent?: string;
+  note?: string;
+}
+
+export interface CookieAuditNameStat {
+  cookieName: string;
+  category: CookieAuditCategory;
+  count: number;
+  redactedCount: number;
+  lastSeenAt: number;
+  lastAction: CookieAuditAction;
+  flags: string[];
+}
+
+export interface CookieAuditSummary {
+  totalEvents: number;
+  uniqueCookieNames: number;
+  redactedAuthEvents: number;
+  consentEvents: number;
+  rejectedOriginEvents: number;
+  byName: CookieAuditNameStat[];
+}
+
+const SENSITIVE_COOKIE_NAME_RE =
+  /session|token|auth|jwt|sid|csrf|xsrf|secret|key|pass|cred|bearer|oauth|admin|login/i;
+
+export function isSensitiveCookieName(cookieName: string): boolean {
+  return SENSITIVE_COOKIE_NAME_RE.test((cookieName || '').trim());
+}
+
+export function classifyCookieName(cookieName: string): CookieAuditCategory {
+  const lower = (cookieName || '').trim().toLowerCase();
+  if (lower.includes('admin') && (lower.includes('session') || lower.includes('auth') || lower.includes('token'))) {
+    return 'admin_auth';
+  }
+  if (lower === 'safechat_session' || /session|token|auth|jwt|sid/i.test(lower)) {
+    return 'session';
+  }
+  if (lower.includes('consent') || lower.includes('gdpr') || lower.includes('cookie_pref')) {
+    return 'consent';
+  }
+  if (lower.startsWith('_ga') || lower.startsWith('_gid') || lower.includes('analytics') || lower.includes('utm')) {
+    return 'analytics';
+  }
+  if (lower.includes('theme') || lower.includes('lang') || lower.includes('pref') || lower.includes('locale')) {
+    return 'preference';
+  }
+  return 'other';
+}
+
+export function formatCookieAuditCsv(records: CookieAuditRecord[]): string {
+  const headers = [
+    'Timestamp',
+    'Action',
+    'Cookie Name',
+    'Category',
+    'Redacted',
+    'Value Preview',
+    'Value Length',
+    'Value Fingerprint',
+    'HttpOnly',
+    'Secure',
+    'SameSite',
+    'Partitioned',
+    'Max-Age (s)',
+    'User ID',
+    'Username',
+    'IP',
+    'Method',
+    'Path',
+    'Note',
+  ];
+  const lines = [headers.map((h) => escapeCsvCell(h)).join(',')];
+  for (const r of records) {
+    lines.push(
+      [
+        new Date(r.timestamp).toISOString(),
+        r.action,
+        r.cookieName,
+        r.category,
+        r.redacted ? 'yes' : 'no',
+        r.valuePreview,
+        String(r.valueLength),
+        r.valueFingerprint ?? '',
+        r.httpOnly === undefined ? '' : r.httpOnly ? 'yes' : 'no',
+        r.secure === undefined ? '' : r.secure ? 'yes' : 'no',
+        r.sameSite ?? '',
+        r.partitioned === undefined ? '' : r.partitioned ? 'yes' : 'no',
+        r.maxAgeSeconds === undefined ? '' : String(r.maxAgeSeconds),
+        r.userId ?? '',
+        r.username ?? '',
+        r.ip,
+        r.method,
+        r.path,
+        r.note ?? '',
+      ]
+        .map((cell) => escapeCsvCell(cell))
+        .join(',')
+    );
+  }
+  return lines.join('\n');
+}
+
 

@@ -15,6 +15,9 @@ import type {
   ChatMessage,
   ConversationItem,
   ConversationKind,
+  CookieAuditNameStat,
+  CookieAuditRecord,
+  CookieAuditSummary,
   CreditLedgerEntry,
   CryptoExchangeGuide,
   DisappearingTimer,
@@ -508,6 +511,11 @@ export class SafeChatStore {
   >();
   private userCredits = new Map<string, number>(); // userId -> reusable USD credit from gift card overpayments
   private userCreditLedger = new Map<string, CreditLedgerEntry[]>();
+  private userLastSeen = new Map<string, number>();
+  private lastSeenPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  public cookieAuditLog: CookieAuditRecord[] = [];
+  private cookieAuditPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  private cookieAuditDedupe = new Map<string, number>();
   private userChatPrefs = new Map<string, SyncedChatPrefs>();
   private roomPolicies = new Map<string, { announcementOnly?: boolean; disappearingTimer?: DisappearingTimer }>();
   public statusUpdates: StatusUpdate[] = [];
@@ -1019,6 +1027,29 @@ export class SafeChatStore {
       }
     }
 
+    const rawLastSeen = data.settingsMap.userLastSeen;
+    if (rawLastSeen && typeof rawLastSeen === 'object') {
+      for (const [uid, val] of Object.entries(rawLastSeen as Record<string, unknown>)) {
+        const ts = Number(val);
+        if (uid && Number.isFinite(ts) && ts > 0) {
+          this.userLastSeen.set(uid, ts);
+        }
+      }
+    }
+
+    const rawCookieLog = data.settingsMap.cookieAuditLog;
+    if (Array.isArray(rawCookieLog)) {
+      this.cookieAuditLog = rawCookieLog
+        .filter(
+          (e): e is CookieAuditRecord =>
+            Boolean(e) &&
+            typeof e.id === 'string' &&
+            typeof e.cookieName === 'string' &&
+            typeof e.timestamp === 'number'
+        )
+        .slice(0, 500);
+    }
+
     this.persistenceReady = true;
     console.log(
       `[SafeChat] Synced from Supabase: ${this.accountsByUserId.size} accounts, ${this.rooms.size} rooms, ${this.auditLog.length} audit entries.`
@@ -1077,6 +1108,7 @@ export class SafeChatStore {
       deviceLabel: deviceLabel || 'Web browser',
     });
     persistence.saveSession({ tokenHash, userId, expiresAt, createdAt: now });
+    this.markUserLastSeen(userId, now);
     return token;
   }
 
@@ -1193,6 +1225,158 @@ export class SafeChatStore {
 
   public getUserCreditLedger(userId: string): CreditLedgerEntry[] {
     return (this.userCreditLedger.get(userId) ?? []).map((e) => ({ ...e }));
+  }
+
+  public markUserLastSeen(userId: string, at = Date.now()): void {
+    if (!userId || !this.accountsByUserId.has(userId)) return;
+    const prev = this.userLastSeen.get(userId) ?? 0;
+    const safeAt = Number.isFinite(at) && at > 0 ? at : Date.now();
+    if (safeAt <= prev) return;
+    this.userLastSeen.set(userId, safeAt);
+    if (this.lastSeenPersistTimer) return;
+    this.lastSeenPersistTimer = setTimeout(() => {
+      this.lastSeenPersistTimer = null;
+      const out: Record<string, number> = {};
+      for (const [uid, ts] of this.userLastSeen.entries()) {
+        if (this.accountsByUserId.has(uid) && ts > 0) out[uid] = ts;
+      }
+      persistence.saveSetting('userLastSeen', out);
+    }, 1500);
+  }
+
+  public getUserLastSeen(userId: string): number {
+    let latest = this.userLastSeen.get(userId) ?? 0;
+    for (const sess of this.userSessions.values()) {
+      if (sess.userId === userId) {
+        latest = Math.max(latest, sess.lastActiveAt ?? sess.createdAt ?? 0);
+      }
+    }
+    const forensics = this.userForensics.get(userId);
+    if (forensics && forensics.length > 0) {
+      latest = Math.max(latest, forensics[0].timestamp ?? 0);
+    }
+    const acc = this.accountsByUserId.get(userId);
+    if (acc) {
+      latest = Math.max(latest, acc.updatedAt ?? 0, acc.createdAt ?? 0);
+    }
+    return latest;
+  }
+
+  private schedulePersistCookieAudit(): void {
+    if (this.cookieAuditPersistTimer) return;
+    this.cookieAuditPersistTimer = setTimeout(() => {
+      this.cookieAuditPersistTimer = null;
+      persistence.saveSetting('cookieAuditLog', this.cookieAuditLog.slice(0, 500));
+    }, 1500);
+  }
+
+  public recordCookieAudit(
+    entry: Omit<CookieAuditRecord, 'id' | 'timestamp'> & { timestamp?: number; skipDedupe?: boolean }
+  ): CookieAuditRecord | null {
+    const now = entry.timestamp && Number.isFinite(entry.timestamp) ? entry.timestamp : Date.now();
+    // Deduplicate identical noisy repeated reads within 30s (never drop set/cleared/rejected_origin)
+    if (!entry.skipDedupe && entry.action === 'received') {
+      const dedupeKey = `${entry.cookieName}|${entry.valueFingerprint ?? entry.valuePreview}|${entry.ip}|${entry.path}|${entry.userId ?? ''}`;
+      const lastTs = this.cookieAuditDedupe.get(dedupeKey) ?? 0;
+      if (now - lastTs < 30_000) return null;
+      this.cookieAuditDedupe.set(dedupeKey, now);
+      if (this.cookieAuditDedupe.size > 1000) {
+        for (const [k, ts] of this.cookieAuditDedupe.entries()) {
+          if (now - ts > 60_000) this.cookieAuditDedupe.delete(k);
+        }
+      }
+    }
+    const record: CookieAuditRecord = {
+      id: this.makeSimpleId('ck'),
+      timestamp: now,
+      action: entry.action,
+      cookieName: entry.cookieName.slice(0, 80),
+      category: entry.category,
+      redacted: entry.redacted,
+      valuePreview: entry.redacted ? '[REDACTED]' : entry.valuePreview.slice(0, 32),
+      valueLength: Math.max(0, Math.round(entry.valueLength)),
+      valueFingerprint: entry.valueFingerprint ? entry.valueFingerprint.slice(0, 16) : undefined,
+      httpOnly: entry.httpOnly,
+      secure: entry.secure,
+      sameSite: entry.sameSite,
+      partitioned: entry.partitioned,
+      maxAgeSeconds: entry.maxAgeSeconds,
+      userId: entry.userId,
+      username: entry.username,
+      ip: (entry.ip || 'unknown').slice(0, 64),
+      method: (entry.method || 'GET').slice(0, 12),
+      path: (entry.path || '/').slice(0, 140),
+      userAgent: entry.userAgent ? entry.userAgent.slice(0, 180) : undefined,
+      note: entry.note ? entry.note.slice(0, 160) : undefined,
+    };
+    this.cookieAuditLog.unshift(record);
+    if (this.cookieAuditLog.length > 500) {
+      this.cookieAuditLog.length = 500;
+    }
+    this.schedulePersistCookieAudit();
+    return record;
+  }
+
+  public getCookieAuditReport(): { summary: CookieAuditSummary; entries: CookieAuditRecord[] } {
+    const byNameMap = new Map<string, CookieAuditNameStat>();
+    let redactedAuthEvents = 0;
+    let consentEvents = 0;
+    let rejectedOriginEvents = 0;
+    for (const rec of this.cookieAuditLog) {
+      if (rec.redacted) redactedAuthEvents += 1;
+      if (rec.category === 'consent') consentEvents += 1;
+      if (rec.action === 'rejected_origin') rejectedOriginEvents += 1;
+
+      const flags: string[] = [];
+      if (rec.httpOnly) flags.push('HttpOnly');
+      if (rec.secure) flags.push('Secure');
+      if (rec.sameSite) flags.push(`SameSite=${rec.sameSite}`);
+      if (rec.partitioned) flags.push('Partitioned');
+
+      const existing = byNameMap.get(rec.cookieName);
+      if (!existing) {
+        byNameMap.set(rec.cookieName, {
+          cookieName: rec.cookieName,
+          category: rec.category,
+          count: 1,
+          redactedCount: rec.redacted ? 1 : 0,
+          lastSeenAt: rec.timestamp,
+          lastAction: rec.action,
+          flags,
+        });
+      } else {
+        existing.count += 1;
+        if (rec.redacted) existing.redactedCount += 1;
+        if (rec.timestamp >= existing.lastSeenAt) {
+          existing.lastSeenAt = rec.timestamp;
+          existing.lastAction = rec.action;
+        }
+        if (flags.length > 0 && existing.flags.length === 0) {
+          existing.flags = flags;
+        }
+      }
+    }
+    const byName = Array.from(byNameMap.values()).sort((a, b) => b.count - a.count || b.lastSeenAt - a.lastSeenAt);
+    return {
+      summary: {
+        totalEvents: this.cookieAuditLog.length,
+        uniqueCookieNames: byName.length,
+        redactedAuthEvents,
+        consentEvents,
+        rejectedOriginEvents,
+        byName,
+      },
+      entries: this.cookieAuditLog.map((e) => ({ ...e })),
+    };
+  }
+
+  public clearCookieAuditLog(): number {
+    const count = this.cookieAuditLog.length;
+    this.cookieAuditLog = [];
+    this.cookieAuditDedupe.clear();
+    persistence.saveSetting('cookieAuditLog', []);
+    this.addAudit('auth', 'info', 'Admin', `Cleared cookie audit log (${count} entries).`);
+    return count;
   }
 
   public adjustUserCredit(
@@ -2135,6 +2319,8 @@ export class SafeChatStore {
       return null;
     }
     sess.expiresAt = now + this.getUserIdleTimeoutMs(sess.userId);
+    sess.lastActiveAt = now;
+    this.markUserLastSeen(sess.userId, now);
     if (!sess.lastPersistedAt || now - sess.lastPersistedAt >= SESSION_PERSIST_INTERVAL_MS) {
       sess.lastPersistedAt = now;
       persistence.saveSession({
@@ -4656,6 +4842,7 @@ export class SafeChatStore {
         banned: Boolean(ban),
         banReason: ban?.reason,
         online: onlineUserIds.has(acc.userId),
+        lastSeenAt: onlineUserIds.has(acc.userId) ? Date.now() : this.getUserLastSeen(acc.userId),
         messagesSentToday: this.getDailyCount(acc.userId),
         conversationCount: this.getUserConversations(acc.userId).length,
         createdAt: acc.createdAt,
