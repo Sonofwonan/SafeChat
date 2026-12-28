@@ -4125,6 +4125,225 @@ app.get('/api/admin/cookies/export', requireAdmin, (_req: Request, res: Response
   res.send(csv);
 });
 
+app.get('/api/admin/system/health', requireAdmin, (_req: Request, res: Response) => {
+  const mem = process.memoryUsage();
+  let activeUserSockets = 0;
+  for (const set of userSockets.values()) {
+    activeUserSockets += set.size;
+  }
+  let groupRooms = 0;
+  let lockedRooms = 0;
+  let cachedMessages = 0;
+  for (const room of store.rooms.values()) {
+    if (room.kind === 'group') groupRooms += 1;
+    if (room.locked) lockedRooms += 1;
+    cachedMessages += room.messages.length;
+  }
+  let pendingUpgrades = 0;
+  for (const reqItem of store.upgradeRequests) {
+    if (reqItem.status === 'pending') pendingUpgrades += 1;
+  }
+  const cookieSummary = store.getCookieAuditReport().summary;
+  res.json({
+    ok: true,
+    timestamp: Date.now(),
+    nodeVersion: process.version,
+    uptimeSeconds: Math.floor(process.uptime()),
+    memory: {
+      rssMb: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+      heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+      heapTotalMb: Math.round((mem.heapTotal / (1024 * 1024)) * 10) / 10,
+    },
+    persistenceMode: persistence.isConfigured() ? 'supabase' : 'memory',
+    sockets: {
+      activeUsers: userSockets.size,
+      activeUserSockets,
+      adminStreams: adminSockets.size,
+    },
+    counts: {
+      accounts: store.accountsByUserId.size,
+      rooms: store.rooms.size,
+      groupRooms,
+      lockedRooms,
+      cachedMessages,
+      bans: store.bans.size,
+      pendingUpgrades,
+      auditEntries: store.auditLog.length,
+    },
+    cookies: cookieSummary,
+    display: store.settings.display ?? DEFAULT_DISPLAY_SETTINGS,
+  });
+});
+
+app.post('/api/admin/accounts/bulk', requireAdmin, (req: Request, res: Response) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  const action =
+    body.action === 'revoke_sessions' ||
+    body.action === 'ban' ||
+    body.action === 'unban' ||
+    body.action === 'set_plan' ||
+    body.action === 'grant_credit'
+      ? body.action
+      : null;
+
+  const userIds = Array.isArray(body.userIds)
+    ? Array.from(
+        new Set(
+          body.userIds
+            .filter((u): u is string => typeof u === 'string')
+            .map((u) => u.trim())
+            .filter((u) => u.length > 0 && u.length <= 120)
+        )
+      ).slice(0, 100)
+    : [];
+
+  if (!action || userIds.length === 0) {
+    res.status(400).json({ error: 'Choose a valid bulk action and at least one account.' });
+    return;
+  }
+
+  let planId: PlanId | null = null;
+  if (action === 'set_plan') {
+    if (!isPlanId(body.planId)) {
+      res.status(400).json({ error: 'Select a valid subscription plan.' });
+      return;
+    }
+    planId = body.planId;
+  }
+
+  let creditAmount = 0;
+  let creditReason = '';
+  if (action === 'grant_credit') {
+    const rawAmount = Number(body.creditAmount);
+    if (!Number.isFinite(rawAmount) || rawAmount < 1 || rawAmount > 500) {
+      res.status(400).json({ error: 'Credit amount must be between $1 and $500.' });
+      return;
+    }
+    creditAmount = Math.round(rawAmount * 100) / 100;
+    creditReason = sanitizeText(body.reason, 160);
+    if (!creditReason) {
+      res.status(400).json({ error: 'Enter a short reason for granting credit.' });
+      return;
+    }
+  }
+
+  const banReason = sanitizeText(body.reason, 160) || 'Violated SafeChat rules';
+
+  let affected = 0;
+  let skipped = 0;
+  const affectedRooms = new Set<string>();
+
+  for (const userId of userIds) {
+    const account = store.accountsByUserId.get(userId);
+    if (!account) {
+      skipped += 1;
+      continue;
+    }
+
+    if (action === 'revoke_sessions') {
+      store.adminForceLogoutUser(userId);
+      disconnectUser(userId, 'user:kicked', 'You were signed out by an administrator.');
+      affected += 1;
+    } else if (action === 'ban') {
+      if (store.bans.has(userId)) {
+        skipped += 1;
+        continue;
+      }
+      let userName = account.username || userId;
+      for (const room of store.rooms.values()) {
+        const m = room.members.get(userId);
+        if (m) userName = m.name;
+      }
+      const ban = {
+        id: store.makeSimpleId('ban'),
+        userId,
+        userName,
+        reason: banReason,
+        createdAt: Date.now(),
+      };
+      store.bans.set(userId, ban);
+      persistence.saveBan(ban);
+      disconnectUser(userId, 'user:banned', `You have been banned: ${banReason}`);
+      for (const room of store.rooms.values()) {
+        if (room.members.delete(userId)) {
+          room.typingUserIds.delete(userId);
+          affectedRooms.add(room.id);
+        }
+      }
+      affected += 1;
+    } else if (action === 'unban') {
+      if (!store.bans.has(userId)) {
+        skipped += 1;
+        continue;
+      }
+      store.bans.delete(userId);
+      persistence.deleteBan(userId);
+      affected += 1;
+    } else if (action === 'set_plan' && planId) {
+      store.setUserPlan(userId, planId);
+      for (const room of store.rooms.values()) {
+        const member = room.members.get(userId);
+        if (!member) continue;
+        if (planId === 'free') {
+          const hasOtherPaid = Array.from(room.members.values()).some(
+            (m) => m.id !== userId && store.getUserPlanId(m.id) !== 'free'
+          );
+          if (!hasOtherPaid) {
+            room.planId = 'free';
+          }
+        }
+        affectedRooms.add(room.id);
+      }
+      const sockets = userSockets.get(userId);
+      if (sockets) {
+        const msg =
+          planId === 'free'
+            ? 'Your account is now Unsubscribed (Free).'
+            : `Your account is now Subscribed (SafeChat ${store.plans[planId].name})!`;
+        for (const s of sockets) {
+          safeSend(s.ws, { type: 'plan:updated', planId, message: msg });
+        }
+      }
+      affected += 1;
+    } else if (action === 'grant_credit') {
+      const result = store.adjustUserCredit(userId, creditAmount, creditReason, 'Admin');
+      if (!result.ok) {
+        skipped += 1;
+        continue;
+      }
+      const updatedProfile = store.getOwnerProfile(userId);
+      const sockets = userSockets.get(userId);
+      if (sockets && updatedProfile) {
+        for (const s of sockets) {
+          safeSend(s.ws, { type: 'profile:updated', profile: updatedProfile });
+        }
+      }
+      affected += 1;
+    }
+  }
+
+  for (const roomId of affectedRooms) {
+    pushRoomState(roomId);
+  }
+
+  if (affected > 0) {
+    if (action === 'revoke_sessions') {
+      store.addAudit('auth', 'warning', 'Admin', `Bulk revoked sessions for ${affected} account${affected === 1 ? '' : 's'}.`);
+    } else if (action === 'ban') {
+      store.addAudit('moderation', 'critical', 'Admin', `Bulk banned ${affected} account${affected === 1 ? '' : 's'} (${banReason}).`);
+    } else if (action === 'unban') {
+      store.addAudit('moderation', 'info', 'Admin', `Bulk unbanned ${affected} account${affected === 1 ? '' : 's'}.`);
+    } else if (action === 'set_plan' && planId) {
+      store.addAudit('subscription', 'info', 'Admin', `Bulk set plan to ${planId === 'free' ? 'Free' : store.plans[planId].name} for ${affected} account${affected === 1 ? '' : 's'}.`);
+    } else if (action === 'grant_credit') {
+      store.addAudit('subscription', 'info', 'Admin', `Bulk granted $${creditAmount.toFixed(2)} credit to ${affected} account${affected === 1 ? '' : 's'} (${creditReason}).`);
+    }
+    scheduleAdminSnapshot();
+  }
+
+  res.json({ ok: true, action, affected, skipped });
+});
+
 app.post('/api/admin/accounts/:userId/unlock-login', requireAdmin, (req: Request, res: Response) => {
   const userId = String(req.params.userId);
   if (!store.adminUnlockLogin(userId)) {

@@ -83,6 +83,10 @@ import { AdminAlertsAndInstallControls } from './AdminAlertsAndInstallControls';
 import { AdminUserControlCenter } from './AdminUserControlCenter';
 import { DisplaySettingsTab } from './DisplaySettingsTab';
 import { type AdminAlertItem, showAdminDesktopNotification } from '../lib/adminPushAlerts';
+import { AdminExportMenu } from './admin/AdminExportMenu';
+import { AdminQuickSearch } from './admin/AdminQuickSearch';
+import { AdminSecurityCenter, type SystemHealthData } from './admin/AdminSecurityCenter';
+import { AdminBulkActionsBar, type BulkAccountAction } from './admin/AdminBulkActionsBar';
 
 type AdminTab =
   | 'overview'
@@ -93,6 +97,7 @@ type AdminTab =
   | 'users'
   | 'broadcast'
   | 'display'
+  | 'security'
   | 'audit';
 
 interface AdminConsoleProps {
@@ -111,17 +116,34 @@ const REGION_OPTIONS: Array<{ id: GeoRegionGroup; label: string }> = [
   { id: 'other', label: 'Other' },
 ];
 
-const NAV_ITEMS: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'monitor', label: 'Conversations', icon: MessageSquare },
-  { id: 'support', label: 'Support', icon: Headphones },
-  { id: 'rate_limits', label: 'Limits & Safety', icon: Gauge },
-  { id: 'subscriptions', label: 'Subscriptions', icon: CreditCard },
-  { id: 'users', label: 'Accounts & Bans', icon: Users },
-  { id: 'broadcast', label: 'Broadcasts', icon: Megaphone },
-  { id: 'display', label: 'Display', icon: SlidersHorizontal },
-  { id: 'audit', label: 'Audit & System', icon: ScrollText },
+type NavGroup = 'Operations' | 'People & Revenue' | 'Security & Trust' | 'Platform';
+
+const NAV_GROUPS: NavGroup[] = [
+  'Operations',
+  'People & Revenue',
+  'Security & Trust',
+  'Platform',
 ];
+
+const NAV_ITEMS: Array<{
+  id: AdminTab;
+  label: string;
+  group: NavGroup;
+  icon: typeof LayoutDashboard;
+}> = [
+  { id: 'overview', label: 'Overview', group: 'Operations', icon: LayoutDashboard },
+  { id: 'monitor', label: 'Conversations', group: 'Operations', icon: MessageSquare },
+  { id: 'support', label: 'Support', group: 'Operations', icon: Headphones },
+  { id: 'users', label: 'Accounts & Bans', group: 'People & Revenue', icon: Users },
+  { id: 'subscriptions', label: 'Subscriptions', group: 'People & Revenue', icon: CreditCard },
+  { id: 'broadcast', label: 'Broadcasts', group: 'People & Revenue', icon: Megaphone },
+  { id: 'security', label: 'Security Center', group: 'Security & Trust', icon: ShieldCheck },
+  { id: 'rate_limits', label: 'Limits & Safety', group: 'Security & Trust', icon: Gauge },
+  { id: 'audit', label: 'Audit & System', group: 'Security & Trust', icon: ScrollText },
+  { id: 'display', label: 'Display', group: 'Platform', icon: SlidersHorizontal },
+];
+
+const VALID_ADMIN_TABS: AdminTab[] = NAV_ITEMS.map((item) => item.id);
 
 export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConfigChanged }: AdminConsoleProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -199,6 +221,10 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   const [userSearch, setUserSearch] = useState('');
   const [userRiskyOnly, setUserRiskyOnly] = useState(false);
   const [userSortByRisk, setUserSortByRisk] = useState(false);
+  const [selectedBulkUserIds, setSelectedBulkUserIds] = useState<string[]>([]);
+  const [bulkUserBusy, setBulkUserBusy] = useState(false);
+  const [systemHealth, setSystemHealth] = useState<SystemHealthData | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
   const [banReasonDraft, setBanReasonDraft] = useState('Repeated policy violation');
   const [editingAccount, setEditingAccount] = useState<AdminAccountSummary | null>(null);
   const [accountEditDraft, setAccountEditDraft] = useState({
@@ -402,8 +428,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
           showToast(`${item.title}: ${item.body}`);
           if (typeof document !== 'undefined' && (document.hidden || !document.hasFocus())) {
             showAdminDesktopNotification(item, () => {
-              const validTabs: AdminTab[] = ['overview', 'monitor', 'support', 'rate_limits', 'subscriptions', 'users', 'broadcast', 'display', 'audit'];
-              if (validTabs.includes(item.tab as AdminTab)) setTab(item.tab as AdminTab);
+              if (VALID_ADMIN_TABS.includes(item.tab as AdminTab)) setTab(item.tab as AdminTab);
               if (item.roomId) setSelectedRoomId(item.roomId);
             });
           }
@@ -431,7 +456,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   // Route tapped background push notifications straight to the target Admin tab & room
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    const validTabs: AdminTab[] = ['overview', 'monitor', 'support', 'rate_limits', 'subscriptions', 'users', 'broadcast', 'display', 'audit'];
+    const validTabs: AdminTab[] = VALID_ADMIN_TABS;
     const onSwMessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;
@@ -566,8 +591,29 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
   }, []);
 
   useEffect(() => {
-    if (tab !== 'audit') return;
+    if (tab !== 'users' && selectedBulkUserIds.length > 0) {
+      setSelectedBulkUserIds([]);
+    }
+  }, [tab, selectedBulkUserIds.length]);
+
+  useEffect(() => {
+    if (tab !== 'audit' && tab !== 'security') return;
     let cancelled = false;
+    if (tab === 'security') {
+      setHealthLoading(true);
+      void adminFetch('/api/admin/system/health')
+        .then((data) => {
+          if (!cancelled && data?.ok) {
+            setSystemHealth(data as SystemHealthData);
+          }
+        })
+        .catch(() => {
+          // non-blocking health fetch
+        })
+        .finally(() => {
+          if (!cancelled) setHealthLoading(false);
+        });
+    }
     void adminFetch('/api/admin/forensics/summary')
       .then((data) => {
         if (!cancelled && data && typeof data.totalEvents === 'number') {
@@ -1631,6 +1677,79 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
     showToast(`Exported ${log.length} audit entries as CSV.`);
   }
 
+  function handleExportPaymentsCsv() {
+    const list = snapshot?.upgradeRequests ?? [];
+    downloadCsvFile(
+      `safechat-payments-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Request ID', 'User', 'Plan', 'Duration (mo)', 'Quoted USD', 'Declared USD', 'Method', 'Proof Code', 'Status', 'Created'],
+      list.map((r) => [
+        r.id,
+        r.userName,
+        r.requestedPlan,
+        r.durationMonths,
+        r.quotedTotalUsd,
+        r.declaredTotalUsd ?? '',
+        r.paymentMethodLabel,
+        r.proofCode,
+        r.status,
+        new Date(r.createdAt).toISOString(),
+      ])
+    );
+    showToast(`Exported ${list.length} payment records as CSV.`);
+  }
+
+  async function refreshSystemHealth() {
+    setHealthLoading(true);
+    try {
+      const data = await adminFetch('/api/admin/system/health');
+      if (data?.ok) {
+        setSystemHealth(data as SystemHealthData);
+        showToast('System health refreshed.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not load system health.', 'error');
+    } finally {
+      setHealthLoading(false);
+    }
+  }
+
+  async function handleBulkUserAction(payload: {
+    action: BulkAccountAction;
+    planId?: PlanId;
+    creditAmount?: number;
+    reason?: string;
+  }) {
+    if (selectedBulkUserIds.length === 0 || bulkUserBusy) return;
+    setBulkUserBusy(true);
+    try {
+      const res = await adminFetch('/api/admin/accounts/bulk', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...payload,
+          userIds: selectedBulkUserIds,
+        }),
+      });
+      setSelectedBulkUserIds([]);
+      await refreshSnapshot();
+      const label =
+        payload.action === 'revoke_sessions'
+          ? 'Revoked sessions for'
+          : payload.action === 'set_plan'
+          ? `Set plan to ${payload.planId} for`
+          : payload.action === 'grant_credit'
+          ? `Granted $${Number(payload.creditAmount ?? 0).toFixed(2)} credit to`
+          : payload.action === 'unban'
+          ? 'Unbanned'
+          : 'Banned';
+      const skippedText = res.skipped ? ` (${res.skipped} skipped)` : '';
+      showToast(`${label} ${res.affected ?? 0} account${res.affected === 1 ? '' : 's'}${skippedText}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bulk account action failed.', 'error');
+    } finally {
+      setBulkUserBusy(false);
+    }
+  }
+
   async function handleBulkRoomAction(action: 'lock' | 'unlock' | 'clear') {
     if (selectedBulkRoomIds.length === 0 || bulkBusy) return;
     setBulkBusy(true);
@@ -1717,39 +1836,65 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
           </p>
         </div>
 
-        <nav className="flex gap-1 overflow-x-auto p-2 lg:flex-1 lg:flex-col lg:p-3">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
+        <nav className="flex gap-1 overflow-x-auto p-2 lg:flex-1 lg:flex-col lg:gap-0.5 lg:overflow-y-auto lg:p-3">
+          {NAV_GROUPS.map((group, groupIdx) => {
+            const items = NAV_ITEMS.filter((item) => item.group === group);
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setTab(item.id);
-                  if (item.id === 'support') void loadSupportThreads();
-                }}
-                className={`flex shrink-0 items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-[#0084FF]/10 text-[#0084FF]'
-                    : 'text-[#65676B] hover:bg-[#F0F2F5] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26] dark:hover:text-white'
+              <div
+                key={group}
+                className={`flex shrink-0 gap-1 lg:flex-col lg:gap-0.5 ${
+                  groupIdx > 0 ? 'lg:mt-4' : ''
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
-                </span>
-                {item.id === 'subscriptions' && pendingUpgrades > 0 && (
-                  <span className="font-mono text-xs font-semibold tabular-nums text-[#D97706]">
-                    {pendingUpgrades}
-                  </span>
-                )}
-                {item.id === 'support' && (snapshot?.unreadSupportCount ?? 0) > 0 && (
-                  <span className="rounded-full bg-[#0084FF] px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-white">
-                    {snapshot?.unreadSupportCount}
-                  </span>
-                )}
-              </button>
+                <p className="hidden px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#8E95A0] lg:block dark:text-[#6E7681]">
+                  {group}
+                </p>
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  const highRiskCount =
+                    item.id === 'security'
+                      ? (snapshot?.accounts ?? []).filter(
+                          (a) => a.riskLevel === 'high' || (a.riskScore ?? 0) >= 25
+                        ).length
+                      : 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setTab(item.id);
+                        if (item.id === 'support') void loadSupportThreads();
+                      }}
+                      className={`flex shrink-0 items-center justify-between gap-2.5 rounded-xl px-3.5 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#0084FF]/10 text-[#0084FF]'
+                          : 'text-[#65676B] hover:bg-[#F0F2F5] hover:text-[#1C1E21] dark:text-[#A0A6AE] dark:hover:bg-[#1C1F26] dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === 'subscriptions' && pendingUpgrades > 0 && (
+                        <span className="font-mono text-xs font-semibold tabular-nums text-[#D97706]">
+                          {pendingUpgrades}
+                        </span>
+                      )}
+                      {item.id === 'support' && (snapshot?.unreadSupportCount ?? 0) > 0 && (
+                        <span className="rounded-full bg-[#0084FF] px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-white">
+                          {snapshot?.unreadSupportCount}
+                        </span>
+                      )}
+                      {item.id === 'security' && highRiskCount > 0 && (
+                        <span className="font-mono text-xs font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                          {highRiskCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
@@ -1780,13 +1925,35 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E6EB] bg-white px-5 py-3.5 dark:border-[#2A2E35] dark:bg-[#111318]">
           <div>
             <p className="text-xs text-[#65676B] dark:text-[#A0A6AE]">
-              Admin / {NAV_ITEMS.find((i) => i.id === tab)?.label}
+              {NAV_ITEMS.find((i) => i.id === tab)?.group} / {NAV_ITEMS.find((i) => i.id === tab)?.label}
             </p>
             <h1 className="font-display text-lg font-bold text-[#1C1E21] dark:text-white">
               {NAV_ITEMS.find((i) => i.id === tab)?.label}
             </h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <AdminQuickSearch
+              navItems={NAV_ITEMS}
+              accounts={snapshot?.accounts ?? []}
+              exportItems={[
+                { id: 'users-csv', label: 'Users CSV', description: 'All accounts & plans', action: handleExportUsersCsv },
+                { id: 'payments-csv', label: 'Payments CSV', description: 'Upgrade requests & proofs', action: handleExportPaymentsCsv },
+                { id: 'audit-csv', label: 'Audit Log CSV', description: 'Admin & system activity', action: handleExportAuditCsv },
+                { id: 'forensics-csv', label: 'Forensics CSV', description: 'IP & device logs', action: () => void exportAllForensics('csv') },
+                { id: 'cookies-csv', label: 'Cookie Audit CSV', description: 'Redacted cookie summary', action: () => void exportCookiesCsv() },
+                { id: 'json', label: 'Full JSON Snapshot', description: 'Complete state export', action: () => void handleExportJson() },
+              ]}
+              onNavigateTab={(nextTab) => {
+                if (VALID_ADMIN_TABS.includes(nextTab as AdminTab)) {
+                  setTab(nextTab as AdminTab);
+                  if (nextTab === 'support') void loadSupportThreads();
+                }
+              }}
+              onOpenAccount={(acc) => {
+                setTab('users');
+                openAccountEditor(acc);
+              }}
+            />
             <AdminAlertsAndInstallControls
               adminFetch={adminFetch}
               showToast={showToast}
@@ -1794,8 +1961,7 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               unreadCount={unreadAlerts}
               onClearUnread={() => setUnreadAlerts(0)}
               onNavigateAlert={(nextTab, roomId) => {
-                const validTabs: AdminTab[] = ['overview', 'monitor', 'support', 'rate_limits', 'subscriptions', 'users', 'broadcast', 'display', 'audit'];
-                if (validTabs.includes(nextTab as AdminTab)) setTab(nextTab as AdminTab);
+                if (VALID_ADMIN_TABS.includes(nextTab as AdminTab)) setTab(nextTab as AdminTab);
                 if (roomId) setSelectedRoomId(roomId);
               }}
             />
@@ -1808,30 +1974,14 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
             </button>
-            <button
-              type="button"
-              onClick={handleExportUsersCsv}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Users CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportAuditCsv}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E4E6EB] bg-white px-2.5 text-xs font-semibold text-[#1C1E21] transition-colors hover:bg-[#F0F2F5] dark:border-[#2A2E35] dark:bg-[#191C23] dark:text-white"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Audit CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportJson}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#0073E0]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Export JSON</span>
-            </button>
+            <AdminExportMenu
+              onExportUsersCsv={handleExportUsersCsv}
+              onExportPaymentsCsv={handleExportPaymentsCsv}
+              onExportAuditCsv={handleExportAuditCsv}
+              onExportForensicsCsv={() => void exportAllForensics('csv')}
+              onExportCookiesCsv={() => void exportCookiesCsv()}
+              onExportJson={() => void handleExportJson()}
+            />
           </div>
         </div>
 
@@ -4366,10 +4516,35 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     className="min-h-[36px] w-full max-w-xs rounded-lg border border-[#E4E6EB] bg-[#F5F6F8] px-3 text-xs dark:border-[#2A2E35] dark:bg-[#1C1F26] dark:text-white"
                   />
                 </div>
+                <AdminBulkActionsBar
+                  selectedCount={selectedBulkUserIds.length}
+                  busy={bulkUserBusy}
+                  banReasonDraft={banReasonDraft}
+                  onClear={() => setSelectedBulkUserIds([])}
+                  onExecute={handleBulkUserAction}
+                />
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-[#E4E6EB] text-[#65676B] dark:border-[#2A2E35] dark:text-[#A0A6AE]">
                       <tr>
+                        <th className="w-10 px-3 py-2.5">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible accounts"
+                            checked={
+                              filteredAccounts.length > 0 &&
+                              filteredAccounts.every((a) => selectedBulkUserIds.includes(a.userId))
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedBulkUserIds(filteredAccounts.map((a) => a.userId));
+                              } else {
+                                setSelectedBulkUserIds([]);
+                              }
+                            }}
+                            className="h-3.5 w-3.5 rounded border-[#CCD0D5] accent-[#0084FF]"
+                          />
+                        </th>
                         <th className="px-4 py-2.5 font-medium">Account</th>
                         <th className="px-4 py-2.5 font-medium">SafeChat #</th>
                         <th className="px-4 py-2.5 font-medium">Location</th>
@@ -4384,13 +4559,14 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                     <tbody className="divide-y divide-[#E4E6EB] dark:divide-[#2A2E35]">
                       {filteredAccounts.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="px-4 py-8 text-center text-[#65676B] dark:text-[#A0A6AE]">
+                          <td colSpan={10} className="px-4 py-8 text-center text-[#65676B] dark:text-[#A0A6AE]">
                             No registered accounts match your search.
                           </td>
                         </tr>
                       ) : (
                         filteredAccounts.map((acc) => {
                           const muted = Boolean(acc.mutedUntil && acc.mutedUntil > Date.now());
+                          const isSelected = selectedBulkUserIds.includes(acc.userId);
                           return (
                             <tr
                               key={acc.userId}
@@ -4399,8 +4575,27 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                                 if (target.closest('button, select, input, a')) return;
                                 openAccountEditor(acc);
                               }}
-                              className="cursor-pointer transition-colors hover:bg-[#F8F9FB] dark:hover:bg-[#191C23]"
+                              className={`cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-[#0084FF]/[0.06] dark:bg-[#0084FF]/10'
+                                  : 'hover:bg-[#F8F9FB] dark:hover:bg-[#191C23]'
+                              }`}
                             >
+                              <td className="w-10 px-3 py-2.5">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${acc.username}`}
+                                  checked={isSelected}
+                                  onChange={(e) => {
+                                    setSelectedBulkUserIds((prev) =>
+                                      e.target.checked
+                                        ? Array.from(new Set([...prev, acc.userId]))
+                                        : prev.filter((id) => id !== acc.userId)
+                                    );
+                                  }}
+                                  className="h-3.5 w-3.5 rounded border-[#CCD0D5] accent-[#0084FF]"
+                                />
+                              </td>
                               <td className="px-4 py-2.5">
                                 <button
                                   type="button"
@@ -4983,6 +5178,31 @@ export function AdminConsole({ onSignOut, onSessionExpired, onBackToChat, onConf
                 )}
               </div>
             </div>
+          ) : tab === 'security' ? (
+            <AdminSecurityCenter
+              health={systemHealth}
+              healthLoading={healthLoading}
+              onRefreshHealth={() => void refreshSystemHealth()}
+              settings={snapshot.settings}
+              onUpdateSettings={(patch, label) => void updateSettingsPatch(patch, label)}
+              accounts={snapshot.accounts ?? []}
+              onOpenAccount={(acc) => openAccountEditor(acc)}
+              onViewRiskyAccounts={() => {
+                setUserRiskyOnly(true);
+                setUserSortByRisk(true);
+                setTab('users');
+              }}
+              forensicSummary={forensicSummary}
+              onOpenAuditForensics={(drill) => {
+                setForensicDrillOpen(drill);
+                setTab('audit');
+              }}
+              cookieSummary={cookieReport?.summary ?? null}
+              cookieLoading={cookieLoading}
+              onRefreshCookies={() => void refreshCookieAudit()}
+              onExportCookiesCsv={() => void exportCookiesCsv()}
+              onClearCookies={() => void clearCookieAudit()}
+            />
           ) : tab === 'audit' ? (
               <div className="space-y-5">
                 {/* Forensic Telemetry Export */}
